@@ -1,6 +1,12 @@
 # oxo-flow-rnaseq — RNA-seq: alignment, quantification and QC
 
-> ★ Verified · ⇄ Official port of [`nf-core/rnaseq`](https://github.com/nf-core/rnaseq) @ `3.28.0` — same tools, same versions, same commands. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
+<!-- oxo-flow-badges:start -->
+[![oxo-flow](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-rnaseq-rating.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
+[![live](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-rnaseq-live.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
+[![upstream](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-rnaseq-upstream.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
+<!-- oxo-flow-badges:end -->
+
+> ⇄ Official port of [`nf-core/rnaseq`](https://github.com/nf-core/rnaseq) @ `3.28.0` — same tools, same versions, same commands. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
 
 Run a complete bulk RNA-seq analysis on paired-end reads: FastQC and fq lint
 raw-read QC, TrimGalore adapter/quality trimming, STAR alignment, Picard
