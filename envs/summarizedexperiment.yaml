@@ -7,3 +7,7 @@ channels:
   - bioconda
 dependencies:
   - bioconda::bioconductor-summarizedexperiment=1.32.0
+  # The biocondutor-data-packages post-link runs yq/PyYAML; under the
+  # default (3.13) solve it dies with AttributeError __ceil__, so pin the
+  # interpreter the module container shipped.
+  - python=3.11
