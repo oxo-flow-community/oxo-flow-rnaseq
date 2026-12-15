@@ -116,6 +116,17 @@ export OXO=oxo-flow
 
 ### Running on your own data
 
+> **Important — strandedness default differs from upstream.** Upstream
+> nf-core/rnaseq infers each library's strandedness automatically (`auto`);
+> this port defaults to `strandedness = "unstranded"` (fidelity row 1). For
+> strand-specific libraries, set `strandedness=forward` or
+> `strandedness=reverse` (or add a per-sample `strandedness` column via
+> `metadata_file`) before running. Leaving the default on a stranded library
+> silently affects HISAT2 `--rna-strandness`, featureCounts `-s`, Qualimap,
+> dupRadar, Salmon, StringTie, RSEM and kallisto library types and suppresses
+> the strand-specific bigWig tracks; check RSeQC `infer_experiment` in the
+> MultiQC report to confirm the library strandedness.
+
 The default config points every input at `test/fixtures/` so a fresh clone
 validates and dry-runs cleanly. For a real analysis, override the paths and
 the sample list on the command line — no workflow edits needed:
@@ -237,7 +248,7 @@ the upstream defaults:
 | `out_dir` | `--outdir` | `results` | |
 | `reads_dir` | (samplesheet) | `test/fixtures/raw` | input FASTQs |
 | `metadata_file` | (samplesheet) | (empty) | optional TSV: first column = sample id, additional columns become per-sample `{meta.<column>}` values; the `strandedness` column is consumed by every strandedness branch (see "Per-sample strandedness" below) |
-| `strandedness` | samplesheet column | `unstranded` | pipeline-level default; overridden per sample by a `metadata_file` `strandedness` column (`forward` / `reverse` / `unstranded`); `auto` and empty cells fall back to this key |
+| `strandedness` | samplesheet column | `unstranded` | pipeline-level default; overridden per sample by a `metadata_file` `strandedness` column (`forward` / `reverse` / `unstranded`); `auto` and empty cells fall back to this key. **Differs from upstream auto-inference — see the warning under "Running on your own data"** |
 | `aligner` | `--aligner` | `star_salmon` | `star_salmon` (default), `star_rsem`, `hisat2`, `bowtie2_salmon` are ported; downstream paths follow `results/<aligner>/` like upstream |
 | `pseudo_aligner` | `--pseudo_aligner` | (empty) | empty = alignment-mode Salmon only; `salmon` / `kallisto` ported (see fidelity rows 24-27) |
 | `bowtie2_index` | `--bowtie2_index` | (empty) | empty = built from `transcript_fasta` by the `bowtie2_index` builder when the branch is enabled; a user-supplied path is symlinked in |
@@ -424,6 +435,7 @@ Known, documented deviations:
 | 31 | `pipeline_info/` published (runtime-collated software versions + report); MultiQC custom content (`fail_trimmed` / `fail_mapped`, strand checks, deseq2 pca/dists, biotype, dupradar) is fed to MultiQC unpublished; no `reference/` or `read_merging/` top-level dirs | No `pipeline_info/` — the software-versions YAML publishes as `multiqc/nf_core_rnaseq_software_mqc_versions.yml` and feeds MultiQC from there (row 11 covers the collation gap); mqc custom content publishes to `results/multiqc/` (top level) and the producing rule's dir (`<aligner>/deseq2_qc/`, `featurecounts/`, `dupradar/multiqc/`); port-only top-level `reference/` (canonical reference chain) and `read_merging/` (CAT_FASTQ merges), `*.R_sessionInfo.log` files published next to their producers | oxo-flow re-executes from declared outputs, so every artifact MultiQC consumes stays published (rows 7/16 rationale); `pipeline_info` equivalents live next to the MultiQC inputs |
 | 32 | 3.28.0 module environments add dependencies the ported rules never invoke (tag-file verified): `pigz=2.8` (`modules/nf-core/bbmap/bbsplit/environment.yml`), `conda-forge::pigz=2.8` (`modules/nf-core/bowtie2/align/environment.yml`), `coreutils=9.5` + `pigz=2.8` (`modules/nf-core/kraken2/kraken2/environment.yml`), `conda-forge::jq=1.8.2` (`modules/nf-core/tximeta/tximport/environment.yml`), the umitools py stack `future=0.18.3 / matplotlib=3.8.2 / numpy=1.26.4 / pandas=2.2.0 / pybktree=1.1 / python=3.9.18 / regex=2023.12.25 / scipy=1.12.0` (`modules/nf-core/umitools/dedup/environment.yml`) | None present in port `envs/` (grep-verified absent) | Ported rule commands never shell those binaries; carrying them would grow conda-solver surface without fidelity gain. Separately: the merged `envs/python.yaml` (cat_additional_fasta + gtffilter) follows the newer gtffilter pin `conda-forge::python=3.14.5` (tag catadditionalfasta stays 3.12.2; merged env is stdlib-only), and the `python=3.12.12` / `rich` entries in `envs/multiqc.yaml` are port-carried additions, not tag-sourced |
 | 33 | 3.28.0 adds `conf/containers_{docker,singularity_oras,singularity_https,conda_lock_files}_{amd64,arm64}.config` profile wiring, reworks `.github` CI, and deletes `bin/fastq_dir_to_samplesheet.py` | Not ported — no oxo-flow expression | Container addressing is engine-level (`[rules.container]`) in oxo-flow, with no per-arch profile configs; cohorts come from `[[sample_groups]]`, so the samplesheet generator has no port entrypoint; the upstream `.github` surface is Nextflow-CI-specific |
+| 34 | `PICARD_MARKDUPLICATES` and `QUALIMAP_RNASEQ` hardcode the 36G-label JVM heap (`-Xmx29491m` / `--java-mem-size=29491M`); `BBMAP_BBSPLIT` (`-Xmx58982M`) and `UMICOLLAPSE` (`-Xmx184320M`) likewise use fixed heaps | All four derive the heap from the rule's effective memory (clamped to the machine/cgroup): Picard uses 100% of `{effective_memory_mb}` (36864M at 36G — the port's existing behavior, higher than the upstream 80% heap); Qualimap and BBSplit use 80%; UMICollapse uses 90%. On declared budgets Qualimap/BBSplit/UMICollapse reproduce the upstream heaps (29491M for 36G, 58982M for 72G, 184320M for 200G); on a smaller host every heap scales down. | Sizes JVM rules to the cgroup/machine-clamped memory instead of assuming a 36G+/72G+/200G+ node, while leaving JVM overhead headroom and preserving the upstream heaps for Qualimap/BBSplit/UMICollapse on declared-budget nodes |
 
 ## Not ported (metadata `excluded`)
 

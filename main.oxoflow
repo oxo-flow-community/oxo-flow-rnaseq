@@ -304,7 +304,8 @@ output = [
     "{config.out_dir}/multiqc/methods_description_mqc.yaml",
 ]
 shell = """
-ENGINE_VERSION="$(oxo-flow --version | sed 's/^oxo-flow //')"
+set -euo pipefail
+ENGINE_VERSION="$(command -v oxo-flow >/dev/null 2>&1 && oxo-flow --version | sed 's/^oxo-flow //' || true)"
 python scripts/multiqc_custom_content.py \\
     --out-dir {config.out_dir}/multiqc \\
     --aligner {config.aligner} \\
@@ -423,6 +424,7 @@ output = [
     "{config.out_dir}/multiqc/{config.aligner}/multiqc_report_plots/",
 ]
 shell = """
+set -euo pipefail
 # Stage every contributor into one flat directory so the merged MultiQC run
 # sees exactly what the upstream merged mode hands to MultiQC. Qualimap
 # results keep their <id>/ subdirectory so MultiQC names the samples <id>.
@@ -562,6 +564,7 @@ output = [
     "{config.out_dir}/multiqc/{config.aligner}/multiqc_report_plots/",
 ]
 shell = """
+set -euo pipefail
 # Stage every contributor into one flat directory so the merged MultiQC run
 # sees exactly what the upstream merged mode hands to MultiQC. Qualimap
 # results keep their <id>/ subdirectory so MultiQC names the samples <id>.

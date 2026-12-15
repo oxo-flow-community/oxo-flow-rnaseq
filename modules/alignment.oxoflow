@@ -422,11 +422,12 @@ if [ -n "{config.bowtie2_index}" ]; then
     exit 0
 fi
 GENOME_BASE=$(basename {input[0]} .fa)
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bowtie2_index.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p {config.out_dir}/reference
-rm -rf bowtie2
-mkdir bowtie2
-bowtie2-build --threads 12 {input[0]} bowtie2/${GENOME_BASE}
-mv bowtie2 {output[0]}
+mkdir -p "$SCRATCH/bowtie2"
+bowtie2-build --threads 12 {input[0]} "$SCRATCH/bowtie2/${GENOME_BASE}"
+mv "$SCRATCH/bowtie2" {output[0]}
 """
 when = "config.aligner == 'bowtie2_salmon' && !config.skip_alignment"
 [rules.resources]
@@ -770,6 +771,7 @@ description = "Coordinate-sort HISAT2 BAM (nf-core SAMTOOLS_SORT in FASTQ_ALIGN_
 input = ["{config.out_dir}/{config.aligner}/{sample}.bam"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.sorted.bam"]
 shell = """
+set -euo pipefail
 samtools cat {input[0]} | samtools sort -T {sample}.sorted --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
 """
 when = "config.aligner == 'hisat2' && !config.skip_alignment"
@@ -789,6 +791,7 @@ description = "Coordinate-sort Bowtie2 BAM (nf-core SAMTOOLS_SORT in ALIGN_BOWTI
 input = ["{config.out_dir}/{config.aligner}/{sample}.bam"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.sorted.bam"]
 shell = """
+set -euo pipefail
 samtools cat {input[0]} | samtools sort -T {sample}.sorted --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
 """
 when = "config.aligner == 'bowtie2_salmon' && !config.skip_alignment"
@@ -805,6 +808,7 @@ description = "Coordinate-sort STAR BAM (nf-core SAMTOOLS_SORT in BAM_SORT_STATS
 input = ["{config.out_dir}/{config.aligner}/{sample}.Aligned.out.bam"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.sorted.bam"]
 shell = """
+set -euo pipefail
 samtools cat {input[0]} | samtools sort -T {sample}.sorted --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
 """
 when = "config.aligner == 'star_salmon' || config.aligner == 'star_rsem'"
@@ -886,12 +890,12 @@ conda = "envs/samtools.yaml"
 
 # PICARD_MARKDUPLICATES: picard -Xmx{effective_memory_mb}m MarkDuplicates
 #   --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY
-#   LENIENT --TMP_DIR tmp --INPUT <sorted> --OUTPUT <id>.markdup.sorted.bam
+#   LENIENT --TMP_DIR <per-sample scratch> --INPUT <sorted> --OUTPUT <id>.markdup.sorted.bam
 #   --REFERENCE_SEQUENCE <fasta> --METRICS_FILE <id>.markdup.sorted.metrics.txt
 # (-Xmx = the machine's effective memory; upstream hardcodes 36G * 0.8 = 29491M)
 [[rules]]
 name = "picard_markduplicates"
-description = "Mark duplicates with Picard (nf-core PICARD_MARKDUPLICATES, -Xmx29491M, prefix <id>.markdup.sorted)"
+description = "Mark duplicates with Picard (nf-core PICARD_MARKDUPLICATES, -Xmx from effective memory, prefix <id>.markdup.sorted)"
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.sorted.bam",
     "{config.out_dir}/reference/genome.fa",
@@ -901,8 +905,10 @@ output = [
     "{config.out_dir}/{config.aligner}/picard_metrics/{sample}.markdup.sorted.metrics.txt",
 ]
 shell = """
-mkdir -p tmp
-picard -Xmx{effective_memory_mb}m MarkDuplicates --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp --INPUT {input[0]} --OUTPUT {output[0]} --REFERENCE_SEQUENCE {input[1]} --METRICS_FILE {output[1]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_markduplicates.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+picard -Xmx{effective_memory_mb}m MarkDuplicates --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$SCRATCH" --INPUT {input[0]} --OUTPUT {output[0]} --REFERENCE_SEQUENCE {input[1]} --METRICS_FILE {output[1]}
 """
 when = "!config.skip_markduplicates && !config.with_umi"
 [rules.resources]
@@ -1051,9 +1057,10 @@ output = [
 ]
 shell = """
 set -euo pipefail
-#Prevent matplotlib from using /tmp
-mkdir .tmp && chmod 777 .tmp
-MPLCONFIGDIR=.tmp TMPDIR=.tmp PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.markdup.sorted.bam -L {sample}.umi_dedup.sorted.log --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
+# Per-sample scratch: matplotlib config and umi_tools temp files must not share cwd
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.markdup.sorted.bam -L {sample}.umi_dedup.sorted.log --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
 mkdir -p {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log
 mv {sample}.markdup.sorted.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.sorted.log {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/
@@ -1078,9 +1085,10 @@ output = [
 ]
 shell = """
 set -euo pipefail
-#Prevent matplotlib from using /tmp
-mkdir .tmp && chmod 777 .tmp
-MPLCONFIGDIR=.tmp TMPDIR=.tmp PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.markdup.sorted.bam -L {sample}.umi_dedup.sorted.log --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
+# Per-sample scratch: matplotlib config and umi_tools temp files must not share cwd
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.markdup.sorted.bam -L {sample}.umi_dedup.sorted.log --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
 mkdir -p {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log
 mv {sample}.markdup.sorted.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.sorted.log {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/
@@ -1108,9 +1116,10 @@ output = [
 ]
 shell = """
 set -euo pipefail
-#Prevent matplotlib from using /tmp
-mkdir .tmp && chmod 777 .tmp
-MPLCONFIGDIR=.tmp TMPDIR=.tmp PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.markdup.sorted.bam -L {sample}.umi_dedup.sorted.log --output-stats {sample}.umi_dedup.sorted --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
+# Per-sample scratch: matplotlib config and umi_tools temp files must not share cwd
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.markdup.sorted.bam -L {sample}.umi_dedup.sorted.log --output-stats {sample}.umi_dedup.sorted --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
 mkdir -p {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log
 mv {sample}.markdup.sorted.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.sorted.log {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/
@@ -1139,9 +1148,10 @@ output = [
 ]
 shell = """
 set -euo pipefail
-#Prevent matplotlib from using /tmp
-mkdir .tmp && chmod 777 .tmp
-MPLCONFIGDIR=.tmp TMPDIR=.tmp PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.markdup.sorted.bam -L {sample}.umi_dedup.sorted.log --output-stats {sample}.umi_dedup.sorted --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
+# Per-sample scratch: matplotlib config and umi_tools temp files must not share cwd
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.markdup.sorted.bam -L {sample}.umi_dedup.sorted.log --output-stats {sample}.umi_dedup.sorted --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
 mkdir -p {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log
 mv {sample}.markdup.sorted.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.sorted.log {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/
@@ -1172,7 +1182,8 @@ set -euo pipefail
 # `which` allows us to get the directory that contains `umicollapse`, independent of whether we
 # are in a container or conda environment.
 UMICOLLAPSE_JAR=$(dirname $(which umicollapse))/../share/umicollapse-1.1.0-0/umicollapse.jar
-java -Xmx184320M -Xss999M -jar $UMICOLLAPSE_JAR bam -i {input[0]} -o {sample}.markdup.sorted.bam --two-pass --paired --remove-unpaired --remove-chimeric --algo 'dir' | tee {sample}.umi_dedup.sorted_UMICollapse.log
+XMX=$(( {effective_memory_mb} * 9 / 10 ))
+java -Xmx${XMX}M -Xss999M -jar $UMICOLLAPSE_JAR bam -i {input[0]} -o {sample}.markdup.sorted.bam --two-pass --paired --remove-unpaired --remove-chimeric --algo 'dir' | tee {sample}.umi_dedup.sorted_UMICollapse.log
 mkdir -p {config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log
 mv {sample}.markdup.sorted.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.sorted_UMICollapse.log {config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log/

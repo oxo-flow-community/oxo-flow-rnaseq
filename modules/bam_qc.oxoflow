@@ -37,6 +37,7 @@ output = [
     "{config.out_dir}/{config.aligner}/featurecounts/{sample}.featureCounts.tsv.summary",
 ]
 shell = """
+set -euo pipefail
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
@@ -134,9 +135,11 @@ output = [
     "{config.out_dir}/{config.aligner}/rseqc/inner_distance/rscript/{sample}.inner_distance_plot.r",
 ]
 shell = """
-inner_distance.py -i {input[0]} -r {input[2]} -o {config.out_dir}/{config.aligner}/rseqc/inner_distance/{sample} > stdout.txt
-head -n 2 stdout.txt > {config.out_dir}/{config.aligner}/rseqc/inner_distance/txt/{sample}.inner_distance_mean.txt
-rm -f stdout.txt
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rseqc_inner_distance.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+inner_distance.py -i {input[0]} -r {input[2]} -o {config.out_dir}/{config.aligner}/rseqc/inner_distance/{sample} > "$SCRATCH/stdout.txt"
+head -n 2 "$SCRATCH/stdout.txt" > {config.out_dir}/{config.aligner}/rseqc/inner_distance/txt/{sample}.inner_distance_mean.txt
 mv {config.out_dir}/{config.aligner}/rseqc/inner_distance/{sample}.inner_distance.txt {config.out_dir}/{config.aligner}/rseqc/inner_distance/{sample}.inner_distance_freq.txt {config.out_dir}/{config.aligner}/rseqc/inner_distance/txt/
 mv {config.out_dir}/{config.aligner}/rseqc/inner_distance/{sample}.inner_distance_plot.r {config.out_dir}/{config.aligner}/rseqc/inner_distance/rscript/
 mv {config.out_dir}/{config.aligner}/rseqc/inner_distance/{sample}.inner_distance_plot.pdf {config.out_dir}/{config.aligner}/rseqc/inner_distance/pdf/
@@ -174,6 +177,7 @@ output = [
     "{config.out_dir}/{config.aligner}/rseqc/junction_annotation/xls/{sample}.junction.xls",
 ]
 shell = """
+set -euo pipefail
 junction_annotation.py -i {input[0]} -r {input[2]} -o {config.out_dir}/{config.aligner}/rseqc/junction_annotation/{sample} 2>| >(grep -v 'E::idx_find_and_load' | tee {config.out_dir}/{config.aligner}/rseqc/junction_annotation/log/{sample}.junction_annotation.log >&2)
 mv {config.out_dir}/{config.aligner}/rseqc/junction_annotation/{sample}.junction.xls {config.out_dir}/{config.aligner}/rseqc/junction_annotation/xls/
 mv {config.out_dir}/{config.aligner}/rseqc/junction_annotation/{sample}.junction.bed {config.out_dir}/{config.aligner}/rseqc/junction_annotation/bed/
@@ -208,6 +212,7 @@ output = [
     "{config.out_dir}/{config.aligner}/rseqc/junction_saturation/rscript/{sample}.junctionSaturation_plot.r",
 ]
 shell = """
+set -euo pipefail
 junction_saturation.py -i {input[0]} -r {input[2]} -o {config.out_dir}/{config.aligner}/rseqc/junction_saturation/{sample}
 mv {config.out_dir}/{config.aligner}/rseqc/junction_saturation/{sample}.junctionSaturation_plot.r {config.out_dir}/{config.aligner}/rseqc/junction_saturation/rscript/
 # the python only emits the plotting script — the pdf is produced by
@@ -262,6 +267,7 @@ output = [
     "{config.out_dir}/{config.aligner}/rseqc/read_duplication/xls/{sample}.seq.DupRate.xls",
 ]
 shell = """
+set -euo pipefail
 read_duplication.py -i {input[0]} -o {config.out_dir}/{config.aligner}/rseqc/read_duplication/{sample}
 mv {config.out_dir}/{config.aligner}/rseqc/read_duplication/{sample}.seq.DupRate.xls {config.out_dir}/{config.aligner}/rseqc/read_duplication/{sample}.pos.DupRate.xls {config.out_dir}/{config.aligner}/rseqc/read_duplication/xls/
 mv {config.out_dir}/{config.aligner}/rseqc/read_duplication/{sample}.DupRate_plot.r {config.out_dir}/{config.aligner}/rseqc/read_duplication/rscript/
@@ -297,8 +303,18 @@ output = [
     "{config.out_dir}/{config.aligner}/dupradar/{sample}.R_sessionInfo.log",
 ]
 shell = """
-export BAM={input[0]}
-export GTF={input[1]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/dupradar.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMP_DIR="$SCRATCH"
+BAM_ABS=$(cd "$(dirname {input[0]})" && pwd) || exit 1
+BAM_ABS="$BAM_ABS/$(basename {input[0]})"
+GTF_ABS=$(cd "$(dirname {input[1]})" && pwd) || exit 1
+GTF_ABS="$GTF_ABS/$(basename {input[1]})"
+SCRIPT_ABS=$(cd "$(dirname scripts/dupradar.r)" && pwd) || exit 1
+SCRIPT_ABS="$SCRIPT_ABS/$(basename scripts/dupradar.r)"
+export BAM="$BAM_ABS"
+export GTF="$GTF_ABS"
 export PREFIX={sample}
 export THREADS=1
 STRANDEDNESS="{meta.strandedness}"
@@ -309,14 +325,14 @@ case "$STRANDEDNESS" in
     *) export STRANDED=0;;
 esac
 export PAIRED=true
-Rscript scripts/dupradar.r
-mv {sample}_dupMatrix.txt {config.out_dir}/{config.aligner}/dupradar/gene_data/
-mv {sample}_duprateExpDens.pdf {config.out_dir}/{config.aligner}/dupradar/scatter_plot/
-mv {sample}_duprateExpBoxplot.pdf {config.out_dir}/{config.aligner}/dupradar/box_plot/
-mv {sample}_expressionHist.pdf {config.out_dir}/{config.aligner}/dupradar/histogram/
-mv {sample}_intercept_slope.txt {config.out_dir}/{config.aligner}/dupradar/intercepts_slope/
-mv {sample}_dup_intercept_mqc.txt {sample}_duprateExpDensCurve_mqc.txt {config.out_dir}/{config.aligner}/dupradar/multiqc/
-mv {sample}.R_sessionInfo.log {config.out_dir}/{config.aligner}/dupradar/
+( cd "$SCRATCH" && Rscript "$SCRIPT_ABS" )
+mv "$SCRATCH"/{sample}_dupMatrix.txt {config.out_dir}/{config.aligner}/dupradar/gene_data/
+mv "$SCRATCH"/{sample}_duprateExpDens.pdf {config.out_dir}/{config.aligner}/dupradar/scatter_plot/
+mv "$SCRATCH"/{sample}_duprateExpBoxplot.pdf {config.out_dir}/{config.aligner}/dupradar/box_plot/
+mv "$SCRATCH"/{sample}_expressionHist.pdf {config.out_dir}/{config.aligner}/dupradar/histogram/
+mv "$SCRATCH"/{sample}_intercept_slope.txt {config.out_dir}/{config.aligner}/dupradar/intercepts_slope/
+mv "$SCRATCH"/{sample}_dup_intercept_mqc.txt "$SCRATCH"/{sample}_duprateExpDensCurve_mqc.txt {config.out_dir}/{config.aligner}/dupradar/multiqc/
+mv "$SCRATCH"/{sample}.R_sessionInfo.log {config.out_dir}/{config.aligner}/dupradar/
 """
 when = "!config.skip_qc"
 [rules.resources]
@@ -333,6 +349,7 @@ description = "Name-sort markdup BAM for Qualimap (nf-core SAMTOOLS_SORT_QUALIMA
 input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"]
 output = ["{config.out_dir}/{config.aligner}/qualimap/{sample}.namesorted.bam"]
 shell = """
+set -euo pipefail
 samtools cat {input[0]} | samtools sort -n -T {sample}.namesorted --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
 """
 when = "!config.skip_qc"
@@ -342,23 +359,28 @@ memory = "36G"
 [rules.environment]
 conda = "envs/samtools.yaml"
 
-# QUALIMAP_RNASEQ: unset DISPLAY; mkdir -p tmp; export _JAVA_OPTIONS=-Djava.io.tmpdir=./tmp;
-#   qualimap --java-mem-size=29491M rnaseq --sorted -bam <namesorted> -gtf <gtf>
+# QUALIMAP_RNASEQ: unset DISPLAY; private scratch for _JAVA_OPTIONS=-Djava.io.tmpdir;
+#   qualimap --java-mem-size=<80% of effective_memory_mb>M rnaseq --sorted -bam <namesorted> -gtf <gtf>
 #            -p <strand> -pe -outdir <id>
-# (-Xmx = 36G * 0.8 = 29491M; strand: forward -> strand-specific-forward,
-# reverse -> strand-specific-reverse, else non-strand-specific)
+# (heap = 80% of the rule's effective memory, clamped to the machine; reproduces
+#  upstream 36G * 0.8 = 29491M on the declared 36G budget; strand: forward ->
+#  strand-specific-forward, reverse -> strand-specific-reverse, else
+#  non-strand-specific)
 [[rules]]
 name = "qualimap_rnaseq"
-description = "Qualimap RNA-seq QC (nf-core QUALIMAP_RNASEQ, --sorted, -Xmx29491M)"
+description = "Qualimap RNA-seq QC (nf-core QUALIMAP_RNASEQ, --sorted, heap from effective memory)"
 input = [
     "{config.out_dir}/{config.aligner}/qualimap/{sample}.namesorted.bam",
     "{config.out_dir}/reference/gtf.processed.gtf",
 ]
 output = ["{config.out_dir}/{config.aligner}/qualimap/{sample}/rnaseq_qc_results.txt"]
 shell = """
+set -euo pipefail
 unset DISPLAY
-mkdir -p tmp
-export _JAVA_OPTIONS=-Djava.io.tmpdir=./tmp
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/qualimap_rnaseq.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export _JAVA_OPTIONS="-Djava.io.tmpdir=$SCRATCH"
+XMX=$(( {effective_memory_mb} * 8 / 10 ))
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
@@ -367,7 +389,7 @@ case "$STRANDEDNESS" in
     *) P=non-strand-specific;;
 esac
 rm -rf {config.out_dir}/{config.aligner}/qualimap/{sample}
-qualimap --java-mem-size=29491M rnaseq --sorted -bam {input[0]} -gtf {input[1]} -p $P -pe -outdir {config.out_dir}/{config.aligner}/qualimap/{sample}
+qualimap --java-mem-size=${XMX}M rnaseq --sorted -bam {input[0]} -gtf {input[1]} -p $P -pe -outdir {config.out_dir}/{config.aligner}/qualimap/{sample}
 """
 when = "!config.skip_qc"
 [rules.resources]

@@ -36,6 +36,7 @@ output = [
     "{config.out_dir}/{config.aligner}/{sample}/logs/salmon_quant.log",
 ]
 shell = """
+set -euo pipefail
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
@@ -85,6 +86,7 @@ output = [
     "{config.out_dir}/{config.aligner}/{sample}/logs/salmon_quant.log",
 ]
 shell = """
+set -euo pipefail
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
@@ -126,6 +128,7 @@ output = [
 ]
 depends_on = ["salmon_quant", "salmon_quant_bowtie2", "salmon_quant_umi"]
 shell = """
+set -euo pipefail
 FIRST_SAMPLE=$(printf "%s" "{config.samples_list}" | cut -d, -f1)
 python scripts/tx2gene.py \\
     --quant-dir {config.out_dir}/{config.aligner}/$FIRST_SAMPLE \\
@@ -170,26 +173,29 @@ output = [
 ]
 when = "(config.aligner == 'star_salmon' || config.aligner == 'bowtie2_salmon') && !config.skip_alignment && !config.skip_quantification_merge"
 shell = """
-rm -rf quants
-mkdir -p quants
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/tximport.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH/quants"
 for q in {input}; do
     case "$q" in
         */quant.sf)
-            d="quants/$(basename "$(dirname "$q")")"
+            d="$SCRATCH/quants/$(basename "$(dirname "$q")")"
             mkdir -p "$d"
             cp -L "$q" "$d/"
             ;;
     esac
 done
 Rscript scripts/tximport.r \\
-    --quants-dir quants \\
+    --quants-dir "$SCRATCH/quants" \\
     --tx2gene {input[0]} \\
     --quant-type salmon \\
-    --prefix salmon.merged
-mv salmon.merged.gene_counts.tsv salmon.merged.gene_tpm.tsv salmon.merged.gene_lengths.tsv \\
-    salmon.merged.gene_counts_scaled.tsv salmon.merged.gene_counts_length_scaled.tsv \\
-    salmon.merged.transcript_counts.tsv salmon.merged.transcript_tpm.tsv salmon.merged.transcript_lengths.tsv \\
-    salmon.merged.tx2gene_augmented.tsv salmon.merged.R_sessionInfo.log \\
+    --prefix "$SCRATCH/salmon.merged"
+mkdir -p {config.out_dir}/{config.aligner}
+mv "$SCRATCH"/salmon.merged.gene_counts.tsv "$SCRATCH"/salmon.merged.gene_tpm.tsv "$SCRATCH"/salmon.merged.gene_lengths.tsv \\
+    "$SCRATCH"/salmon.merged.gene_counts_scaled.tsv "$SCRATCH"/salmon.merged.gene_counts_length_scaled.tsv \\
+    "$SCRATCH"/salmon.merged.transcript_counts.tsv "$SCRATCH"/salmon.merged.transcript_tpm.tsv "$SCRATCH"/salmon.merged.transcript_lengths.tsv \\
+    "$SCRATCH"/salmon.merged.tx2gene_augmented.tsv "$SCRATCH"/salmon.merged.R_sessionInfo.log \\
     {config.out_dir}/{config.aligner}/
 """
 [rules.resources]
@@ -227,21 +233,25 @@ output = [
 ]
 when = "(config.aligner == 'star_salmon' || config.aligner == 'bowtie2_salmon') && !config.skip_alignment && !config.skip_quantification_merge"
 shell = """
-printf "sample\\n" > samples.tsv
-printf "%s\\n" "{config.samples_list}" | tr ',' '\\n' >> samples.tsv
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/summarizedexperiment.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+printf "sample\\n" > "$SCRATCH/samples.tsv"
+printf "%s\\n" "{config.samples_list}" | tr ',' '\\n' >> "$SCRATCH/samples.tsv"
 Rscript scripts/summarizedexperiment.r \\
     --matrix-files "{config.out_dir}/{config.aligner}/salmon.merged.gene_counts.tsv {config.out_dir}/{config.aligner}/salmon.merged.gene_tpm.tsv {config.out_dir}/{config.aligner}/salmon.merged.gene_lengths.tsv {config.out_dir}/{config.aligner}/salmon.merged.gene_counts_scaled.tsv {config.out_dir}/{config.aligner}/salmon.merged.gene_counts_length_scaled.tsv" \\
     --assay-names counts,counts_length_scaled,counts_scaled,lengths,tpm \\
     --rowdata {config.out_dir}/{config.aligner}/salmon.merged.tx2gene.tsv \\
-    --coldata samples.tsv \\
-    --prefix salmon.merged.gene
+    --coldata "$SCRATCH/samples.tsv" \\
+    --prefix "$SCRATCH/salmon.merged.gene"
 Rscript scripts/summarizedexperiment.r \\
     --matrix-files "{config.out_dir}/{config.aligner}/salmon.merged.transcript_counts.tsv {config.out_dir}/{config.aligner}/salmon.merged.transcript_tpm.tsv {config.out_dir}/{config.aligner}/salmon.merged.transcript_lengths.tsv" \\
     --assay-names counts,tpm,length \\
     --rowdata {config.out_dir}/{config.aligner}/salmon.merged.tx2gene.tsv \\
-    --coldata samples.tsv \\
-    --prefix salmon.merged.transcript
-mv salmon.merged.gene.SummarizedExperiment.rds salmon.merged.transcript.SummarizedExperiment.rds \\
+    --coldata "$SCRATCH/samples.tsv" \\
+    --prefix "$SCRATCH/salmon.merged.transcript"
+mkdir -p {config.out_dir}/{config.aligner}
+mv "$SCRATCH"/salmon.merged.gene.SummarizedExperiment.rds "$SCRATCH"/salmon.merged.transcript.SummarizedExperiment.rds \\
     {config.out_dir}/{config.aligner}/
 """
 [rules.resources]
@@ -271,6 +281,7 @@ output = [
 ]
 when = "!config.skip_stringtie"
 shell = """
+set -euo pipefail
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
@@ -327,6 +338,9 @@ output = [
 ]
 when = "(config.aligner == 'star_salmon' || config.aligner == 'bowtie2_salmon') && !config.skip_alignment && !config.skip_qc && !config.skip_deseq2_qc && !config.skip_quantification_merge"
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/deseq2_qc.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 VST_FLAG=""
 if [ "{config.deseq2_vst}" = "true" ]; then
     VST_FLAG="--vst TRUE"
@@ -334,28 +348,28 @@ fi
 LABEL=$(printf '%s' "{config.aligner}" | tr '[:lower:]' '[:upper:]')
 Rscript scripts/deseq2_qc.r \\
     --count_file {input[0]} \\
-    --outdir ./ \\
+    --outdir "$SCRATCH" \\
     --cores 6 \\
     --outprefix deseq2 \\
     $VST_FLAG
-if [ -f "R_sessionInfo.log" ]; then
-    sed "s/deseq2_pca/{config.aligner}_deseq2_pca/g" <{input[1]} > pca_header.tmp
-    sed -i -e "s/DESeq2 PCA/$LABEL DESeq2 PCA/g" pca_header.tmp
-    cat pca_header.tmp *.pca.vals.txt > {config.aligner}.pca.vals_mqc.tsv
-    rm pca_header.tmp
-    sed "s/deseq2_clustering/{config.aligner}_deseq2_clustering/g" <{input[2]} > clustering_header.tmp
-    sed -i -e "s/DESeq2 sample/$LABEL DESeq2 sample/g" clustering_header.tmp
-    cat clustering_header.tmp *.sample.dists.txt > {config.aligner}.sample.dists_mqc.tsv
-    rm clustering_header.tmp
+if [ -f "$SCRATCH/R_sessionInfo.log" ]; then
+    sed "s/deseq2_pca/{config.aligner}_deseq2_pca/g" <{input[1]} > "$SCRATCH/pca_header.tmp"
+    sed -i -e "s/DESeq2 PCA/$LABEL DESeq2 PCA/g" "$SCRATCH/pca_header.tmp"
+    cat "$SCRATCH/pca_header.tmp" "$SCRATCH"/*.pca.vals.txt > "$SCRATCH/{config.aligner}.pca.vals_mqc.tsv"
+    rm "$SCRATCH/pca_header.tmp"
+    sed "s/deseq2_clustering/{config.aligner}_deseq2_clustering/g" <{input[2]} > "$SCRATCH/clustering_header.tmp"
+    sed -i -e "s/DESeq2 sample/$LABEL DESeq2 sample/g" "$SCRATCH/clustering_header.tmp"
+    cat "$SCRATCH/clustering_header.tmp" "$SCRATCH"/*.sample.dists.txt > "$SCRATCH/{config.aligner}.sample.dists_mqc.tsv"
+    rm "$SCRATCH/clustering_header.tmp"
 fi
 mkdir -p {config.out_dir}/{config.aligner}/deseq2_qc
-mv deseq2.dds.RData deseq2.pca.vals.txt deseq2.plots.pdf deseq2.sample.dists.txt \\
-    {config.aligner}.pca.vals_mqc.tsv {config.aligner}.sample.dists_mqc.tsv R_sessionInfo.log \\
+mv "$SCRATCH"/deseq2.dds.RData "$SCRATCH"/deseq2.pca.vals.txt "$SCRATCH"/deseq2.plots.pdf "$SCRATCH"/deseq2.sample.dists.txt \\
+    "$SCRATCH"/{config.aligner}.pca.vals_mqc.tsv "$SCRATCH"/{config.aligner}.sample.dists_mqc.tsv "$SCRATCH"/R_sessionInfo.log \\
     {config.out_dir}/{config.aligner}/deseq2_qc/
 # rm -rf first: a bare mv onto a stale dir from an earlier run era
 # fails with "File exists" when the engine re-runs this rule
 rm -rf {config.out_dir}/{config.aligner}/deseq2_qc/size_factors
-mv size_factors {config.out_dir}/{config.aligner}/deseq2_qc/
+mv "$SCRATCH/size_factors" {config.out_dir}/{config.aligner}/deseq2_qc/
 """
 [rules.resources]
 threads = 6
@@ -385,6 +399,7 @@ description = "Coordinate sort of the STAR toTranscriptome BAM (nf-core BAM_SORT
 input = ["{config.out_dir}/{config.aligner}/{sample}.Aligned.toTranscriptome.out.bam"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.sorted.bam"]
 shell = """
+set -euo pipefail
 samtools cat {input[0]} | samtools sort -T {sample}.transcriptome.sorted --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
 """
 when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem')"
@@ -404,6 +419,7 @@ description = "Coordinate sort of the Bowtie2 query-grouped BAM (nf-core BAM_SOR
 input = ["{config.out_dir}/{config.aligner}/{sample}.bam"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.sorted.bam"]
 shell = """
+set -euo pipefail
 samtools cat {input[0]} | samtools sort -T {sample}.transcriptome.sorted --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
 """
 when = "config.with_umi && !config.skip_alignment && config.aligner == 'bowtie2_salmon'"
@@ -451,12 +467,13 @@ output = [
 ]
 shell = """
 set -euo pipefail
-#Prevent matplotlib from using /tmp
+# Per-sample scratch: matplotlib config and umi_tools temp files must not share cwd
 # umi_tools dedup fetches by position — the transcriptome BAM must be
 # indexed (live: pysam "fetch called on bamfile without index").
 samtools index {input[0]}
-mkdir .tmp && chmod 777 .tmp
-MPLCONFIGDIR=.tmp TMPDIR=.tmp PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.umi_dedup.transcriptome.sorted.bam -L {sample}.umi_dedup.transcriptome.sorted.log --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_transcriptome.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.umi_dedup.transcriptome.sorted.bam -L {sample}.umi_dedup.transcriptome.sorted.log --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
 mkdir -p {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log
 mv {sample}.umi_dedup.transcriptome.sorted.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.transcriptome.sorted.log {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/
@@ -471,19 +488,22 @@ conda = "envs/umitools.yaml"
 [[rules]]
 name = "bam_dedup_transcriptome_umitools_primary"
 description = "UMI-tools dedup of the primary-filtered transcriptome BAM (nf-core SAMTOOLS_VIEW_PRIMARY + UMITOOLS_DEDUP)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam"]
+input = [
+    "{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam",
+    "{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam.bai",
+]
 output = [
     "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam",
     "{config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted.log",
 ]
 shell = """
 set -euo pipefail
-#Prevent matplotlib from using /tmp
-# umi_tools dedup fetches by position — the transcriptome BAM must be
-# indexed (live: pysam "fetch called on bamfile without index").
-samtools index {input[0]}
-mkdir .tmp && chmod 777 .tmp
-MPLCONFIGDIR=.tmp TMPDIR=.tmp PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.umi_dedup.transcriptome.sorted.bam -L {sample}.umi_dedup.transcriptome.sorted.log --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
+# Per-sample scratch: matplotlib config and umi_tools temp files must not share cwd
+# The declared .bai input (from samtools_index_primary_transcriptome) orders
+# the index before dedup; umi_tools fetches by position.
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_transcriptome.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.umi_dedup.transcriptome.sorted.bam -L {sample}.umi_dedup.transcriptome.sorted.log --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
 mkdir -p {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log
 mv {sample}.umi_dedup.transcriptome.sorted.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.transcriptome.sorted.log {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/
@@ -508,12 +528,13 @@ output = [
 ]
 shell = """
 set -euo pipefail
-#Prevent matplotlib from using /tmp
+# Per-sample scratch: matplotlib config and umi_tools temp files must not share cwd
 # umi_tools dedup fetches by position — the transcriptome BAM must be
 # indexed (live: pysam "fetch called on bamfile without index").
 samtools index {input[0]}
-mkdir .tmp && chmod 777 .tmp
-MPLCONFIGDIR=.tmp TMPDIR=.tmp PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.umi_dedup.transcriptome.sorted.bam -L {sample}.umi_dedup.transcriptome.sorted.log --output-stats {sample}.umi_dedup.transcriptome.sorted --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_transcriptome.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.umi_dedup.transcriptome.sorted.bam -L {sample}.umi_dedup.transcriptome.sorted.log --output-stats {sample}.umi_dedup.transcriptome.sorted --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
 mkdir -p {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log
 mv {sample}.umi_dedup.transcriptome.sorted.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.transcriptome.sorted.log {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/
@@ -529,7 +550,10 @@ conda = "envs/umitools.yaml"
 [[rules]]
 name = "bam_dedup_transcriptome_umitools_primary_stats"
 description = "UMI-tools dedup of the primary-filtered transcriptome BAM with --output-stats TSVs (nf-core SAMTOOLS_VIEW_PRIMARY + UMITOOLS_DEDUP)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam"]
+input = [
+    "{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam",
+    "{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam.bai",
+]
 output = [
     "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam",
     "{config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted.log",
@@ -539,12 +563,12 @@ output = [
 ]
 shell = """
 set -euo pipefail
-#Prevent matplotlib from using /tmp
-# umi_tools dedup fetches by position — the transcriptome BAM must be
-# indexed (live: pysam "fetch called on bamfile without index").
-samtools index {input[0]}
-mkdir .tmp && chmod 777 .tmp
-MPLCONFIGDIR=.tmp TMPDIR=.tmp PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.umi_dedup.transcriptome.sorted.bam -L {sample}.umi_dedup.transcriptome.sorted.log --output-stats {sample}.umi_dedup.transcriptome.sorted --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
+# Per-sample scratch: matplotlib config and umi_tools temp files must not share cwd
+# The declared .bai input (from samtools_index_primary_transcriptome) orders
+# the index before dedup; umi_tools fetches by position.
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_transcriptome.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.umi_dedup.transcriptome.sorted.bam -L {sample}.umi_dedup.transcriptome.sorted.log --output-stats {sample}.umi_dedup.transcriptome.sorted --paired --unpaired-reads=discard --chimeric-pairs=discard --method='directional' --random-seed=100
 mkdir -p {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log
 mv {sample}.umi_dedup.transcriptome.sorted.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.transcriptome.sorted.log {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/
@@ -572,7 +596,8 @@ set -euo pipefail
 # `which` allows us to get the directory that contains `umicollapse`, independent of whether we
 # are in a container or conda environment.
 UMICOLLAPSE_JAR=$(dirname $(which umicollapse))/../share/umicollapse-1.1.0-0/umicollapse.jar
-java -Xmx184320M -Xss999M -jar $UMICOLLAPSE_JAR bam -i {input[0]} -o {sample}.umi_dedup.transcriptome.sorted.bam --two-pass --paired --remove-unpaired --remove-chimeric --algo 'dir' | tee {sample}.umi_dedup.transcriptome.sorted_UMICollapse.log
+XMX=$(( {effective_memory_mb} * 9 / 10 ))
+java -Xmx${XMX}M -Xss999M -jar $UMICOLLAPSE_JAR bam -i {input[0]} -o {sample}.umi_dedup.transcriptome.sorted.bam --two-pass --paired --remove-unpaired --remove-chimeric --algo 'dir' | tee {sample}.umi_dedup.transcriptome.sorted_UMICollapse.log
 mkdir -p {config.out_dir}/{config.aligner}/umicollapse/transcriptomic_dedup_log
 mv {sample}.umi_dedup.transcriptome.sorted.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.transcriptome.sorted_UMICollapse.log {config.out_dir}/{config.aligner}/umicollapse/transcriptomic_dedup_log/
@@ -641,6 +666,7 @@ description = "Name-sort the UMI-deduped transcriptome BAM (nf-core SAMTOOLS_SOR
 input = ["{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.bam"]
 shell = """
+set -euo pipefail
 samtools cat {input[0]} | samtools sort -n -T {sample}.umi_dedup.transcriptome --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
 """
 when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')"
@@ -693,6 +719,7 @@ output = [
     "{config.out_dir}/{config.aligner}/{sample}/logs/salmon_quant.log",
 ]
 shell = """
+set -euo pipefail
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
@@ -769,6 +796,8 @@ output = [
 ]
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rsem.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 INDEX=$(find -L {input[1]} -name "*.grp" | sed 's/\\.grp$//')
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
@@ -779,7 +808,7 @@ case "$STRANDEDNESS" in
 esac
 rsem-calculate-expression \\
     --num-threads 12 \\
-    --temporary-folder ./tmp/ \\
+    --temporary-folder "$SCRATCH/" \\
     --alignments \\
     $STRAND \\
     --paired-end \\
@@ -812,6 +841,8 @@ output = [
 ]
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rsem.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 INDEX=$(find -L {input[1]} -name "*.grp" | sed 's/\\.grp$//')
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
@@ -822,7 +853,7 @@ case "$STRANDEDNESS" in
 esac
 rsem-calculate-expression \\
     --num-threads 12 \\
-    --temporary-folder ./tmp/ \\
+    --temporary-folder "$SCRATCH/" \\
     --alignments \\
     $STRAND \\
     --paired-end \\
@@ -858,42 +889,46 @@ output = [
 ]
 shell = """
 set -euo pipefail
-mkdir -p tmp/genes tmp/isoforms
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rsem_merge_counts.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH/genes" "$SCRATCH/isoforms"
 for fileid in {input}; do
     case "$fileid" in
-        *.genes.results) cp -L "$fileid" tmp/genes/ ;;
-        *.isoforms.results) cp -L "$fileid" tmp/isoforms/ ;;
+        *.genes.results) cp -L "$fileid" "$SCRATCH/genes/" ;;
+        *.isoforms.results) cp -L "$fileid" "$SCRATCH/isoforms/" ;;
     esac
 done
-cut -f 1,2 `ls tmp/genes/* | head -n 1` > gene_ids.txt
-for fileid in `ls tmp/genes/*`; do
-    samplename=`basename $fileid | sed s/\\.genes\\.results$//g`
-    echo $samplename > tmp/genes/${samplename}.counts.txt
-    cut -f 5 $fileid | tail -n+2 >> tmp/genes/${samplename}.counts.txt
-    echo $samplename > tmp/genes/${samplename}.tpm.txt
-    cut -f 6 $fileid | tail -n+2 >> tmp/genes/${samplename}.tpm.txt
+set -- "$SCRATCH"/genes/*
+cut -f 1,2 "$1" > "$SCRATCH/gene_ids.txt"
+for fileid in "$SCRATCH"/genes/*; do
+    samplename=$(basename "$fileid" | sed 's/\\.genes\\.results$//g')
+    echo "$samplename" > "$SCRATCH/genes/${samplename}.counts.txt"
+    cut -f 5 "$fileid" | tail -n+2 >> "$SCRATCH/genes/${samplename}.counts.txt"
+    echo "$samplename" > "$SCRATCH/genes/${samplename}.tpm.txt"
+    cut -f 6 "$fileid" | tail -n+2 >> "$SCRATCH/genes/${samplename}.tpm.txt"
 done
-cut -f 1,2 `ls tmp/isoforms/* | head -n 1` > transcript_ids.txt
-for fileid in `ls tmp/isoforms/*`; do
-    samplename=`basename $fileid | sed s/\\.isoforms\\.results$//g`
-    echo $samplename > tmp/isoforms/${samplename}.counts.txt
-    cut -f 5 $fileid | tail -n+2 >> tmp/isoforms/${samplename}.counts.txt
-    echo $samplename > tmp/isoforms/${samplename}.tpm.txt
-    cut -f 6 $fileid | tail -n+2 >> tmp/isoforms/${samplename}.tpm.txt
+set -- "$SCRATCH"/isoforms/*
+cut -f 1,2 "$1" > "$SCRATCH/transcript_ids.txt"
+for fileid in "$SCRATCH"/isoforms/*; do
+    samplename=$(basename "$fileid" | sed 's/\\.isoforms\\.results$//g')
+    echo "$samplename" > "$SCRATCH/isoforms/${samplename}.counts.txt"
+    cut -f 5 "$fileid" | tail -n+2 >> "$SCRATCH/isoforms/${samplename}.counts.txt"
+    echo "$samplename" > "$SCRATCH/isoforms/${samplename}.tpm.txt"
+    cut -f 6 "$fileid" | tail -n+2 >> "$SCRATCH/isoforms/${samplename}.tpm.txt"
 done
-paste gene_ids.txt tmp/genes/*.counts.txt > all_samples.gene_counts.tsv
-paste gene_ids.txt tmp/genes/*.tpm.txt > all_samples.gene_tpm.tsv
-paste transcript_ids.txt tmp/isoforms/*.counts.txt > all_samples.transcript_counts.tsv
-paste transcript_ids.txt tmp/isoforms/*.tpm.txt > all_samples.transcript_tpm.tsv
+paste "$SCRATCH/gene_ids.txt" "$SCRATCH"/genes/*.counts.txt > all_samples.gene_counts.tsv
+paste "$SCRATCH/gene_ids.txt" "$SCRATCH"/genes/*.tpm.txt > all_samples.gene_tpm.tsv
+paste "$SCRATCH/transcript_ids.txt" "$SCRATCH"/isoforms/*.counts.txt > all_samples.transcript_counts.tsv
+paste "$SCRATCH/transcript_ids.txt" "$SCRATCH"/isoforms/*.tpm.txt > all_samples.transcript_tpm.tsv
 echo -e "sample_name\\tgene_id\\ttranscript_id(s)\\tlength\\teffective_length\\texpected_count\\tTPM\\tFPKM" > all_samples.genes_long.tsv
-for fileid in `ls tmp/genes/*.genes.results`; do
-    samplename=`basename $fileid | sed s/\\.genes\\.results$//g`
-    tail -n+2 $fileid | awk -v sample=$samplename 'BEGIN{OFS="\\t"}{print sample,$1,$2,$3,$4,$5,$6,$7}' >> all_samples.genes_long.tsv
+for fileid in "$SCRATCH"/genes/*.genes.results; do
+    samplename=$(basename "$fileid" | sed 's/\\.genes\\.results$//g')
+    tail -n+2 "$fileid" | awk -v sample="$samplename" 'BEGIN{OFS="\\t"}{print sample,$1,$2,$3,$4,$5,$6,$7}' >> all_samples.genes_long.tsv
 done
 echo -e "sample_name\\ttranscript_id\\tgene_id\\tlength\\teffective_length\\texpected_count\\tTPM\\tFPKM\\tIsoPct" > all_samples.isoforms_long.tsv
-for fileid in `ls tmp/isoforms/*.isoforms.results`; do
-    samplename=`basename $fileid | sed s/\\.isoforms\\.results$//g`
-    tail -n+2 $fileid | awk -v sample=$samplename 'BEGIN{OFS="\\t"}{print sample,$1,$2,$3,$4,$5,$6,$7,$8}' >> all_samples.isoforms_long.tsv
+for fileid in "$SCRATCH"/isoforms/*.isoforms.results; do
+    samplename=$(basename "$fileid" | sed 's/\\.isoforms\\.results$//g')
+    tail -n+2 "$fileid" | awk -v sample="$samplename" 'BEGIN{OFS="\\t"}{print sample,$1,$2,$3,$4,$5,$6,$7,$8}' >> all_samples.isoforms_long.tsv
 done
 mkdir -p {config.out_dir}/{config.aligner}/rsem_merge_counts
 mv all_samples.gene_counts.tsv all_samples.gene_tpm.tsv all_samples.transcript_counts.tsv all_samples.transcript_tpm.tsv all_samples.genes_long.tsv all_samples.isoforms_long.tsv {config.out_dir}/{config.aligner}/rsem_merge_counts/
@@ -921,6 +956,7 @@ output = [
 ]
 depends_on = ["rsem_calculateexpression", "rsem_calculateexpression_umi"]
 shell = """
+set -euo pipefail
 FIRST_SAMPLE=$(printf "%s" "{config.samples_list}" | cut -d, -f1)
 mkdir -p qfirst
 cp -L {config.out_dir}/{config.aligner}/$FIRST_SAMPLE.isoforms.results qfirst/
@@ -960,24 +996,27 @@ output = [
 ]
 when = "config.aligner == 'star_rsem' && !config.skip_alignment && !config.skip_quantification_merge"
 shell = """
-rm -rf quants
-mkdir -p quants
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/tximport_rsem.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH/quants"
 for q in {input}; do
     case "$q" in
         *.isoforms.results)
-            cp -L "$q" quants/
+            cp -L "$q" "$SCRATCH/quants/"
             ;;
     esac
 done
 Rscript scripts/tximport.r \\
-    --quants-dir quants \\
+    --quants-dir "$SCRATCH/quants" \\
     --tx2gene {input[0]} \\
     --quant-type rsem \\
-    --prefix rsem.merged
-mv rsem.merged.gene_counts.tsv rsem.merged.gene_tpm.tsv rsem.merged.gene_lengths.tsv \\
-    rsem.merged.gene_counts_scaled.tsv rsem.merged.gene_counts_length_scaled.tsv \\
-    rsem.merged.transcript_counts.tsv rsem.merged.transcript_tpm.tsv rsem.merged.transcript_lengths.tsv \\
-    rsem.merged.tx2gene_augmented.tsv rsem.merged.R_sessionInfo.log \\
+    --prefix "$SCRATCH/rsem.merged"
+mkdir -p {config.out_dir}/{config.aligner}
+mv "$SCRATCH"/rsem.merged.gene_counts.tsv "$SCRATCH"/rsem.merged.gene_tpm.tsv "$SCRATCH"/rsem.merged.gene_lengths.tsv \\
+    "$SCRATCH"/rsem.merged.gene_counts_scaled.tsv "$SCRATCH"/rsem.merged.gene_counts_length_scaled.tsv \\
+    "$SCRATCH"/rsem.merged.transcript_counts.tsv "$SCRATCH"/rsem.merged.transcript_tpm.tsv "$SCRATCH"/rsem.merged.transcript_lengths.tsv \\
+    "$SCRATCH"/rsem.merged.tx2gene_augmented.tsv "$SCRATCH"/rsem.merged.R_sessionInfo.log \\
     {config.out_dir}/{config.aligner}/
 """
 [rules.resources]
@@ -1006,21 +1045,25 @@ output = [
 ]
 when = "config.aligner == 'star_rsem' && !config.skip_alignment && !config.skip_quantification_merge"
 shell = """
-printf "sample\\n" > samples.tsv
-printf "%s\\n" "{config.samples_list}" | tr ',' '\\n' >> samples.tsv
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/summarizedexperiment.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+printf "sample\\n" > "$SCRATCH/samples.tsv"
+printf "%s\\n" "{config.samples_list}" | tr ',' '\\n' >> "$SCRATCH/samples.tsv"
 Rscript scripts/summarizedexperiment.r \\
     --matrix-files "{config.out_dir}/{config.aligner}/rsem.merged.gene_counts.tsv {config.out_dir}/{config.aligner}/rsem.merged.gene_tpm.tsv {config.out_dir}/{config.aligner}/rsem.merged.gene_lengths.tsv {config.out_dir}/{config.aligner}/rsem.merged.gene_counts_scaled.tsv {config.out_dir}/{config.aligner}/rsem.merged.gene_counts_length_scaled.tsv" \\
     --assay-names counts,counts_length_scaled,counts_scaled,lengths,tpm \\
     --rowdata {config.out_dir}/{config.aligner}/rsem.merged.tx2gene.tsv \\
-    --coldata samples.tsv \\
-    --prefix rsem.merged.gene
+    --coldata "$SCRATCH/samples.tsv" \\
+    --prefix "$SCRATCH/rsem.merged.gene"
 Rscript scripts/summarizedexperiment.r \\
     --matrix-files "{config.out_dir}/{config.aligner}/rsem.merged.transcript_counts.tsv {config.out_dir}/{config.aligner}/rsem.merged.transcript_tpm.tsv {config.out_dir}/{config.aligner}/rsem.merged.transcript_lengths.tsv" \\
     --assay-names counts,tpm,length \\
     --rowdata {config.out_dir}/{config.aligner}/rsem.merged.tx2gene.tsv \\
-    --coldata samples.tsv \\
-    --prefix rsem.merged.transcript
-mv rsem.merged.gene.SummarizedExperiment.rds rsem.merged.transcript.SummarizedExperiment.rds \\
+    --coldata "$SCRATCH/samples.tsv" \\
+    --prefix "$SCRATCH/rsem.merged.transcript"
+mkdir -p {config.out_dir}/{config.aligner}
+mv "$SCRATCH"/rsem.merged.gene.SummarizedExperiment.rds "$SCRATCH"/rsem.merged.transcript.SummarizedExperiment.rds \\
     {config.out_dir}/{config.aligner}/
 """
 [rules.resources]
@@ -1050,37 +1093,40 @@ output = [
 ]
 when = "config.aligner == 'star_rsem' && !config.skip_alignment && !config.skip_qc && !config.skip_deseq2_qc && !config.skip_quantification_merge"
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/deseq2_qc.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 VST_FLAG=""
 if [ "{config.deseq2_vst}" = "true" ]; then
     VST_FLAG="--vst TRUE"
 fi
 Rscript scripts/deseq2_qc.r \\
     --count_file {input[0]} \\
-    --outdir ./ \\
+    --outdir "$SCRATCH" \\
     --cores 6 \\
     --outprefix deseq2 \\
     --id_col 1 \\
     --sample_suffix '' \\
     --count_col 3 \\
     $VST_FLAG
-if [ -f "R_sessionInfo.log" ]; then
-    sed "s/deseq2_pca/{config.aligner}_deseq2_pca/g" <{input[1]} > pca_header.tmp
-    sed -i -e "s/DESeq2 PCA/STAR_RSEM DESeq2 PCA/g" pca_header.tmp
-    cat pca_header.tmp *.pca.vals.txt > {config.aligner}.pca.vals_mqc.tsv
-    rm pca_header.tmp
-    sed "s/deseq2_clustering/{config.aligner}_deseq2_clustering/g" <{input[2]} > clustering_header.tmp
-    sed -i -e "s/DESeq2 sample/STAR_RSEM DESeq2 sample/g" clustering_header.tmp
-    cat clustering_header.tmp *.sample.dists.txt > {config.aligner}.sample.dists_mqc.tsv
-    rm clustering_header.tmp
+if [ -f "$SCRATCH/R_sessionInfo.log" ]; then
+    sed "s/deseq2_pca/{config.aligner}_deseq2_pca/g" <{input[1]} > "$SCRATCH/pca_header.tmp"
+    sed -i -e "s/DESeq2 PCA/STAR_RSEM DESeq2 PCA/g" "$SCRATCH/pca_header.tmp"
+    cat "$SCRATCH/pca_header.tmp" "$SCRATCH"/*.pca.vals.txt > "$SCRATCH/{config.aligner}.pca.vals_mqc.tsv"
+    rm "$SCRATCH/pca_header.tmp"
+    sed "s/deseq2_clustering/{config.aligner}_deseq2_clustering/g" <{input[2]} > "$SCRATCH/clustering_header.tmp"
+    sed -i -e "s/DESeq2 sample/STAR_RSEM DESeq2 sample/g" "$SCRATCH/clustering_header.tmp"
+    cat "$SCRATCH/clustering_header.tmp" "$SCRATCH"/*.sample.dists.txt > "$SCRATCH/{config.aligner}.sample.dists_mqc.tsv"
+    rm "$SCRATCH/clustering_header.tmp"
 fi
 mkdir -p {config.out_dir}/{config.aligner}/deseq2_qc
-mv deseq2.dds.RData deseq2.pca.vals.txt deseq2.plots.pdf deseq2.sample.dists.txt \\
-    {config.aligner}.pca.vals_mqc.tsv {config.aligner}.sample.dists_mqc.tsv R_sessionInfo.log \\
+mv "$SCRATCH"/deseq2.dds.RData "$SCRATCH"/deseq2.pca.vals.txt "$SCRATCH"/deseq2.plots.pdf "$SCRATCH"/deseq2.sample.dists.txt \\
+    "$SCRATCH"/{config.aligner}.pca.vals_mqc.tsv "$SCRATCH"/{config.aligner}.sample.dists_mqc.tsv "$SCRATCH"/R_sessionInfo.log \\
     {config.out_dir}/{config.aligner}/deseq2_qc/
 # rm -rf first: a bare mv onto a stale dir from an earlier run era
 # fails with "File exists" when the engine re-runs this rule
 rm -rf {config.out_dir}/{config.aligner}/deseq2_qc/size_factors
-mv size_factors {config.out_dir}/{config.aligner}/deseq2_qc/
+mv "$SCRATCH/size_factors" {config.out_dir}/{config.aligner}/deseq2_qc/
 """
 [rules.resources]
 threads = 6
@@ -1374,6 +1420,7 @@ output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/logs/salmon_quant.log",
 ]
 shell = """
+set -euo pipefail
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
@@ -1415,6 +1462,7 @@ output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/logs/salmon_quant.log",
 ]
 shell = """
+set -euo pipefail
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
@@ -1456,6 +1504,7 @@ output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/logs/salmon_quant.log",
 ]
 shell = """
+set -euo pipefail
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
@@ -1497,6 +1546,7 @@ output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/logs/salmon_quant.log",
 ]
 shell = """
+set -euo pipefail
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
@@ -1538,6 +1588,7 @@ output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/logs/salmon_quant.log",
 ]
 shell = """
+set -euo pipefail
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
@@ -1573,6 +1624,7 @@ output = [
 ]
 depends_on = ["salmon_quant_pseudo", "salmon_quant_pseudo_bbsplit", "salmon_quant_pseudo_sortmerna", "salmon_quant_pseudo_bowtie2", "salmon_quant_pseudo_ribodetector", "kallisto_quant_pseudo", "kallisto_quant_pseudo_bbsplit", "kallisto_quant_pseudo_sortmerna", "kallisto_quant_pseudo_bowtie2", "kallisto_quant_pseudo_ribodetector"]
 shell = """
+set -euo pipefail
 FIRST_SAMPLE=$(printf "%s" "{config.samples_list}" | cut -d, -f1)
 python scripts/tx2gene.py \\
     --quant-dir {config.out_dir}/{config.pseudo_aligner}/$FIRST_SAMPLE \\
@@ -1611,26 +1663,29 @@ output = [
 ]
 when = "(config.pseudo_aligner == 'salmon' || config.pseudo_aligner == 'kallisto') && !config.skip_pseudo_alignment && !config.skip_quantification_merge"
 shell = """
-rm -rf quants
-mkdir -p quants
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/tximport_pseudo.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p "$SCRATCH/quants"
 for q in {input}; do
     case "$q" in
         */quant.sf|*/abundance.tsv)
-            d="quants/$(basename "$(dirname "$q")")"
+            d="$SCRATCH/quants/$(basename "$(dirname "$q")")"
             mkdir -p "$d"
             cp -L "$q" "$d/"
             ;;
     esac
 done
 Rscript scripts/tximport.r \\
-    --quants-dir quants \\
+    --quants-dir "$SCRATCH/quants" \\
     --tx2gene {input[0]} \\
     --quant-type {config.pseudo_aligner} \\
-    --prefix {config.pseudo_aligner}.merged
-mv {config.pseudo_aligner}.merged.gene_counts.tsv {config.pseudo_aligner}.merged.gene_tpm.tsv {config.pseudo_aligner}.merged.gene_lengths.tsv \\
-    {config.pseudo_aligner}.merged.gene_counts_scaled.tsv {config.pseudo_aligner}.merged.gene_counts_length_scaled.tsv \\
-    {config.pseudo_aligner}.merged.transcript_counts.tsv {config.pseudo_aligner}.merged.transcript_tpm.tsv {config.pseudo_aligner}.merged.transcript_lengths.tsv \\
-    {config.pseudo_aligner}.merged.tx2gene_augmented.tsv {config.pseudo_aligner}.merged.R_sessionInfo.log \\
+    --prefix "$SCRATCH/{config.pseudo_aligner}.merged"
+mkdir -p {config.out_dir}/{config.pseudo_aligner}
+mv "$SCRATCH"/{config.pseudo_aligner}.merged.gene_counts.tsv "$SCRATCH"/{config.pseudo_aligner}.merged.gene_tpm.tsv "$SCRATCH"/{config.pseudo_aligner}.merged.gene_lengths.tsv \\
+    "$SCRATCH"/{config.pseudo_aligner}.merged.gene_counts_scaled.tsv "$SCRATCH"/{config.pseudo_aligner}.merged.gene_counts_length_scaled.tsv \\
+    "$SCRATCH"/{config.pseudo_aligner}.merged.transcript_counts.tsv "$SCRATCH"/{config.pseudo_aligner}.merged.transcript_tpm.tsv "$SCRATCH"/{config.pseudo_aligner}.merged.transcript_lengths.tsv \\
+    "$SCRATCH"/{config.pseudo_aligner}.merged.tx2gene_augmented.tsv "$SCRATCH"/{config.pseudo_aligner}.merged.R_sessionInfo.log \\
     {config.out_dir}/{config.pseudo_aligner}/
 """
 [rules.resources]
@@ -1659,21 +1714,25 @@ output = [
 ]
 when = "(config.pseudo_aligner == 'salmon' || config.pseudo_aligner == 'kallisto') && !config.skip_pseudo_alignment && !config.skip_quantification_merge"
 shell = """
-printf "sample\\n" > samples.tsv
-printf "%s\\n" "{config.samples_list}" | tr ',' '\\n' >> samples.tsv
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/summarizedexperiment.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+printf "sample\\n" > "$SCRATCH/samples.tsv"
+printf "%s\\n" "{config.samples_list}" | tr ',' '\\n' >> "$SCRATCH/samples.tsv"
 Rscript scripts/summarizedexperiment.r \\
     --matrix-files "{config.out_dir}/{config.pseudo_aligner}/{config.pseudo_aligner}.merged.gene_counts.tsv {config.out_dir}/{config.pseudo_aligner}/{config.pseudo_aligner}.merged.gene_tpm.tsv {config.out_dir}/{config.pseudo_aligner}/{config.pseudo_aligner}.merged.gene_lengths.tsv {config.out_dir}/{config.pseudo_aligner}/{config.pseudo_aligner}.merged.gene_counts_scaled.tsv {config.out_dir}/{config.pseudo_aligner}/{config.pseudo_aligner}.merged.gene_counts_length_scaled.tsv" \\
     --assay-names counts,counts_length_scaled,counts_scaled,lengths,tpm \\
     --rowdata {config.out_dir}/{config.pseudo_aligner}/{config.pseudo_aligner}.merged.tx2gene.tsv \\
-    --coldata samples.tsv \\
-    --prefix {config.pseudo_aligner}.merged.gene
+    --coldata "$SCRATCH/samples.tsv" \\
+    --prefix "$SCRATCH/{config.pseudo_aligner}.merged.gene"
 Rscript scripts/summarizedexperiment.r \\
     --matrix-files "{config.out_dir}/{config.pseudo_aligner}/{config.pseudo_aligner}.merged.transcript_counts.tsv {config.out_dir}/{config.pseudo_aligner}/{config.pseudo_aligner}.merged.transcript_tpm.tsv {config.out_dir}/{config.pseudo_aligner}/{config.pseudo_aligner}.merged.transcript_lengths.tsv" \\
     --assay-names counts,tpm,length \\
     --rowdata {config.out_dir}/{config.pseudo_aligner}/{config.pseudo_aligner}.merged.tx2gene.tsv \\
-    --coldata samples.tsv \\
-    --prefix {config.pseudo_aligner}.merged.transcript
-mv {config.pseudo_aligner}.merged.gene.SummarizedExperiment.rds {config.pseudo_aligner}.merged.transcript.SummarizedExperiment.rds \\
+    --coldata "$SCRATCH/samples.tsv" \\
+    --prefix "$SCRATCH/{config.pseudo_aligner}.merged.transcript"
+mkdir -p {config.out_dir}/{config.pseudo_aligner}
+mv "$SCRATCH"/{config.pseudo_aligner}.merged.gene.SummarizedExperiment.rds "$SCRATCH"/{config.pseudo_aligner}.merged.transcript.SummarizedExperiment.rds \\
     {config.out_dir}/{config.pseudo_aligner}/
 """
 [rules.resources]
@@ -1703,6 +1762,9 @@ output = [
 ]
 when = "(config.pseudo_aligner == 'salmon' || config.pseudo_aligner == 'kallisto') && !config.skip_pseudo_alignment && !config.skip_qc && !config.skip_deseq2_qc && !config.skip_quantification_merge"
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/deseq2_qc.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 VST_FLAG=""
 if [ "{config.deseq2_vst}" = "true" ]; then
     VST_FLAG="--vst TRUE"
@@ -1710,29 +1772,29 @@ fi
 LABEL=$(printf '%s' "{config.pseudo_aligner}" | tr '[:lower:]' '[:upper:]')
 Rscript scripts/deseq2_qc.r \\
     --count_file {input[0]} \\
-    --outdir ./ \\
+    --outdir "$SCRATCH" \\
     --cores 6 \\
     --outprefix deseq2 \\
     --id_col 1 \\
     --sample_suffix '' \\
     --count_col 3 \\
     $VST_FLAG
-if [ -f "R_sessionInfo.log" ]; then
-    sed "s/deseq2_pca/{config.pseudo_aligner}_deseq2_pca/g" <{input[1]} > pca_header.tmp
-    sed -i -e "s/DESeq2 PCA/$LABEL DESeq2 PCA/g" pca_header.tmp
-    cat pca_header.tmp *.pca.vals.txt > {config.pseudo_aligner}.pca.vals_mqc.tsv
-    rm pca_header.tmp
-    sed "s/deseq2_clustering/{config.pseudo_aligner}_deseq2_clustering/g" <{input[2]} > clustering_header.tmp
-    sed -i -e "s/DESeq2 sample/$LABEL DESeq2 sample/g" clustering_header.tmp
-    cat clustering_header.tmp *.sample.dists.txt > {config.pseudo_aligner}.sample.dists_mqc.tsv
-    rm clustering_header.tmp
+if [ -f "$SCRATCH/R_sessionInfo.log" ]; then
+    sed "s/deseq2_pca/{config.pseudo_aligner}_deseq2_pca/g" <{input[1]} > "$SCRATCH/pca_header.tmp"
+    sed -i -e "s/DESeq2 PCA/$LABEL DESeq2 PCA/g" "$SCRATCH/pca_header.tmp"
+    cat "$SCRATCH/pca_header.tmp" "$SCRATCH"/*.pca.vals.txt > "$SCRATCH/{config.pseudo_aligner}.pca.vals_mqc.tsv"
+    rm "$SCRATCH/pca_header.tmp"
+    sed "s/deseq2_clustering/{config.pseudo_aligner}_deseq2_clustering/g" <{input[2]} > "$SCRATCH/clustering_header.tmp"
+    sed -i -e "s/DESeq2 sample/$LABEL DESeq2 sample/g" "$SCRATCH/clustering_header.tmp"
+    cat "$SCRATCH/clustering_header.tmp" "$SCRATCH"/*.sample.dists.txt > "$SCRATCH/{config.pseudo_aligner}.sample.dists_mqc.tsv"
+    rm "$SCRATCH/clustering_header.tmp"
 fi
 mkdir -p {config.out_dir}/{config.pseudo_aligner}/deseq2_qc
-mv deseq2.dds.RData deseq2.pca.vals.txt deseq2.plots.pdf deseq2.sample.dists.txt \\
-    {config.pseudo_aligner}.pca.vals_mqc.tsv {config.pseudo_aligner}.sample.dists_mqc.tsv R_sessionInfo.log \\
+mv "$SCRATCH"/deseq2.dds.RData "$SCRATCH"/deseq2.pca.vals.txt "$SCRATCH"/deseq2.plots.pdf "$SCRATCH"/deseq2.sample.dists.txt \\
+    "$SCRATCH"/{config.pseudo_aligner}.pca.vals_mqc.tsv "$SCRATCH"/{config.pseudo_aligner}.sample.dists_mqc.tsv "$SCRATCH"/R_sessionInfo.log \\
     {config.out_dir}/{config.pseudo_aligner}/deseq2_qc/
 rm -rf {config.out_dir}/{config.pseudo_aligner}/deseq2_qc/size_factors
-mv size_factors {config.out_dir}/{config.pseudo_aligner}/deseq2_qc/
+mv "$SCRATCH/size_factors" {config.out_dir}/{config.pseudo_aligner}/deseq2_qc/
 """
 [rules.resources]
 threads = 6
