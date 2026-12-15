@@ -53,7 +53,7 @@ if grep -F -q '{sample}' /tmp/oxo-debug-$$.txt; then
 fi
 
 echo "==> debug: no shared fixed-name scratch or hardcoded Qualimap heap"
-for pat in 'mkdir -p tmp' 'mkdir .tmp' 'TMPDIR=.tmp' 'TMP_DIR tmp' 'java-mem-size=29491M' 'temporary-folder ./tmp' '> stdout.txt'; do
+for pat in 'mkdir -p tmp' 'mkdir .tmp' 'TMPDIR=.tmp' 'TMP_DIR tmp' 'java-mem-size=29491M' 'temporary-folder ./tmp' '> stdout.txt' 'rm -rf bowtie2' 'mkdir bowtie2' 'rm -rf prefixed converted rrna_combined_dna.fasta bowtie2'; do
     if grep -F -q "$pat" /tmp/oxo-debug-$$.txt; then
         echo "rendered commands contain shared scratch / hardcoded heap: $pat"
         rm -f /tmp/oxo-debug-$$.txt
@@ -61,6 +61,9 @@ for pat in 'mkdir -p tmp' 'mkdir .tmp' 'TMPDIR=.tmp' 'TMP_DIR tmp' 'java-mem-siz
     fi
 done
 grep -F -q 'mktemp -d' /tmp/oxo-debug-$$.txt || { echo "per-instance mktemp scratch missing from debug output"; rm -f /tmp/oxo-debug-$$.txt; exit 1; }
+for pat in 'mktemp -d "${TMPDIR:-/tmp}/bowtie2_index.XXXXXX"' 'mktemp -d "${TMPDIR:-/tmp}/bowtie2_rrna_index.XXXXXX"'; do
+    grep -F -q "$pat" /tmp/oxo-debug-$$.txt || { echo "bowtie2 staging scratch missing: $pat"; rm -f /tmp/oxo-debug-$$.txt; exit 1; }
+done
 rm -f /tmp/oxo-debug-$$.txt
 
 echo "==> ribodetector branch: dry-run with remove_ribo_rna + ribo_removal_tool=ribodetector"

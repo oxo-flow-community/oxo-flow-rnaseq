@@ -422,11 +422,12 @@ if [ -n "{config.bowtie2_index}" ]; then
     exit 0
 fi
 GENOME_BASE=$(basename {input[0]} .fa)
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bowtie2_index.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p {config.out_dir}/reference
-rm -rf bowtie2
-mkdir bowtie2
-bowtie2-build --threads 12 {input[0]} bowtie2/${GENOME_BASE}
-mv bowtie2 {output[0]}
+mkdir -p "$SCRATCH/bowtie2"
+bowtie2-build --threads 12 {input[0]} "$SCRATCH/bowtie2/${GENOME_BASE}"
+mv "$SCRATCH/bowtie2" {output[0]}
 """
 when = "config.aligner == 'bowtie2_salmon' && !config.skip_alignment"
 [rules.resources]

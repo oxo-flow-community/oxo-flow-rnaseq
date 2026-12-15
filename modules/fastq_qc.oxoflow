@@ -369,14 +369,17 @@ output = [
 ]
 shell = """
 START_DIR=$PWD
-SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bbsplit.{sample}.XXXXXX")
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bbsplit.{sample}.XXXXXX") || exit 1
 trap 'cd "$START_DIR" 2>/dev/null || cd /; rm -rf "$SCRATCH"' EXIT
-mkdir -p {config.out_dir}/bbsplit/log
-OUT_DIR=$(cd {config.out_dir}/bbsplit && pwd)
-INDEX_DIR=$(cd {input[2]} && pwd)
-READ1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
-READ2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
-cd "$SCRATCH"
+mkdir -p {config.out_dir}/bbsplit/log || exit 1
+OUT_DIR=$(cd {config.out_dir}/bbsplit && pwd) || exit 1
+INDEX_DIR=$(cd {input[2]} && pwd) || exit 1
+READ1=$(cd "$(dirname {input[0]})" && pwd) || exit 1
+READ1="$READ1/$(basename {input[0]})"
+READ2=$(cd "$(dirname {input[1]})" && pwd) || exit 1
+READ2="$READ2/$(basename {input[1]})"
+[ -n "$SCRATCH" ] && [ -n "$OUT_DIR" ] && [ -n "$INDEX_DIR" ] && [ -n "$READ1" ] && [ -n "$READ2" ] || exit 1
+cd "$SCRATCH" || exit 1
 rm -rf input_index index_writable
 
 # If using a pre-built index, create writable structure: symlink all files except
@@ -535,15 +538,18 @@ output = [
 ]
 shell = """
 START_DIR=$PWD
-SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sortmerna.{sample}.XXXXXX")
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sortmerna.{sample}.XXXXXX") || exit 1
 trap 'cd "$START_DIR" 2>/dev/null || cd /; rm -rf "$SCRATCH"' EXIT
-mkdir -p {config.out_dir}/sortmerna
-OUT_DIR=$(cd {config.out_dir}/sortmerna && pwd)
-REF_DIR=$(cd {input[3]} && pwd)
-IDX_DIR=$(cd {input[2]} && pwd)
-READ1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
-READ2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
-cd "$SCRATCH"
+mkdir -p {config.out_dir}/sortmerna || exit 1
+OUT_DIR=$(cd {config.out_dir}/sortmerna && pwd) || exit 1
+REF_DIR=$(cd {input[3]} && pwd) || exit 1
+IDX_DIR=$(cd {input[2]} && pwd) || exit 1
+READ1=$(cd "$(dirname {input[0]})" && pwd) || exit 1
+READ1="$READ1/$(basename {input[0]})"
+READ2=$(cd "$(dirname {input[1]})" && pwd) || exit 1
+READ2="$READ2/$(basename {input[1]})"
+[ -n "$SCRATCH" ] && [ -n "$OUT_DIR" ] && [ -n "$REF_DIR" ] && [ -n "$IDX_DIR" ] && [ -n "$READ1" ] && [ -n "$READ2" ] || exit 1
+cd "$SCRATCH" || exit 1
 REFS=""
 for f in "$REF_DIR"/*; do
     REFS="$REFS --ref $f"
@@ -590,15 +596,18 @@ output = [
 ]
 shell = """
 START_DIR=$PWD
-SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sortmerna.{sample}.XXXXXX")
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sortmerna.{sample}.XXXXXX") || exit 1
 trap 'cd "$START_DIR" 2>/dev/null || cd /; rm -rf "$SCRATCH"' EXIT
-mkdir -p {config.out_dir}/sortmerna
-OUT_DIR=$(cd {config.out_dir}/sortmerna && pwd)
-REF_DIR=$(cd {input[3]} && pwd)
-IDX_DIR=$(cd {input[2]} && pwd)
-READ1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
-READ2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
-cd "$SCRATCH"
+mkdir -p {config.out_dir}/sortmerna || exit 1
+OUT_DIR=$(cd {config.out_dir}/sortmerna && pwd) || exit 1
+REF_DIR=$(cd {input[3]} && pwd) || exit 1
+IDX_DIR=$(cd {input[2]} && pwd) || exit 1
+READ1=$(cd "$(dirname {input[0]})" && pwd) || exit 1
+READ1="$READ1/$(basename {input[0]})"
+READ2=$(cd "$(dirname {input[1]})" && pwd) || exit 1
+READ2="$READ2/$(basename {input[1]})"
+[ -n "$SCRATCH" ] && [ -n "$OUT_DIR" ] && [ -n "$REF_DIR" ] && [ -n "$IDX_DIR" ] && [ -n "$READ1" ] && [ -n "$READ2" ] || exit 1
+cd "$SCRATCH" || exit 1
 REFS=""
 for f in "$REF_DIR"/*; do
     REFS="$REFS --ref $f"
@@ -659,8 +668,11 @@ description = "Build the Bowtie2 rRNA-removal index (nf-core SEQKIT_REPLACE + SE
 input = ["{config.out_dir}/reference/rrna_fastas"]
 output = ["{config.out_dir}/reference/bowtie2_rrna_index"]
 shell = """
-rm -rf prefixed converted rrna_combined_dna.fasta bowtie2 {config.out_dir}/reference/bowtie2_rrna_index
-mkdir -p prefixed converted
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bowtie2_rrna_index.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -rf {config.out_dir}/reference/bowtie2_rrna_index
+mkdir -p "$SCRATCH/prefixed" "$SCRATCH/converted" "$SCRATCH/bowtie2"
 for f in {config.out_dir}/reference/rrna_fastas/*; do
     id=$(basename "$f" .fasta)
     seqkit \\
@@ -668,26 +680,25 @@ for f in {config.out_dir}/reference/rrna_fastas/*; do
         --pattern "^(.+)" --replacement "${id}_\\$1" \\
         --threads 2 \\
         -i "$f" \\
-        -o "prefixed/${id}_prefixed.fasta"
+        -o "$SCRATCH/prefixed/${id}_prefixed.fasta"
 done
-for f in prefixed/*.fasta; do
+for f in "$SCRATCH/prefixed"/*.fasta; do
     id=$(basename "$f" _prefixed.fasta)
     seqkit \\
         replace \\
         --by-seq --pattern "[Uu]" --replacement "T" \\
         --threads 2 \\
         -i "$f" \\
-        -o "converted/${id}_dna_converted.fasta"
+        -o "$SCRATCH/converted/${id}_dna_converted.fasta"
 done
-: > rrna_combined_dna.fasta
-for f in converted/*.fasta; do
+: > "$SCRATCH/rrna_combined_dna.fasta"
+for f in "$SCRATCH/converted"/*.fasta; do
     cat "$f"
     printf '\\n'
-done >> rrna_combined_dna.fasta
-mkdir bowtie2
-bowtie2-build --threads 12 rrna_combined_dna.fasta bowtie2/rrna_combined_dna
+done >> "$SCRATCH/rrna_combined_dna.fasta"
+bowtie2-build --threads 12 "$SCRATCH/rrna_combined_dna.fasta" "$SCRATCH/bowtie2/rrna_combined_dna"
 mkdir -p {config.out_dir}/reference/bowtie2_rrna_index
-mv bowtie2/* {config.out_dir}/reference/bowtie2_rrna_index/
+mv "$SCRATCH"/bowtie2/* {config.out_dir}/reference/bowtie2_rrna_index/
 """
 when = "config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2'"
 [rules.resources]

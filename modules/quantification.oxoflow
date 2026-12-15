@@ -894,39 +894,41 @@ trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p "$SCRATCH/genes" "$SCRATCH/isoforms"
 for fileid in {input}; do
     case "$fileid" in
-        *.genes.results) cp -L "$fileid" $SCRATCH/genes/ ;;
-        *.isoforms.results) cp -L "$fileid" $SCRATCH/isoforms/ ;;
+        *.genes.results) cp -L "$fileid" "$SCRATCH/genes/" ;;
+        *.isoforms.results) cp -L "$fileid" "$SCRATCH/isoforms/" ;;
     esac
 done
-cut -f 1,2 `ls $SCRATCH/genes/* | head -n 1` > $SCRATCH/gene_ids.txt
-for fileid in `ls $SCRATCH/genes/*`; do
-    samplename=`basename $fileid | sed s/\\.genes\\.results$//g`
-    echo $samplename > $SCRATCH/genes/${samplename}.counts.txt
-    cut -f 5 $fileid | tail -n+2 >> $SCRATCH/genes/${samplename}.counts.txt
-    echo $samplename > $SCRATCH/genes/${samplename}.tpm.txt
-    cut -f 6 $fileid | tail -n+2 >> $SCRATCH/genes/${samplename}.tpm.txt
+set -- "$SCRATCH"/genes/*
+cut -f 1,2 "$1" > "$SCRATCH/gene_ids.txt"
+for fileid in "$SCRATCH"/genes/*; do
+    samplename=$(basename "$fileid" | sed 's/\\.genes\\.results$//g')
+    echo "$samplename" > "$SCRATCH/genes/${samplename}.counts.txt"
+    cut -f 5 "$fileid" | tail -n+2 >> "$SCRATCH/genes/${samplename}.counts.txt"
+    echo "$samplename" > "$SCRATCH/genes/${samplename}.tpm.txt"
+    cut -f 6 "$fileid" | tail -n+2 >> "$SCRATCH/genes/${samplename}.tpm.txt"
 done
-cut -f 1,2 `ls $SCRATCH/isoforms/* | head -n 1` > $SCRATCH/transcript_ids.txt
-for fileid in `ls $SCRATCH/isoforms/*`; do
-    samplename=`basename $fileid | sed s/\\.isoforms\\.results$//g`
-    echo $samplename > $SCRATCH/isoforms/${samplename}.counts.txt
-    cut -f 5 $fileid | tail -n+2 >> $SCRATCH/isoforms/${samplename}.counts.txt
-    echo $samplename > $SCRATCH/isoforms/${samplename}.tpm.txt
-    cut -f 6 $fileid | tail -n+2 >> $SCRATCH/isoforms/${samplename}.tpm.txt
+set -- "$SCRATCH"/isoforms/*
+cut -f 1,2 "$1" > "$SCRATCH/transcript_ids.txt"
+for fileid in "$SCRATCH"/isoforms/*; do
+    samplename=$(basename "$fileid" | sed 's/\\.isoforms\\.results$//g')
+    echo "$samplename" > "$SCRATCH/isoforms/${samplename}.counts.txt"
+    cut -f 5 "$fileid" | tail -n+2 >> "$SCRATCH/isoforms/${samplename}.counts.txt"
+    echo "$samplename" > "$SCRATCH/isoforms/${samplename}.tpm.txt"
+    cut -f 6 "$fileid" | tail -n+2 >> "$SCRATCH/isoforms/${samplename}.tpm.txt"
 done
-paste $SCRATCH/gene_ids.txt $SCRATCH/genes/*.counts.txt > all_samples.gene_counts.tsv
-paste $SCRATCH/gene_ids.txt $SCRATCH/genes/*.tpm.txt > all_samples.gene_tpm.tsv
-paste $SCRATCH/transcript_ids.txt $SCRATCH/isoforms/*.counts.txt > all_samples.transcript_counts.tsv
-paste $SCRATCH/transcript_ids.txt $SCRATCH/isoforms/*.tpm.txt > all_samples.transcript_tpm.tsv
+paste "$SCRATCH/gene_ids.txt" "$SCRATCH"/genes/*.counts.txt > all_samples.gene_counts.tsv
+paste "$SCRATCH/gene_ids.txt" "$SCRATCH"/genes/*.tpm.txt > all_samples.gene_tpm.tsv
+paste "$SCRATCH/transcript_ids.txt" "$SCRATCH"/isoforms/*.counts.txt > all_samples.transcript_counts.tsv
+paste "$SCRATCH/transcript_ids.txt" "$SCRATCH"/isoforms/*.tpm.txt > all_samples.transcript_tpm.tsv
 echo -e "sample_name\\tgene_id\\ttranscript_id(s)\\tlength\\teffective_length\\texpected_count\\tTPM\\tFPKM" > all_samples.genes_long.tsv
-for fileid in `ls $SCRATCH/genes/*.genes.results`; do
-    samplename=`basename $fileid | sed s/\\.genes\\.results$//g`
-    tail -n+2 $fileid | awk -v sample=$samplename 'BEGIN{OFS="\\t"}{print sample,$1,$2,$3,$4,$5,$6,$7}' >> all_samples.genes_long.tsv
+for fileid in "$SCRATCH"/genes/*.genes.results; do
+    samplename=$(basename "$fileid" | sed 's/\\.genes\\.results$//g')
+    tail -n+2 "$fileid" | awk -v sample="$samplename" 'BEGIN{OFS="\\t"}{print sample,$1,$2,$3,$4,$5,$6,$7}' >> all_samples.genes_long.tsv
 done
 echo -e "sample_name\\ttranscript_id\\tgene_id\\tlength\\teffective_length\\texpected_count\\tTPM\\tFPKM\\tIsoPct" > all_samples.isoforms_long.tsv
-for fileid in `ls $SCRATCH/isoforms/*.isoforms.results`; do
-    samplename=`basename $fileid | sed s/\\.isoforms\\.results$//g`
-    tail -n+2 $fileid | awk -v sample=$samplename 'BEGIN{OFS="\\t"}{print sample,$1,$2,$3,$4,$5,$6,$7,$8}' >> all_samples.isoforms_long.tsv
+for fileid in "$SCRATCH"/isoforms/*.isoforms.results; do
+    samplename=$(basename "$fileid" | sed 's/\\.isoforms\\.results$//g')
+    tail -n+2 "$fileid" | awk -v sample="$samplename" 'BEGIN{OFS="\\t"}{print sample,$1,$2,$3,$4,$5,$6,$7,$8}' >> all_samples.isoforms_long.tsv
 done
 mkdir -p {config.out_dir}/{config.aligner}/rsem_merge_counts
 mv all_samples.gene_counts.tsv all_samples.gene_tpm.tsv all_samples.transcript_counts.tsv all_samples.transcript_tpm.tsv all_samples.genes_long.tsv all_samples.isoforms_long.tsv {config.out_dir}/{config.aligner}/rsem_merge_counts/

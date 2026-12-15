@@ -122,10 +122,10 @@ export OXO=oxo-flow
 > strand-specific libraries, set `strandedness=forward` or
 > `strandedness=reverse` (or add a per-sample `strandedness` column via
 > `metadata_file`) before running. Leaving the default on a stranded library
-> silently affects featureCounts `-s`, Qualimap, dupRadar, Salmon, StringTie,
-> RSEM and kallisto library types and suppresses the strand-specific bigWig
-> tracks; check RSeQC `infer_experiment` in the MultiQC report to confirm the
-> library strandedness.
+> silently affects HISAT2 `--rna-strandness`, featureCounts `-s`, Qualimap,
+> dupRadar, Salmon, StringTie, RSEM and kallisto library types and suppresses
+> the strand-specific bigWig tracks; check RSeQC `infer_experiment` in the
+> MultiQC report to confirm the library strandedness.
 
 The default config points every input at `test/fixtures/` so a fresh clone
 validates and dry-runs cleanly. For a real analysis, override the paths and

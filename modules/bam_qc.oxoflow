@@ -307,8 +307,14 @@ set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/dupradar.{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 export TMP_DIR="$SCRATCH"
-export BAM={input[0]}
-export GTF={input[1]}
+BAM_ABS=$(cd "$(dirname {input[0]})" && pwd) || exit 1
+BAM_ABS="$BAM_ABS/$(basename {input[0]})"
+GTF_ABS=$(cd "$(dirname {input[1]})" && pwd) || exit 1
+GTF_ABS="$GTF_ABS/$(basename {input[1]})"
+SCRIPT_ABS=$(cd "$(dirname scripts/dupradar.r)" && pwd) || exit 1
+SCRIPT_ABS="$SCRIPT_ABS/$(basename scripts/dupradar.r)"
+export BAM="$BAM_ABS"
+export GTF="$GTF_ABS"
 export PREFIX={sample}
 export THREADS=1
 STRANDEDNESS="{meta.strandedness}"
@@ -319,14 +325,14 @@ case "$STRANDEDNESS" in
     *) export STRANDED=0;;
 esac
 export PAIRED=true
-Rscript scripts/dupradar.r
-mv {sample}_dupMatrix.txt {config.out_dir}/{config.aligner}/dupradar/gene_data/
-mv {sample}_duprateExpDens.pdf {config.out_dir}/{config.aligner}/dupradar/scatter_plot/
-mv {sample}_duprateExpBoxplot.pdf {config.out_dir}/{config.aligner}/dupradar/box_plot/
-mv {sample}_expressionHist.pdf {config.out_dir}/{config.aligner}/dupradar/histogram/
-mv {sample}_intercept_slope.txt {config.out_dir}/{config.aligner}/dupradar/intercepts_slope/
-mv {sample}_dup_intercept_mqc.txt {sample}_duprateExpDensCurve_mqc.txt {config.out_dir}/{config.aligner}/dupradar/multiqc/
-mv {sample}.R_sessionInfo.log {config.out_dir}/{config.aligner}/dupradar/
+( cd "$SCRATCH" && Rscript "$SCRIPT_ABS" )
+mv "$SCRATCH"/{sample}_dupMatrix.txt {config.out_dir}/{config.aligner}/dupradar/gene_data/
+mv "$SCRATCH"/{sample}_duprateExpDens.pdf {config.out_dir}/{config.aligner}/dupradar/scatter_plot/
+mv "$SCRATCH"/{sample}_duprateExpBoxplot.pdf {config.out_dir}/{config.aligner}/dupradar/box_plot/
+mv "$SCRATCH"/{sample}_expressionHist.pdf {config.out_dir}/{config.aligner}/dupradar/histogram/
+mv "$SCRATCH"/{sample}_intercept_slope.txt {config.out_dir}/{config.aligner}/dupradar/intercepts_slope/
+mv "$SCRATCH"/{sample}_dup_intercept_mqc.txt "$SCRATCH"/{sample}_duprateExpDensCurve_mqc.txt {config.out_dir}/{config.aligner}/dupradar/multiqc/
+mv "$SCRATCH"/{sample}.R_sessionInfo.log {config.out_dir}/{config.aligner}/dupradar/
 """
 when = "!config.skip_qc"
 [rules.resources]
