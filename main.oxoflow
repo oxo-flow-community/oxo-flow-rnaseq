@@ -471,6 +471,12 @@ multiqc --force --config mqc_stage/multiqc_config.yml --config mqc_stage/multiqc
 # segments from the whole shell text and fails closed on quoted rm targets,
 # so prose around an rm line can block an otherwise valid rule.
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
+# Remove stale declared report outputs before moving fresh ones so reruns
+# replace them idempotently (and clear nested multiqc_report_data or
+# multiqc_report_plots debris left by an earlier failed publish).
+rm -rf {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html
+rm -rf {config.out_dir}/multiqc/{config.aligner}/multiqc_report_data
+rm -rf {config.out_dir}/multiqc/{config.aligner}/multiqc_report_plots
 mv mqc_stage/multiqc_report.html {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html
 # export_plots: true (assets/multiqc/multiqc_config.yml) makes MultiQC emit
 # the data/ and plots/ directories next to the report inside the stage dir;
@@ -609,6 +615,12 @@ multiqc --force --config mqc_stage/multiqc_config.yml --config mqc_stage/multiqc
 # segments from the whole shell text and fails closed on quoted rm targets,
 # so prose around an rm line can block an otherwise valid rule.
 mkdir -p {config.out_dir}/multiqc/{config.aligner}
+# Remove stale declared report outputs before moving fresh ones so reruns
+# replace them idempotently (and clear nested multiqc_report_data or
+# multiqc_report_plots debris left by an earlier failed publish).
+rm -rf {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html
+rm -rf {config.out_dir}/multiqc/{config.aligner}/multiqc_report_data
+rm -rf {config.out_dir}/multiqc/{config.aligner}/multiqc_report_plots
 mv mqc_stage/multiqc_report.html {config.out_dir}/multiqc/{config.aligner}/multiqc_report.html
 # export_plots: true (assets/multiqc/multiqc_config.yml) makes MultiQC emit
 # the data/ and plots/ directories next to the report inside the stage dir;

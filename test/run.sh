@@ -141,4 +141,7 @@ echo "  kraken2_bracken + sylph branches on when configured; off by default"
 echo "==> MultiQC staging: fail-closed core, optional/conditional skip"
 bash test/multiqc_stage_test.sh
 
+echo "==> MultiQC publish: idempotent rerun and stale nested debris cleanup"
+bash test/multiqc_publish_test.sh "$OXO"
+
 echo "PASS"

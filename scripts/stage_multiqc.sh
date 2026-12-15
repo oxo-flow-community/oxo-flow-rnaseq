@@ -283,6 +283,37 @@ for f in "$@"; do
         die "required MultiQC contributor is empty: $f ($REASON)"
     fi
 
+    # MultiQC 1.35's RSeQC junction_saturation parser divides by the last
+    # novel-junction count and aborts the whole RSeQC module on zero (it only
+    # guards the all-junctions column). Skip just that sample's plot script
+    # when a denominator is zero so the remaining RSeQC sections still render;
+    # normal non-zero files are staged unchanged.
+    case "$f" in
+        *.junctionSaturation_plot.r)
+            if ! awk '
+                /^[xyzw]=c\(/ {
+                    key = substr($0, 1, 1)
+                    val = $0
+                    sub(/^[xyzw]=c\(/, "", val)
+                    sub(/\)$/, "", val)
+                    n = split(val, a, ",")
+                    last[key] = a[n] + 0
+                    seen[key] = 1
+                }
+                END {
+                    if (seen["x"] && seen["y"] && seen["z"] && seen["w"]) {
+                        if (last["y"] == 0 || last["z"] == 0 || last["w"] == 0) exit 1
+                    }
+                    exit 0
+                }
+            ' "$f"; then
+                warn "skipping RSeQC junction_saturation script with zero saturation denominator (MultiQC ZeroDivisionError guard): $f"
+                SKIPPED=$((SKIPPED + 1))
+                continue
+            fi
+            ;;
+    esac
+
     case "$f" in
         */rnaseq_qc_results.txt)
             d="$STAGE_DIR/$(basename "$(dirname "$f")")"

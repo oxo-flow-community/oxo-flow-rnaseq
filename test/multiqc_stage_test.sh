@@ -236,4 +236,42 @@ test -s "$FIX/mqc_stage/S1/quant.sf"
 test ! -e "$FIX/mqc_stage/S1.kallisto_quant.log"
 echo "  pseudo salmon staging keeps quant.sf and skips missing kallisto log"
 
+# RSeQC junction_saturation: nonzero script is staged; zero novel-junction
+# denominator is skipped with a warning to avoid aborting MultiQC's rseqc
+# module (MultiQC checks z but divides by w too).
+setup_default_fixture
+JS_DIR="$FIX/results/star_salmon/rseqc/junction_saturation/rscript"
+mkdir -p "$JS_DIR"
+JS_FILE="$JS_DIR/S1.junctionSaturation_plot.r"
+printf '%s\n' "pdf('x')" "x=c(5,10)" "y=c(1,2)" "z=c(1,2)" "w=c(1,2)" "dev.off()" > "$JS_FILE"
+(
+    cd "$FIX"
+    rm -rf mqc_stage
+    bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+        --aligner star_salmon --pseudo-aligner "" --with-umi false \
+        --umi-dedup-tool umitools --skip-alignment false --skip-fastqc true \
+        --skip-trimming true --skip-linting true --skip-qc false \
+        --skip-deseq2-qc false --skip-quantification-merge false \
+        --skip-pseudo-alignment false --skip-markduplicates true --samples S1 \
+        -- "${base_inputs[@]}" \
+        results/star_salmon/rseqc/junction_saturation/rscript/S1.junctionSaturation_plot.r
+) >"$TMP/jsd_valid.out" 2>"$TMP/jsd_valid.err"
+test -s "$FIX/mqc_stage/S1.junctionSaturation_plot.r"
+printf '%s\n' "pdf('x')" "x=c(5,10)" "y=c(1,2)" "z=c(1,2)" "w=c(0,0)" "dev.off()" > "$JS_FILE"
+(
+    cd "$FIX"
+    rm -rf mqc_stage
+    bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+        --aligner star_salmon --pseudo-aligner "" --with-umi false \
+        --umi-dedup-tool umitools --skip-alignment false --skip-fastqc true \
+        --skip-trimming true --skip-linting true --skip-qc false \
+        --skip-deseq2-qc false --skip-quantification-merge false \
+        --skip-pseudo-alignment false --skip-markduplicates true --samples S1 \
+        -- "${base_inputs[@]}" \
+        results/star_salmon/rseqc/junction_saturation/rscript/S1.junctionSaturation_plot.r
+) >"$TMP/jsd_zero.out" 2>"$TMP/jsd_zero.err"
+grep -F -q 'ZeroDivisionError guard' "$TMP/jsd_zero.err"
+test ! -e "$FIX/mqc_stage/S1.junctionSaturation_plot.r"
+echo "  zero-denominator junction saturation script skipped without failing staging"
+
 echo "  stage_multiqc tests PASS"
