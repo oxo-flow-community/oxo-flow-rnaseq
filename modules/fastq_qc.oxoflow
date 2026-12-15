@@ -73,6 +73,7 @@ output = [
     "{config.out_dir}/read_merging/{sample}_2.merged.fastq.gz",
 ]
 shell = """
+set -euo pipefail
 read -ra FILES <<< "{input}"
 read -ra READS <<< "{input_group.read}"
 R1=""
@@ -122,6 +123,7 @@ output = [
     "{config.out_dir}/fastqc/raw/{sample}_raw_2_fastqc.zip",
 ]
 shell = """
+set -euo pipefail
 printf "%s %s\\n" {input[0]} {sample}_raw_1.fastq.gz | while read old_name new_name; do
     [ -f "$new_name" ] || ln -s $old_name $new_name
 done
@@ -155,6 +157,7 @@ output = [
     "{config.out_dir}/umitools/{sample}.umi_extract.log",
 ]
 shell = """
+set -euo pipefail
 BCP1="{umi1_pattern}"
 BCP2="{umi2_pattern}"
 if [ -z "$BCP1" ]; then
@@ -203,6 +206,7 @@ output = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_2.fastq.gz_trimming_report.txt",
 ]
 shell = """
+set -euo pipefail
 [ ! -f {sample}_trimmed_1.fastq.gz ] && ln -s {input[0]} {sample}_trimmed_1.fastq.gz
 [ ! -f {sample}_trimmed_2.fastq.gz ] && ln -s {input[1]} {sample}_trimmed_2.fastq.gz
 trim_galore --fastqc_args '-t 8' --cores 4 --paired --gzip {sample}_trimmed_1.fastq.gz {sample}_trimmed_2.fastq.gz
@@ -240,6 +244,7 @@ output = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_2.fastq.gz_trimming_report.txt",
 ]
 shell = """
+set -euo pipefail
 [ ! -f {sample}_trimmed_1.fastq.gz ] && ln -s {input[0]} {sample}_trimmed_1.fastq.gz
 [ ! -f {sample}_trimmed_2.fastq.gz ] && ln -s {input[1]} {sample}_trimmed_2.fastq.gz
 trim_galore --fastqc_args '-t 8' --cores 4 --paired --gzip {sample}_trimmed_1.fastq.gz {sample}_trimmed_2.fastq.gz
@@ -317,9 +322,10 @@ while IFS=, read -r name path; do
     [ -z "$name" ] && continue
     REFS="$REFS ref_${name}=${path}"
 done < {config.bbsplit_fasta_list}
+XMX=$(( {effective_memory_mb} * 8 / 10 ))
 rm -rf bbsplit_build bbsplit_index
 bbsplit.sh \\
-    -Xmx58982M \\
+    -Xmx${XMX}M \\
     $REFS \\
     path=bbsplit_build \\
     threads=12 \\
@@ -345,8 +351,8 @@ conda = "envs/bbmap.yaml"
 # BBSplit runtime: stages the canonical index into a writable structure
 # (upstream input_index -> index_writable dance, verbatim), then splits the
 # trimmed reads. Reads before BBSplit are always the shared trimgalore paths
-# (either trimgalore or trimgalore_umi produced them). avail_mem =
-# 0.8 x 73728 MB (process_high 72G) = 58982 MB.
+# (either trimgalore or trimgalore_umi produced them). heap derived from the
+# rule's effective memory (0.8 x 73728 MB = 58982 MB on the declared 72G budget).
 [[rules]]
 name = "bbsplit"
 description = "Split reads against the reference genome index with BBSplit (nf-core BBMAP_BBSPLIT, basename <id>_%_#, keeps primary reads)"
@@ -362,12 +368,21 @@ output = [
     "{config.out_dir}/bbsplit/log/{sample}.log",
 ]
 shell = """
+START_DIR=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bbsplit.{sample}.XXXXXX")
+trap 'cd "$START_DIR" 2>/dev/null || cd /; rm -rf "$SCRATCH"' EXIT
+mkdir -p {config.out_dir}/bbsplit/log
+OUT_DIR=$(cd {config.out_dir}/bbsplit && pwd)
+INDEX_DIR=$(cd {input[2]} && pwd)
+READ1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+READ2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
+cd "$SCRATCH"
 rm -rf input_index index_writable
 
 # If using a pre-built index, create writable structure: symlink all files except
 # summary.txt (which we copy to modify). When we stage in the index files the time
 # stamps get disturbed, which bbsplit doesn't like. Fix the time stamps in summaries.
-ln -s {input[2]} input_index
+ln -s "$INDEX_DIR" input_index
 find input_index/ref -type f | while read -r f; do
     target="index_writable/${f#input_index/}"
     mkdir -p "$(dirname "$target")"
@@ -381,18 +396,19 @@ done
 
 # Run BBSplit
 
+XMX=$(( {effective_memory_mb} * 8 / 10 ))
 bbsplit.sh \\
-    -Xmx58982M \\
+    -Xmx${XMX}M \\
     path=index_writable \\
     threads=12 \\
-    in={input[0]} in2={input[1]} \\
+    in="$READ1" in2="$READ2" \\
     basename={sample}_%_#.fastq.gz \\
     refstats={sample}.stats.txt \\
     build=1 ambiguous2=all maxindel=150000 ow=f 2>| >(tee {sample}.log >&2)
 
-mkdir -p {config.out_dir}/bbsplit/log
-mv {sample}_primary_1.fastq.gz {sample}_primary_2.fastq.gz {sample}.stats.txt {config.out_dir}/bbsplit/
-mv {sample}.log {config.out_dir}/bbsplit/log/
+mkdir -p "$OUT_DIR/log"
+mv {sample}_primary_1.fastq.gz {sample}_primary_2.fastq.gz {sample}.stats.txt "$OUT_DIR/"
+mv {sample}.log "$OUT_DIR/log/"
 """
 when = "!config.skip_bbsplit"
 [rules.resources]
@@ -518,14 +534,24 @@ output = [
     "{config.out_dir}/sortmerna/{sample}.sortmerna.log",
 ]
 shell = """
+START_DIR=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sortmerna.{sample}.XXXXXX")
+trap 'cd "$START_DIR" 2>/dev/null || cd /; rm -rf "$SCRATCH"' EXIT
+mkdir -p {config.out_dir}/sortmerna
+OUT_DIR=$(cd {config.out_dir}/sortmerna && pwd)
+REF_DIR=$(cd {input[3]} && pwd)
+IDX_DIR=$(cd {input[2]} && pwd)
+READ1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+READ2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
+cd "$SCRATCH"
 REFS=""
-for f in {input[3]}/*; do
+for f in "$REF_DIR"/*; do
     REFS="$REFS --ref $f"
 done
 rm -f non_rRNA_reads_fwd.f*q.gz non_rRNA_reads_rev.f*q.gz rRNA_reads.log {sample}.sortmerna.log
 sortmerna $REFS \\
-    --idx-dir {input[2]} \\
-    --reads {input[0]} --reads {input[1]} \\
+    --idx-dir "$IDX_DIR" \\
+    --reads "$READ1" --reads "$READ2" \\
     --threads 12 \\
     --workdir . \\
     --aligned rRNA_reads --fastx --other non_rRNA_reads \\
@@ -536,8 +562,7 @@ sortmerna $REFS \\
 mv non_rRNA_reads_fwd.f*q.gz {sample}_1.non_rRNA.fastq.gz
 mv non_rRNA_reads_rev.f*q.gz {sample}_2.non_rRNA.fastq.gz
 mv rRNA_reads.log {sample}.sortmerna.log
-mkdir -p {config.out_dir}/sortmerna
-mv {sample}_1.non_rRNA.fastq.gz {sample}_2.non_rRNA.fastq.gz {sample}.sortmerna.log {config.out_dir}/sortmerna/
+mv {sample}_1.non_rRNA.fastq.gz {sample}_2.non_rRNA.fastq.gz {sample}.sortmerna.log "$OUT_DIR/"
 """
 when = "config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna' && config.skip_bbsplit"
 [rules.resources]
@@ -564,14 +589,24 @@ output = [
     "{config.out_dir}/sortmerna/{sample}.sortmerna.log",
 ]
 shell = """
+START_DIR=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sortmerna.{sample}.XXXXXX")
+trap 'cd "$START_DIR" 2>/dev/null || cd /; rm -rf "$SCRATCH"' EXIT
+mkdir -p {config.out_dir}/sortmerna
+OUT_DIR=$(cd {config.out_dir}/sortmerna && pwd)
+REF_DIR=$(cd {input[3]} && pwd)
+IDX_DIR=$(cd {input[2]} && pwd)
+READ1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+READ2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
+cd "$SCRATCH"
 REFS=""
-for f in {input[3]}/*; do
+for f in "$REF_DIR"/*; do
     REFS="$REFS --ref $f"
 done
 rm -f non_rRNA_reads_fwd.f*q.gz non_rRNA_reads_rev.f*q.gz rRNA_reads.log {sample}.sortmerna.log
 sortmerna $REFS \\
-    --idx-dir {input[2]} \\
-    --reads {input[0]} --reads {input[1]} \\
+    --idx-dir "$IDX_DIR" \\
+    --reads "$READ1" --reads "$READ2" \\
     --threads 12 \\
     --workdir . \\
     --aligned rRNA_reads --fastx --other non_rRNA_reads \\
@@ -582,8 +617,7 @@ sortmerna $REFS \\
 mv non_rRNA_reads_fwd.f*q.gz {sample}_1.non_rRNA.fastq.gz
 mv non_rRNA_reads_rev.f*q.gz {sample}_2.non_rRNA.fastq.gz
 mv rRNA_reads.log {sample}.sortmerna.log
-mkdir -p {config.out_dir}/sortmerna
-mv {sample}_1.non_rRNA.fastq.gz {sample}_2.non_rRNA.fastq.gz {sample}.sortmerna.log {config.out_dir}/sortmerna/
+mv {sample}_1.non_rRNA.fastq.gz {sample}_2.non_rRNA.fastq.gz {sample}.sortmerna.log "$OUT_DIR/"
 """
 when = "config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna' && !config.skip_bbsplit"
 [rules.resources]
@@ -679,6 +713,7 @@ output = [
     "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_rrna.log",
 ]
 shell = """
+set -euo pipefail
 INDEX=`find -L {input[2]} -name "*.rev.1.bt2" | sed "s/\\.rev.1.bt2$//"`
 [ -z "$INDEX" ] && INDEX=`find -L {input[2]} -name "*.rev.1.bt2l" | sed "s/\\.rev.1.bt2l$//"`
 [ -z "$INDEX" ] && echo "Bowtie2 index files not found" 1>&2 && exit 1
@@ -717,6 +752,7 @@ output = [
     "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_rrna.log",
 ]
 shell = """
+set -euo pipefail
 INDEX=`find -L {input[2]} -name "*.rev.1.bt2" | sed "s/\\.rev.1.bt2$//"`
 [ -z "$INDEX" ] && INDEX=`find -L {input[2]} -name "*.rev.1.bt2l" | sed "s/\\.rev.1.bt2l$//"`
 [ -z "$INDEX" ] && echo "Bowtie2 index files not found" 1>&2 && exit 1
@@ -834,6 +870,7 @@ output = [
     "{config.out_dir}/fastqc/filtered/{sample}_filtered_2_fastqc.zip",
 ]
 shell = """
+set -euo pipefail
 printf "%s %s\\n" {input[0]} {sample}_filtered_1.fastq.gz | while read old_name new_name; do
     [ -f "$new_name" ] || ln -s $old_name $new_name
 done
@@ -866,6 +903,7 @@ output = [
     "{config.out_dir}/fastqc/filtered/{sample}_filtered_2_fastqc.zip",
 ]
 shell = """
+set -euo pipefail
 printf "%s %s\\n" {input[0]} {sample}_filtered_1.fastq.gz | while read old_name new_name; do
     [ -f "$new_name" ] || ln -s $old_name $new_name
 done
@@ -898,6 +936,7 @@ output = [
     "{config.out_dir}/fastqc/filtered/{sample}_filtered_2_fastqc.zip",
 ]
 shell = """
+set -euo pipefail
 printf "%s %s\\n" {input[0]} {sample}_filtered_1.fastq.gz | while read old_name new_name; do
     [ -f "$new_name" ] || ln -s $old_name $new_name
 done
@@ -1084,6 +1123,7 @@ output = [
     "{config.out_dir}/fastqc/filtered/{sample}_filtered_2_fastqc.zip",
 ]
 shell = """
+set -euo pipefail
 printf "%s %s\\n" {input[0]} {sample}_filtered_1.fastq.gz | while read old_name new_name; do
     [ -f "$new_name" ] || ln -s $old_name $new_name
 done

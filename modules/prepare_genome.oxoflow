@@ -105,16 +105,18 @@ input = ["{config.fasta}", "{config.additional_fasta}"]
 output = ["{config.out_dir}/reference/genome.fa"]
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fa_additional.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p {config.out_dir}/reference
 case "{config.fasta}" in
-    *.gz) gzip -dc {input[0]} > genome_plain.fa ;;
-    *)    cp {input[0]} genome_plain.fa ;;
+    *.gz) gzip -dc {input[0]} > "$SCRATCH/genome_plain.fa" ;;
+    *)    cp {input[0]} "$SCRATCH/genome_plain.fa" ;;
 esac
 case "{config.additional_fasta}" in
-    *.gz) gzip -dc {input[1]} >> genome_plain.fa ;;
-    *)    cat {input[1]} >> genome_plain.fa ;;
+    *.gz) gzip -dc {input[1]} >> "$SCRATCH/genome_plain.fa" ;;
+    *)    cat {input[1]} >> "$SCRATCH/genome_plain.fa" ;;
 esac
-mv genome_plain.fa {output[0]}
+mv "$SCRATCH/genome_plain.fa" {output[0]}
 """
 when = "config.additional_fasta != \"\""
 [rules.resources]
@@ -138,17 +140,19 @@ input = [
 output = ["{config.out_dir}/reference/gtf.filtered.gtf"]
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/gtf_filter.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p {config.out_dir}/reference
 case "{config.fasta}" in
-    *.gz) gzip -dc {input[1]} > genome_plain.fa ;;
-    *)    cp {input[1]} genome_plain.fa ;;
+    *.gz) gzip -dc {input[1]} > "$SCRATCH/genome_plain.fa" ;;
+    *)    cp {input[1]} "$SCRATCH/genome_plain.fa" ;;
 esac
 if [ "{config.skip_gtf_transcript_filter}" = "true" ]; then
     SKIP_TRANSCRIPT_ID="--skip_transcript_id_check"
 else
     SKIP_TRANSCRIPT_ID=""
 fi
-python scripts/gtffilter.py $SKIP_TRANSCRIPT_ID {input[0]} genome_plain.fa {output[0]}
+python scripts/gtffilter.py $SKIP_TRANSCRIPT_ID {input[0]} "$SCRATCH/genome_plain.fa" {output[0]}
 """
 when = '!config.skip_gtf_filter && ((!config.skip_alignment && config.aligner != "") || (!config.skip_pseudo_alignment && config.pseudo_aligner != "") || config.transcript_fasta == "")'
 [rules.resources]

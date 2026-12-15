@@ -45,7 +45,23 @@ cc_line=$(grep -nE "^  [0-9]+\. multiqc_custom_content(  \[run.*)? *$" /tmp/oxo-
 echo "  multiqc_custom_content (line $cc_line) < multiqc (line $mline); all producers precede multiqc"
 
 echo "==> debug: expanded commands contain no literal {wildcards}"
-"$OXO" debug main.oxoflow 2>&1 | grep -q '{sample}' && { echo "unexpanded wildcards in debug output"; exit 1; } || true
+"$OXO" debug main.oxoflow > /tmp/oxo-debug-$$.txt 2>&1
+if grep -F -q '{sample}' /tmp/oxo-debug-$$.txt; then
+    echo "unexpanded wildcards in debug output"
+    rm -f /tmp/oxo-debug-$$.txt
+    exit 1
+fi
+
+echo "==> debug: no shared fixed-name scratch or hardcoded Qualimap heap"
+for pat in 'mkdir -p tmp' 'mkdir .tmp' 'TMPDIR=.tmp' 'TMP_DIR tmp' 'java-mem-size=29491M' 'temporary-folder ./tmp' '> stdout.txt'; do
+    if grep -F -q "$pat" /tmp/oxo-debug-$$.txt; then
+        echo "rendered commands contain shared scratch / hardcoded heap: $pat"
+        rm -f /tmp/oxo-debug-$$.txt
+        exit 1
+    fi
+done
+grep -F -q 'mktemp -d' /tmp/oxo-debug-$$.txt || { echo "per-instance mktemp scratch missing from debug output"; rm -f /tmp/oxo-debug-$$.txt; exit 1; }
+rm -f /tmp/oxo-debug-$$.txt
 
 echo "==> ribodetector branch: dry-run with remove_ribo_rna + ribo_removal_tool=ribodetector"
 # Exclusive-gate sanity: flipping the ribo config to ribodetector must activate

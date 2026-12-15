@@ -12,7 +12,7 @@
     "license": "MIT"
   },
   "created": "2026-08-15",
-  "updated": "2026-11-20",
+  "updated": "2026-12-16",
   "domain": "transcriptomics",
   "tags": [
     "rna-seq",
@@ -187,7 +187,12 @@
     "umitools_extract_umis",
     "umitools_prepareforrsem"
   ],
-  "excluded": [],
+  "excluded": [
+    "chain-wide per-sample min_trimmed_reads drop (alignment, quantification and downstream steps remain scheduled for samples below the threshold; only the fastqc_filtered_* QC rules gate on reads_count >= config.min_trimmed_reads, see README fidelity row 5)",
+    "auto strandedness inference without a metadata_file column (no Salmon --libType A inference run; auto/empty cells fall back to config.strandedness, see README fidelity row 1)",
+    "--use_gpu_ribodetector flag (the port always runs ribodetector_cpu, see README fidelity row 29)",
+    "contaminant_screening_input = unmapped (upstream STAR Unmapped.out reads; the port reads post-trim reads via contaminant_screening_input = trimmed, see README fidelity row 30)"
+  ],
   "rule_count": 161,
   "tools": [
     "bbmap",

@@ -156,13 +156,17 @@ output = ["{config.out_dir}/contaminant_screening/sylph/{sample}.sylphmpa"]
 description = "SYLPHTAX_TAXPROF: taxonomic profiling from Sylph profile (upstream SYLPHTAX_TAXPROF; config.sylph_taxonomy = taxonomy config.json)"
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sylphtax_taxprof.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p {config.out_dir}/contaminant_screening/sylph
-export SYLPH_TAXONOMY_CONFIG="{config.sylph_taxonomy}"
-sylph-tax \\
+PROFILE=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+TAXONOMY=$(cd "$(dirname {config.sylph_taxonomy})" && pwd)/$(basename {config.sylph_taxonomy})
+export SYLPH_TAXONOMY_CONFIG="$TAXONOMY"
+( cd "$SCRATCH" && sylph-tax \\
     taxprof \\
-    {input[0]} \\
-    -t {config.sylph_taxonomy}
-mv *.sylphmpa {sample}.sylphmpa
+    "$PROFILE" \\
+    -t "$TAXONOMY" )
+mv "$SCRATCH"/*.sylphmpa {sample}.sylphmpa
 mv {sample}.sylphmpa {config.out_dir}/contaminant_screening/sylph/
 """
 

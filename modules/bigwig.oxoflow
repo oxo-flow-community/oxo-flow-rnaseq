@@ -26,6 +26,7 @@ description = "Forward-strand genome coverage (nf-core BEDTOOLS_GENOMECOV_FW, -s
 input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.forward.bedGraph"]
 shell = """
+set -euo pipefail
 bedtools genomecov -ibam {input[0]} -split -du -strand + -bg | LC_ALL=C sort --parallel=1 --buffer-size=3G -k1,1 -k2,2n > {output[0]}
 """
 when = '!config.skip_bigwig && ({meta.strandedness} == "forward" || {meta.strandedness} == "reverse" || (({meta.strandedness} == "" || {meta.strandedness} == "auto") && (config.strandedness == "forward" || config.strandedness == "reverse")))'
@@ -41,6 +42,7 @@ description = "Reverse-strand genome coverage (nf-core BEDTOOLS_GENOMECOV_REV, -
 input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.reverse.bedGraph"]
 shell = """
+set -euo pipefail
 bedtools genomecov -ibam {input[0]} -split -du -strand - -bg | LC_ALL=C sort --parallel=1 --buffer-size=3G -k1,1 -k2,2n > {output[0]}
 """
 when = '!config.skip_bigwig && ({meta.strandedness} == "forward" || {meta.strandedness} == "reverse" || (({meta.strandedness} == "" || {meta.strandedness} == "auto") && (config.strandedness == "forward" || config.strandedness == "reverse")))'
@@ -56,6 +58,7 @@ description = "Combined genome coverage (nf-core BEDTOOLS_GENOMECOV_COMBINED, -s
 input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.bedGraph"]
 shell = """
+set -euo pipefail
 bedtools genomecov -ibam {input[0]} -split -bg | LC_ALL=C sort --parallel=1 --buffer-size=3G -k1,1 -k2,2n > {output[0]}
 """
 when = "!config.skip_bigwig"
