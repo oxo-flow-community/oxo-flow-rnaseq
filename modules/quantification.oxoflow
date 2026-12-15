@@ -1669,7 +1669,18 @@ trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p "$SCRATCH/quants"
 for q in {input}; do
     case "$q" in
-        */quant.sf|*/abundance.tsv)
+        */quant.sf)
+            if [ "{config.pseudo_aligner}" != "salmon" ]; then
+                continue
+            fi
+            d="$SCRATCH/quants/$(basename "$(dirname "$q")")"
+            mkdir -p "$d"
+            cp -L "$q" "$d/"
+            ;;
+        */abundance.tsv)
+            if [ "{config.pseudo_aligner}" != "kallisto" ]; then
+                continue
+            fi
             d="$SCRATCH/quants/$(basename "$(dirname "$q")")"
             mkdir -p "$d"
             cp -L "$q" "$d/"

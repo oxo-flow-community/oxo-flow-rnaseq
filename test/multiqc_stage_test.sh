@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# Offline regression tests for scripts/stage_multiqc.sh.
+# Verifies fail-closed core validation, optional/conditional skipping under
+# the default with_umi=false config, stale inactive contributors being
+# ignored, pseudo-alignment variants, and RSEM .stat required vs optional.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+STAGE="$ROOT/scripts/stage_multiqc.sh"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+FIX="$TMP/fixture"
+
+setup_default_fixture() {
+    rm -rf "$FIX"
+    mkdir -p "$FIX/results/multiqc" "$FIX/assets/multiqc"
+    printf 'config: {}\n' > "$FIX/assets/multiqc/multiqc_config.yml"
+    for f in fail_trimmed_samples_mqc.tsv fail_mapped_samples_mqc.tsv \
+             strand_check_summary_mqc.json strand_check_composition_mqc.json \
+             name_replacement.txt multiqc_sample_merge.yml \
+             nf_core_rnaseq_software_mqc_versions.yml workflow_summary_mqc.yaml \
+             methods_description_mqc.yaml; do
+        printf 'core %s\n' "$f" > "$FIX/results/multiqc/$f"
+    done
+    for s in S1 S2; do
+        mkdir -p "$FIX/results/star_salmon/log" \
+                 "$FIX/results/star_salmon/$s" \
+                 "$FIX/results/star_salmon/samtools_stats" \
+                 "$FIX/results/star_salmon/picard_metrics" \
+                 "$FIX/results/star_salmon/qualimap/$s" \
+                 "$FIX/results/star_salmon/featurecounts" \
+                 "$FIX/results/star_salmon/rseqc/infer_experiment" \
+                 "$FIX/results/star_salmon/dupradar/multiqc" \
+                 "$FIX/results/fq_lint/raw" \
+                 "$FIX/results/fastqc/raw" \
+                 "$FIX/results/trimgalore"
+        for f in "results/star_salmon/log/$s.Log.final.out" \
+                 "results/star_salmon/$s/quant.sf" \
+                 "results/star_salmon/samtools_stats/$s.sorted.bam.stats" \
+                 "results/star_salmon/samtools_stats/$s.markdup.sorted.bam.stats" \
+                 "results/star_salmon/picard_metrics/$s.markdup.sorted.metrics.txt" \
+                 "results/star_salmon/qualimap/$s/rnaseq_qc_results.txt" \
+                 "results/star_salmon/featurecounts/$s.featureCounts.tsv.summary" \
+                 "results/star_salmon/rseqc/infer_experiment/$s.infer_experiment.txt" \
+                 "results/star_salmon/dupradar/multiqc/${s}_dup_intercept_mqc.txt" \
+                 "results/fq_lint/raw/$s.fq_lint.txt" \
+                 "results/fastqc/raw/${s}_raw_1_fastqc.html" \
+                 "results/trimgalore/${s}_trimmed_1.fastq.gz_trimming_report.txt"; do
+            printf 'data %s\n' "$f" > "$FIX/$f"
+        done
+    done
+    printf 'data deseq\n' > "$FIX/results/star_salmon/deseq2_qc.star_salmon.pca.vals_mqc.tsv"
+    mkdir -p "$FIX/results/star_salmon/deseq2_qc"
+    mv "$FIX/results/star_salmon/deseq2_qc.star_salmon.pca.vals_mqc.tsv" \
+       "$FIX/results/star_salmon/deseq2_qc/star_salmon.pca.vals_mqc.tsv"
+    # Stale bowtie2 log for S1 (inactive aligner); S2 bowtie2 log is missing.
+    printf 'stale bowtie2\n' > "$FIX/results/star_salmon/log/S1.bowtie2.log"
+}
+
+stage_inputs=(
+    results/multiqc/fail_trimmed_samples_mqc.tsv
+    results/multiqc/fail_mapped_samples_mqc.tsv
+    results/multiqc/strand_check_summary_mqc.json
+    results/multiqc/strand_check_composition_mqc.json
+    results/multiqc/name_replacement.txt
+    results/multiqc/multiqc_sample_merge.yml
+    results/multiqc/nf_core_rnaseq_software_mqc_versions.yml
+    results/multiqc/workflow_summary_mqc.yaml
+    results/multiqc/methods_description_mqc.yaml
+    results/star_salmon/deseq2_qc/star_salmon.pca.vals_mqc.tsv
+    assets/multiqc/multiqc_config.yml
+    results/fq_lint/raw/S1.fq_lint.txt
+    results/fq_lint/raw/S2.fq_lint.txt
+    results/fastqc/raw/S1_raw_1_fastqc.html
+    results/fastqc/raw/S2_raw_1_fastqc.html
+    results/trimgalore/S1_trimmed_1.fastq.gz_trimming_report.txt
+    results/trimgalore/S2_trimmed_1.fastq.gz_trimming_report.txt
+    results/star_salmon/log/S1.Log.final.out
+    results/star_salmon/log/S2.Log.final.out
+    results/star_salmon/log/S1.bowtie2.log
+    results/star_salmon/log/S2.bowtie2.log
+    results/star_salmon/S1/quant.sf
+    results/star_salmon/S2/quant.sf
+    results/star_salmon/samtools_stats/S1.sorted.bam.stats
+    results/star_salmon/samtools_stats/S2.sorted.bam.stats
+    results/star_salmon/samtools_stats/S1.markdup.sorted.bam.stats
+    results/star_salmon/samtools_stats/S2.markdup.sorted.bam.stats
+    results/star_salmon/picard_metrics/S1.markdup.sorted.metrics.txt
+    results/star_salmon/picard_metrics/S2.markdup.sorted.metrics.txt
+    results/star_salmon/featurecounts/S1.featureCounts.tsv.summary
+    results/star_salmon/featurecounts/S2.featureCounts.tsv.summary
+    results/star_salmon/rseqc/infer_experiment/S1.infer_experiment.txt
+    results/star_salmon/rseqc/infer_experiment/S2.infer_experiment.txt
+    results/star_salmon/dupradar/multiqc/S1_dup_intercept_mqc.txt
+    results/star_salmon/dupradar/multiqc/S2_dup_intercept_mqc.txt
+    results/star_salmon/qualimap/S1/rnaseq_qc_results.txt
+    results/star_salmon/qualimap/S2/rnaseq_qc_results.txt
+    results/star_salmon/umitools/genomic_dedup_log/S1.umi_dedup.sorted.log
+    results/star_salmon/umitools/genomic_dedup_log/S2.umi_dedup.sorted.log
+    results/star_salmon/samtools_stats/S1.umi_dedup.sorted.bam.stats
+    results/star_salmon/samtools_stats/S2.umi_dedup.sorted.bam.stats
+    results/star_salmon/S1.stat
+    results/star_salmon/S2.stat
+)
+
+run_stage() {
+    local stage_args=("$@")
+    rm -rf "$FIX/mqc_stage"
+    (
+        cd "$FIX"
+        bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+            "${stage_args[@]}" -- "${stage_inputs[@]}"
+    )
+}
+
+setup_default_fixture
+if ! run_stage --aligner star_salmon --pseudo-aligner "" \
+        --with-umi false --umi-dedup-tool umitools \
+        --skip-alignment false --skip-fastqc false --skip-trimming false \
+        --skip-linting false --skip-qc false --skip-deseq2-qc false \
+        --skip-quantification-merge false --skip-pseudo-alignment false \
+        --skip-markduplicates false --samples S1,S2 \
+        >"$TMP/default.out" 2>"$TMP/default.err"; then
+    echo "default with_umi=false staging unexpectedly failed"
+    cat "$TMP/default.err"
+    exit 1
+fi
+grep -F -q 'staged ' "$TMP/default.out"
+grep -F -q 'skipping missing optional/conditional contributor' "$TMP/default.err"
+grep -F -q 'ignoring conditional contributor not active' "$TMP/default.err"
+test -s "$FIX/mqc_stage/multiqc_config.yml"
+test -s "$FIX/mqc_stage/fail_mapped_samples_mqc.tsv"
+test -s "$FIX/mqc_stage/S1/rnaseq_qc_results.txt"
+test -s "$FIX/mqc_stage/S1.Log.final.out"
+test ! -e "$FIX/mqc_stage/S1.bowtie2.log"
+test ! -e "$FIX/mqc_stage/S1.stat"
+test ! -e "$FIX/mqc_stage/S1.umi_dedup.sorted.log"
+echo "  default with_umi=false staging skips missing/stale optional contributors"
+
+# Missing core required file (base custom content) must fail closed.
+setup_default_fixture
+rm "$FIX/results/multiqc/fail_mapped_samples_mqc.tsv"
+set +e
+run_stage --aligner star_salmon --pseudo-aligner "" \
+    --with-umi false --umi-dedup-tool umitools \
+    --skip-alignment false --skip-fastqc false --skip-trimming false \
+    --skip-linting false --skip-qc false --skip-deseq2-qc false \
+    --skip-quantification-merge false --skip-pseudo-alignment false \
+    --skip-markduplicates false --samples S1,S2 \
+    >"$TMP/missing_core.out" 2>"$TMP/missing_core.err"
+rc=$?
+set -e
+if [ "$rc" -eq 0 ]; then
+    echo "missing core file unexpectedly succeeded"
+    exit 1
+fi
+grep -F -q 'required MultiQC contributor is missing' "$TMP/missing_core.err"
+echo "  missing core required file fails closed"
+
+# Missing required per-sample core contributor must also fail closed.
+setup_default_fixture
+rm "$FIX/results/star_salmon/qualimap/S1/rnaseq_qc_results.txt"
+set +e
+run_stage --aligner star_salmon --pseudo-aligner "" \
+    --with-umi false --umi-dedup-tool umitools \
+    --skip-alignment false --skip-fastqc false --skip-trimming false \
+    --skip-linting false --skip-qc false --skip-deseq2-qc false \
+    --skip-quantification-merge false --skip-pseudo-alignment false \
+    --skip-markduplicates false --samples S1,S2 \
+    >"$TMP/missing_qc.out" 2>"$TMP/missing_qc.err"
+rc=$?
+set -e
+if [ "$rc" -eq 0 ]; then
+    echo "missing required QC file unexpectedly succeeded"
+    exit 1
+fi
+grep -F -q 'required MultiQC contributor is missing' "$TMP/missing_qc.err"
+echo "  missing required per-sample core contributor fails closed"
+
+# RSEM .stat is required for star_rsem but optional for star_salmon.
+setup_default_fixture
+rm -rf "$FIX/results/star_rsem"
+mkdir -p "$FIX/results/star_rsem"
+base_inputs=(
+    results/multiqc/fail_trimmed_samples_mqc.tsv
+    results/multiqc/fail_mapped_samples_mqc.tsv
+    results/multiqc/strand_check_summary_mqc.json
+    results/multiqc/strand_check_composition_mqc.json
+    results/multiqc/name_replacement.txt
+    results/multiqc/multiqc_sample_merge.yml
+    results/multiqc/nf_core_rnaseq_software_mqc_versions.yml
+    results/multiqc/workflow_summary_mqc.yaml
+    results/multiqc/methods_description_mqc.yaml
+    assets/multiqc/multiqc_config.yml
+)
+set +e
+(
+    cd "$FIX"
+    rm -rf mqc_stage
+    bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+        --aligner star_rsem --pseudo-aligner "" --with-umi false \
+        --umi-dedup-tool umitools --skip-alignment false --skip-fastqc true \
+        --skip-trimming true --skip-linting true --skip-qc true \
+        --skip-deseq2-qc false --skip-quantification-merge false \
+        --skip-pseudo-alignment false --skip-markduplicates true --samples S1 \
+        -- "${base_inputs[@]}" results/star_rsem/S1.stat
+) >"$TMP/rsem_missing.out" 2>"$TMP/rsem_missing.err"
+rc=$?
+set -e
+if [ "$rc" -eq 0 ]; then
+    echo "missing RSEM .stat under star_rsem unexpectedly succeeded"
+    exit 1
+fi
+grep -F -q 'results/star_rsem/S1.stat' "$TMP/rsem_missing.err"
+echo "  missing RSEM .stat fails closed under star_rsem"
+
+# Pseudo-alignment variant: salmon quant.sf required, kallisto log optional.
+setup_default_fixture
+mkdir -p "$FIX/results/salmon/S1"
+printf 'quant\n' > "$FIX/results/salmon/S1/quant.sf"
+(
+    cd "$FIX"
+    rm -rf mqc_stage
+    bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+        --aligner star_salmon --pseudo-aligner salmon --with-umi false \
+        --umi-dedup-tool umitools --skip-alignment false --skip-fastqc true \
+        --skip-trimming true --skip-linting true --skip-qc true \
+        --skip-deseq2-qc false --skip-quantification-merge false \
+        --skip-pseudo-alignment false --skip-markduplicates true --samples S1 \
+        -- "${base_inputs[@]}" results/salmon/S1/quant.sf \
+        results/salmon/S1/kallisto_quant.log
+) >"$TMP/pseudo.out" 2>"$TMP/pseudo.err"
+grep -F -q 'staged ' "$TMP/pseudo.out"
+grep -F -q 'results/salmon/S1/kallisto_quant.log' "$TMP/pseudo.err"
+test -s "$FIX/mqc_stage/S1/quant.sf"
+test ! -e "$FIX/mqc_stage/S1.kallisto_quant.log"
+echo "  pseudo salmon staging keeps quant.sf and skips missing kallisto log"
+
+echo "  stage_multiqc tests PASS"
