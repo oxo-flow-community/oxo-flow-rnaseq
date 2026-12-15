@@ -64,6 +64,7 @@ grep -F -q 'mktemp -d' /tmp/oxo-debug-$$.txt || { echo "per-instance mktemp scra
 for pat in 'mktemp -d "${TMPDIR:-/tmp}/bowtie2_index.XXXXXX"' 'mktemp -d "${TMPDIR:-/tmp}/bowtie2_rrna_index.XXXXXX"'; do
     grep -F -q "$pat" /tmp/oxo-debug-$$.txt || { echo "bowtie2 staging scratch missing: $pat"; rm -f /tmp/oxo-debug-$$.txt; exit 1; }
 done
+grep -F -q 'bash scripts/stage_multiqc.sh' /tmp/oxo-debug-$$.txt || { echo "MultiQC staging script not wired in rendered shells"; rm -f /tmp/oxo-debug-$$.txt; exit 1; }
 rm -f /tmp/oxo-debug-$$.txt
 
 echo "==> ribodetector branch: dry-run with remove_ribo_rna + ribo_removal_tool=ribodetector"
@@ -136,5 +137,8 @@ if grep -qE "^  [0-9]+\. contaminant::(kraken2|bracken|sylph)[^ ]*  \[run" /tmp/
     echo "contaminant branch: rule scheduled with default config"; exit 1
 fi
 echo "  kraken2_bracken + sylph branches on when configured; off by default"
+
+echo "==> MultiQC staging: fail-closed core, optional/conditional skip"
+bash test/multiqc_stage_test.sh
 
 echo "PASS"

@@ -1,0 +1,330 @@
+#!/usr/bin/env bash
+# Stage MultiQC contributors into a flat directory, failing closed on
+# required/core inputs while skipping missing optional or conditional
+# contributors with an explicit warning.
+#
+# oxo-flow-rnaseq runs one shared MultiQC rule for every aligner/pseudo/
+# UMI/rRNA combination. The input list therefore contains paths produced
+# only by some branches. Upstream nf-core/rnaseq collects a channel, so
+# inactive branches simply contribute nothing; previously this port copied
+# every path unconditionally (tolerated only because the shell lacked
+# pipefail). This script restores the channel semantics: a missing file is
+# an error unless the active config says its producer branch is inactive.
+set -euo pipefail
+
+STAGE_DIR=""
+OUT_DIR=""
+ALIGNER=""
+PSEUDO_ALIGNER=""
+WITH_UMI=false
+UMI_DEDUP_TOOL="umitools"
+SKIP_ALIGNMENT=false
+SKIP_FASTQC=false
+SKIP_TRIMMING=false
+SKIP_LINTING=false
+SKIP_QC=false
+SKIP_DESEQ2_QC=false
+SKIP_QUANTIFICATION_MERGE=false
+SKIP_PSEUDO_ALIGNMENT=false
+SKIP_MARKDUPLICATES=false
+SAMPLES=""
+
+die() { echo "ERROR [stage_multiqc]: $*" >&2; exit 1; }
+warn() { echo "WARNING [stage_multiqc]: $*" >&2; }
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --stage-dir) STAGE_DIR="$2"; shift 2 ;;
+        --out-dir) OUT_DIR="$2"; shift 2 ;;
+        --aligner) ALIGNER="$2"; shift 2 ;;
+        --pseudo-aligner) PSEUDO_ALIGNER="$2"; shift 2 ;;
+        --with-umi) WITH_UMI="$2"; shift 2 ;;
+        --umi-dedup-tool) UMI_DEDUP_TOOL="$2"; shift 2 ;;
+        --skip-alignment) SKIP_ALIGNMENT="$2"; shift 2 ;;
+        --skip-fastqc) SKIP_FASTQC="$2"; shift 2 ;;
+        --skip-trimming) SKIP_TRIMMING="$2"; shift 2 ;;
+        --skip-linting) SKIP_LINTING="$2"; shift 2 ;;
+        --skip-qc) SKIP_QC="$2"; shift 2 ;;
+        --skip-deseq2-qc) SKIP_DESEQ2_QC="$2"; shift 2 ;;
+        --skip-quantification-merge) SKIP_QUANTIFICATION_MERGE="$2"; shift 2 ;;
+        --skip-pseudo-alignment) SKIP_PSEUDO_ALIGNMENT="$2"; shift 2 ;;
+        --skip-markduplicates) SKIP_MARKDUPLICATES="$2"; shift 2 ;;
+        --samples) SAMPLES="$2"; shift 2 ;;
+        --) shift; break ;;
+        *) die "unknown argument: $1" ;;
+    esac
+done
+
+[ -n "$STAGE_DIR" ] || die "--stage-dir is required"
+[ -n "$OUT_DIR" ] || die "--out-dir is required"
+[ -n "$ALIGNER" ] || die "--aligner is required"
+
+SAMPLE_COUNT=0
+if [ -n "$SAMPLES" ]; then
+    IFS=',' read -r -a SAMPLE_ARR <<< "$SAMPLES"
+    for s in "${SAMPLE_ARR[@]}"; do
+        if [ -n "$s" ]; then SAMPLE_COUNT=$((SAMPLE_COUNT + 1)); fi
+    done
+fi
+
+mkdir -p "$STAGE_DIR"
+OUT_PREFIX="${OUT_DIR%/}/"
+
+# Sets REQUIRED (1/0) and REASON for a path relative to OUT_DIR (unchanged
+# for repo assets such as assets/multiqc/multiqc_config.yml).
+classify() {
+    local rel="$1"
+    REQUIRED=1
+    REASON="core contributor"
+
+    case "$rel" in
+        multiqc/fail_trimmed_samples_mqc.tsv|multiqc/fail_mapped_samples_mqc.tsv|\
+        multiqc/strand_check_summary_mqc.json|multiqc/strand_check_composition_mqc.json|\
+        multiqc/name_replacement.txt|multiqc/multiqc_sample_merge.yml|\
+        multiqc/nf_core_rnaseq_software_mqc_versions.yml|multiqc/workflow_summary_mqc.yaml|\
+        multiqc/methods_description_mqc.yaml|assets/multiqc/multiqc_config.yml)
+            REQUIRED=1
+            REASON="core MultiQC config/custom content"
+            return 0
+            ;;
+    esac
+
+    # Pseudo-alignment branch files (only present in multiqc_pseudo's list).
+    if [ -n "$PSEUDO_ALIGNER" ]; then
+        case "$rel" in
+            "$PSEUDO_ALIGNER"/*/quant.sf)
+                if [ "$PSEUDO_ALIGNER" = "salmon" ] && [ "$SKIP_PSEUDO_ALIGNMENT" != "true" ]; then
+                    REQUIRED=1
+                    REASON="pseudo-alignment Salmon quant.sf"
+                else
+                    REQUIRED=0
+                    REASON="pseudo-alignment Salmon quant.sf inactive (pseudo_aligner=$PSEUDO_ALIGNER, skip_pseudo_alignment=$SKIP_PSEUDO_ALIGNMENT)"
+                fi
+                return 0
+                ;;
+            "$PSEUDO_ALIGNER"/*/kallisto_quant.log)
+                if [ "$PSEUDO_ALIGNER" = "kallisto" ] && [ "$SKIP_PSEUDO_ALIGNMENT" != "true" ]; then
+                    REQUIRED=1
+                    REASON="pseudo-alignment Kallisto log"
+                else
+                    REQUIRED=0
+                    REASON="pseudo-alignment Kallisto log inactive (pseudo_aligner=$PSEUDO_ALIGNER, skip_pseudo_alignment=$SKIP_PSEUDO_ALIGNMENT)"
+                fi
+                return 0
+                ;;
+            "$PSEUDO_ALIGNER"/deseq2_qc/*)
+                if { [ "$PSEUDO_ALIGNER" = "salmon" ] || [ "$PSEUDO_ALIGNER" = "kallisto" ]; } \
+                    && [ "$SKIP_PSEUDO_ALIGNMENT" != "true" ] \
+                    && [ "$SKIP_QC" != "true" ] \
+                    && [ "$SKIP_DESEQ2_QC" != "true" ] \
+                    && [ "$SKIP_QUANTIFICATION_MERGE" != "true" ] \
+                    && [ "$SAMPLE_COUNT" -ge 2 ]; then
+                    REQUIRED=1
+                    REASON="pseudo-alignment DESeq2 QC table"
+                else
+                    REQUIRED=0
+                    REASON="pseudo-alignment DESeq2 QC table inactive/not applicable"
+                fi
+                return 0
+                ;;
+        esac
+    fi
+
+    # Alignment branch files.
+    case "$rel" in
+        "$ALIGNER"/log/*.Log.final.out)
+            if { [ "$ALIGNER" = "star_salmon" ] || [ "$ALIGNER" = "star_rsem" ]; } && [ "$SKIP_ALIGNMENT" != "true" ]; then
+                REQUIRED=1; REASON="STAR Log.final.out"
+            else
+                REQUIRED=0; REASON="STAR Log.final.out not produced for aligner=$ALIGNER"
+            fi
+            return 0
+            ;;
+        "$ALIGNER"/log/*.bowtie2.log)
+            if [ "$ALIGNER" = "bowtie2_salmon" ] && [ "$SKIP_ALIGNMENT" != "true" ]; then
+                REQUIRED=1; REASON="Bowtie2 alignment log"
+            else
+                REQUIRED=0; REASON="Bowtie2 alignment log not produced for aligner=$ALIGNER"
+            fi
+            return 0
+            ;;
+        "$ALIGNER"/*/quant.sf)
+            if { [ "$ALIGNER" = "star_salmon" ] || [ "$ALIGNER" = "bowtie2_salmon" ]; } && [ "$SKIP_ALIGNMENT" != "true" ]; then
+                REQUIRED=1; REASON="Salmon alignment-mode quant.sf"
+            else
+                REQUIRED=0; REASON="Salmon alignment-mode quant.sf not produced for aligner=$ALIGNER or skip_alignment=$SKIP_ALIGNMENT"
+            fi
+            return 0
+            ;;
+        "$ALIGNER"/*.stat)
+            if [ "$ALIGNER" = "star_rsem" ] && [ "$SKIP_ALIGNMENT" != "true" ]; then
+                REQUIRED=1; REASON="RSEM per-sample .stat output"
+            else
+                REQUIRED=0; REASON="RSEM-only .stat output not produced for aligner=$ALIGNER"
+            fi
+            return 0
+            ;;
+        "$ALIGNER"/deseq2_qc/*)
+            if { [ "$ALIGNER" = "star_salmon" ] || [ "$ALIGNER" = "bowtie2_salmon" ] || [ "$ALIGNER" = "star_rsem" ]; } \
+                && [ "$SKIP_ALIGNMENT" != "true" ] \
+                && [ "$SKIP_QC" != "true" ] \
+                && [ "$SKIP_DESEQ2_QC" != "true" ] \
+                && [ "$SKIP_QUANTIFICATION_MERGE" != "true" ] \
+                && [ "$SAMPLE_COUNT" -ge 2 ]; then
+                REQUIRED=1; REASON="alignment DESeq2 QC table"
+            else
+                REQUIRED=0; REASON="alignment DESeq2 QC table inactive/not applicable"
+            fi
+            return 0
+            ;;
+    esac
+
+    # UMI and markdup conditional contributors.
+    case "$rel" in
+        */umitools/genomic_dedup_log/*)
+            if [ "$WITH_UMI" = "true" ] && [ "$UMI_DEDUP_TOOL" = "umitools" ] && [ "$SKIP_ALIGNMENT" != "true" ]; then
+                REQUIRED=1; REASON="UMI-tools dedup log (with_umi=true, umi_dedup_tool=umitools)"
+            else
+                REQUIRED=0; REASON="UMI-tools dedup log conditional on with_umi=true and umi_dedup_tool=umitools (got with_umi=$WITH_UMI, umi_dedup_tool=$UMI_DEDUP_TOOL)"
+            fi
+            return 0
+            ;;
+        */samtools_stats/*.umi_dedup.sorted.bam.*)
+            if [ "$WITH_UMI" = "true" ] && [ "$SKIP_ALIGNMENT" != "true" ]; then
+                REQUIRED=1; REASON="UMI-dedup BAM stats (with_umi=true)"
+            else
+                REQUIRED=0; REASON="UMI-dedup BAM stats conditional on with_umi=true (got with_umi=$WITH_UMI)"
+            fi
+            return 0
+            ;;
+        */samtools_stats/*.markdup.sorted.bam.*|*/picard_metrics/*)
+            if [ "$WITH_UMI" != "true" ] && [ "$SKIP_MARKDUPLICATES" != "true" ] && [ "$SKIP_ALIGNMENT" != "true" ]; then
+                REQUIRED=1; REASON="markdup/Picard stats"
+            else
+                REQUIRED=0; REASON="markdup/Picard stats skipped (with_umi=$WITH_UMI, skip_markduplicates=$SKIP_MARKDUPLICATES)"
+            fi
+            return 0
+            ;;
+        */samtools_stats/*.sorted.bam.*)
+            if [ "$SKIP_ALIGNMENT" != "true" ]; then
+                REQUIRED=1; REASON="sorted BAM stats"
+            else
+                REQUIRED=0; REASON="sorted BAM stats skipped (skip_alignment=$SKIP_ALIGNMENT)"
+            fi
+            return 0
+            ;;
+    esac
+
+    # QC-gated contributors (BAM-QC rules need aligned BAMs).
+    case "$rel" in
+        */rseqc/*|*/featurecounts/*|*/dupradar/multiqc/*|*/qualimap/*)
+            if [ "$SKIP_QC" != "true" ] && [ "$SKIP_ALIGNMENT" != "true" ]; then
+                REQUIRED=1; REASON="BAM QC contributor"
+            else
+                REQUIRED=0; REASON="BAM QC contributor skipped (skip_qc=$SKIP_QC, skip_alignment=$SKIP_ALIGNMENT)"
+            fi
+            return 0
+            ;;
+        fq_lint/*)
+            if [ "$SKIP_LINTING" != "true" ]; then
+                REQUIRED=1; REASON="fq lint table"
+            else
+                REQUIRED=0; REASON="fq lint table skipped (skip_linting=$SKIP_LINTING)"
+            fi
+            return 0
+            ;;
+        fastqc/raw/*)
+            if [ "$SKIP_FASTQC" != "true" ]; then
+                REQUIRED=1; REASON="FastQC raw report"
+            else
+                REQUIRED=0; REASON="FastQC raw report skipped (skip_fastqc=$SKIP_FASTQC)"
+            fi
+            return 0
+            ;;
+        fastqc/trim/*|trimgalore/*)
+            if [ "$SKIP_TRIMMING" != "true" ]; then
+                REQUIRED=1; REASON="TrimGalore/FastQC trimmed report"
+            else
+                REQUIRED=0; REASON="TrimGalore/FastQC trimmed report skipped (skip_trimming=$SKIP_TRIMMING)"
+            fi
+            return 0
+            ;;
+    esac
+
+    REQUIRED=1
+    REASON="core contributor"
+    return 0
+}
+
+STAGED=0
+SKIPPED=0
+for f in "$@"; do
+    rel="$f"
+    case "$f" in
+        "$OUT_PREFIX"*) rel="${f#"$OUT_PREFIX"}" ;;
+    esac
+
+    classify "$rel"
+
+    if [ "$REQUIRED" -ne 1 ]; then
+        if [ -e "$f" ]; then
+            warn "ignoring conditional contributor not active for this run: $f ($REASON)"
+        else
+            warn "skipping missing optional/conditional contributor: $f ($REASON)"
+        fi
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+
+    if [ ! -f "$f" ]; then
+        die "required MultiQC contributor is missing: $f ($REASON)"
+    fi
+    if [ ! -s "$f" ]; then
+        die "required MultiQC contributor is empty: $f ($REASON)"
+    fi
+
+    case "$f" in
+        */rnaseq_qc_results.txt)
+            d="$STAGE_DIR/$(basename "$(dirname "$f")")"
+            mkdir -p "$d"
+            cp -L "$f" "$d/"
+            ;;
+        */quant.sf)
+            d="$STAGE_DIR/$(basename "$(dirname "$f")")"
+            mkdir -p "$d"
+            cp -L "$f" "$d/"
+            ;;
+        */kallisto_quant.log)
+            cp -L "$f" "$STAGE_DIR/$(basename "$(dirname "$f")").kallisto_quant.log"
+            ;;
+        *)
+            cp -L "$f" "$STAGE_DIR/"
+            ;;
+    esac
+    STAGED=$((STAGED + 1))
+done
+
+CORE_FILES=(
+    multiqc_config.yml
+    fail_trimmed_samples_mqc.tsv
+    fail_mapped_samples_mqc.tsv
+    strand_check_summary_mqc.json
+    strand_check_composition_mqc.json
+    name_replacement.txt
+    multiqc_sample_merge.yml
+    nf_core_rnaseq_software_mqc_versions.yml
+    workflow_summary_mqc.yaml
+    methods_description_mqc.yaml
+)
+for core in "${CORE_FILES[@]}"; do
+    if [ "$core" = "name_replacement.txt" ]; then
+        [ -f "$STAGE_DIR/$core" ] || die "staged MultiQC dir missing core file: $core"
+    else
+        [ -s "$STAGE_DIR/$core" ] || die "staged MultiQC dir missing/empty core file: $core"
+    fi
+done
+
+if [ "$STAGED" -eq 0 ]; then
+    die "no MultiQC contributors were staged"
+fi
+echo "staged $STAGED MultiQC contributor(s); skipped $SKIPPED optional/conditional contributor(s)"

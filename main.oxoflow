@@ -365,8 +365,12 @@ expand_inputs = [
     # samtools stats/flagstat/idxstats for sorted, markdup and UMI-deduped
     # BAMs, picard metrics, featureCounts summary + biotype tables, RSeQC
     # outputs, dupRadar MultiQC tables, Qualimap results (staged into <id>/
-    # subdirs), UMI-tools genome-side dedup logs, RSEM per-sample .stat
-    # files. The patterns mirror the upstream MultiQC channels exactly:
+    # subdirs), UMI-tools genome-side dedup logs (with_umi+umitools only),
+    # UMI-dedup BAM stats (with_umi=true), RSEM per-sample .stat files
+    # (aligner=star_rsem only), and aligner/pseudo-specific logs (selected
+    # by layout in scripts/stage_multiqc.sh). The patterns mirror the
+    # upstream MultiQC channels exactly: inactive conditional contributors
+    # are skipped with a warning and core contributors fail closed;
     # transcriptome-side dedup stats, the umitools per-UMI TSVs and the
     # prepare-for-rsem logs are emitted by the UMI subworkflow but never
     # mixed into its multiqc_files channel, so they stay out of the report.
@@ -428,34 +432,32 @@ set -euo pipefail
 # Stage every contributor into one flat directory so the merged MultiQC run
 # sees exactly what the upstream merged mode hands to MultiQC. Qualimap
 # results keep their <id>/ subdirectory so MultiQC names the samples <id>.
+# stage_multiqc.sh fails closed on required/core contributors and skips
+# missing optional/conditional ones with an explicit warning.
 rm -rf mqc_stage
 mkdir -p mqc_stage
-for f in {input}; do
-    case "$f" in
-        */rnaseq_qc_results.txt)
-            d="mqc_stage/$(basename "$(dirname "$f")")"
-            mkdir -p "$d"
-            cp -L "$f" "$d/"
-            ;;
-        */quant.sf)
-            # salmon quant dirs stage into <sample>/quant.sf so the merged
-            # MultiQC run picks them up per-sample (upstream merged mode).
-            d="mqc_stage/$(basename "$(dirname "$f")")"
-            mkdir -p "$d"
-            cp -L "$f" "$d/"
-            ;;
-        */kallisto_quant.log)
-            # Kallisto logs carry no per-sample filename (upstream publishes
-            # them unrenamed from the work dir), so rename on stage to
-            # <sample>.kallisto_quant.log. The MultiQC kallisto module matches
-            # by content ("[quant] finding pseudoalignments for the reads"),
-            # so the rename is safe.
-            cp -L "$f" "mqc_stage/$(basename "$(dirname "$f")").kallisto_quant.log"
-            ;;
-        *) cp -L "$f" mqc_stage/ ;;
-    esac
-done
+bash scripts/stage_multiqc.sh \\
+    --stage-dir mqc_stage \\
+    --out-dir "{config.out_dir}" \\
+    --aligner "{config.aligner}" \\
+    --pseudo-aligner "{config.pseudo_aligner}" \\
+    --with-umi "{config.with_umi}" \\
+    --umi-dedup-tool "{config.umi_dedup_tool}" \\
+    --skip-alignment "{config.skip_alignment}" \\
+    --skip-fastqc "{config.skip_fastqc}" \\
+    --skip-trimming "{config.skip_trimming}" \\
+    --skip-linting "{config.skip_linting}" \\
+    --skip-qc "{config.skip_qc}" \\
+    --skip-deseq2-qc "{config.skip_deseq2_qc}" \\
+    --skip-quantification-merge "{config.skip_quantification_merge}" \\
+    --skip-pseudo-alignment "{config.skip_pseudo_alignment}" \\
+    --skip-markduplicates "{config.skip_markduplicates}" \\
+    --samples "{config.samples_list}" \\
+    -- {input}
 multiqc --force --config mqc_stage/multiqc_config.yml --config mqc_stage/multiqc_sample_merge.yml --filename mqc_stage/multiqc_report.html --replace-names mqc_stage/name_replacement.txt mqc_stage
+[ -s mqc_stage/multiqc_report.html ] || { echo "ERROR: MultiQC report missing or empty" >&2; exit 1; }
+[ -d mqc_stage/multiqc_report_data ] || { echo "ERROR: MultiQC report_data directory missing" >&2; exit 1; }
+[ -d mqc_stage/multiqc_report_plots ] || { echo "ERROR: MultiQC report_plots directory missing" >&2; exit 1; }
 # Publish while still at the run-dir root: an earlier cd into mqc_stage made
 # the relative config.out_dir resolve INSIDE mqc_stage, so the rm -rf below
 # destroyed the freshly published report (live: multiqc output validation
@@ -568,34 +570,32 @@ set -euo pipefail
 # Stage every contributor into one flat directory so the merged MultiQC run
 # sees exactly what the upstream merged mode hands to MultiQC. Qualimap
 # results keep their <id>/ subdirectory so MultiQC names the samples <id>.
+# stage_multiqc.sh fails closed on required/core contributors and skips
+# missing optional/conditional ones with an explicit warning.
 rm -rf mqc_stage
 mkdir -p mqc_stage
-for f in {input}; do
-    case "$f" in
-        */rnaseq_qc_results.txt)
-            d="mqc_stage/$(basename "$(dirname "$f")")"
-            mkdir -p "$d"
-            cp -L "$f" "$d/"
-            ;;
-        */quant.sf)
-            # salmon quant dirs stage into <sample>/quant.sf so the merged
-            # MultiQC run picks them up per-sample (upstream merged mode).
-            d="mqc_stage/$(basename "$(dirname "$f")")"
-            mkdir -p "$d"
-            cp -L "$f" "$d/"
-            ;;
-        */kallisto_quant.log)
-            # Kallisto logs carry no per-sample filename (upstream publishes
-            # them unrenamed from the work dir), so rename on stage to
-            # <sample>.kallisto_quant.log. The MultiQC kallisto module matches
-            # by content ("[quant] finding pseudoalignments for the reads"),
-            # so the rename is safe.
-            cp -L "$f" "mqc_stage/$(basename "$(dirname "$f")").kallisto_quant.log"
-            ;;
-        *) cp -L "$f" mqc_stage/ ;;
-    esac
-done
+bash scripts/stage_multiqc.sh \\
+    --stage-dir mqc_stage \\
+    --out-dir "{config.out_dir}" \\
+    --aligner "{config.aligner}" \\
+    --pseudo-aligner "{config.pseudo_aligner}" \\
+    --with-umi "{config.with_umi}" \\
+    --umi-dedup-tool "{config.umi_dedup_tool}" \\
+    --skip-alignment "{config.skip_alignment}" \\
+    --skip-fastqc "{config.skip_fastqc}" \\
+    --skip-trimming "{config.skip_trimming}" \\
+    --skip-linting "{config.skip_linting}" \\
+    --skip-qc "{config.skip_qc}" \\
+    --skip-deseq2-qc "{config.skip_deseq2_qc}" \\
+    --skip-quantification-merge "{config.skip_quantification_merge}" \\
+    --skip-pseudo-alignment "{config.skip_pseudo_alignment}" \\
+    --skip-markduplicates "{config.skip_markduplicates}" \\
+    --samples "{config.samples_list}" \\
+    -- {input}
 multiqc --force --config mqc_stage/multiqc_config.yml --config mqc_stage/multiqc_sample_merge.yml --filename mqc_stage/multiqc_report.html --replace-names mqc_stage/name_replacement.txt mqc_stage
+[ -s mqc_stage/multiqc_report.html ] || { echo "ERROR: MultiQC report missing or empty" >&2; exit 1; }
+[ -d mqc_stage/multiqc_report_data ] || { echo "ERROR: MultiQC report_data directory missing" >&2; exit 1; }
+[ -d mqc_stage/multiqc_report_plots ] || { echo "ERROR: MultiQC report_plots directory missing" >&2; exit 1; }
 # Publish while still at the run-dir root: an earlier cd into mqc_stage made
 # the relative config.out_dir resolve INSIDE mqc_stage, so the rm -rf below
 # destroyed the freshly published report (live: multiqc output validation
