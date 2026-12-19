@@ -11,8 +11,8 @@ Deterministic (fixed seed). Produces:
                             with 2-3 exons each; gene_biotype attributes
   reference/gene.bed        12-column BED of the same exons (RSeQC input)
   reference/chrom_sizes.txt UCSC chrom.sizes (sorted by size, descending)
-  reference/star_index/     README only (STAR index is a placeholder input;
-                            build one for real runs)
+  reference/star_index/     README only (STAR index is auto-built under
+                            results/reference/star_index by prepare_genome)
   raw/<S>_R1/R2.fastq.gz    1200 151 bp read pairs x 6 samples with 3' TruSeq
                             adapters on a subset, spliced reads spanning gene
                             junctions, and some duplicated pairs
@@ -197,14 +197,14 @@ def main():
     write_reference(chr1, chr2)
     write_reads(chr1, chr2)
     with open(os.path.join(REF, "star_index", "README.md"), "w") as f:
-        f.write("# STAR index (placeholder)\n\n"
-                "The STAR index is an upstream input artifact (PREPARE_GENOME is not\n"
-                "ported). Build one for your genome before running, e.g.:\n\n"
-                "    STAR --runMode genomeGenerate --genomeDir star_index \\\n"
-                "        --genomeFastaFiles genome.fa --sjdbGTFfile genes.gtf \\\n"
-                "        --runThreadN 8\n\n"
-                "and point `config.star_index` at the directory containing the\n"
-                "`SA`, `SAindex`, `genomeParameters.txt` etc. files.\n")
+        f.write("# STAR index\n\n"
+                "The workflow builds the STAR index into `results/reference/star_index`\n"
+                "via `prepare_genome::star_index` from the configured `fasta`/`gtf`\n"
+                "(processed reference artifacts) when `config.star_index` is empty. To use\n"
+                "a pre-built index instead, point `config.star_index` at a directory\n"
+                "containing `SA`, `SAindex`, `genomeParameters.txt`, etc.; the builder\n"
+                "validates `SAindex` and stages it via symlink. This fixture directory is\n"
+                "only a placeholder marker and is not required by the default config.\n")
     print("fixtures written to", REF, "and", RAW)
 
 

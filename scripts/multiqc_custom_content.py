@@ -558,12 +558,12 @@ def main():
         log = os.path.join(os.path.dirname(args.out_dir), args.aligner, "log", f"{sid}.Log.final.out")
         star_log = os.path.exists(log)
         hisat2_log = os.path.join(os.path.dirname(args.out_dir), args.aligner, "log", f"{sid}.hisat2.summary.log")
-        if not star_log and not os.path.exists(log) and args.aligner == "hisat2" and os.path.exists(hisat2_log):
+        if not star_log and args.aligner == "hisat2" and os.path.exists(hisat2_log):
             # upstream 3.28 getHisat2PercentMapped (subworkflows/local/utils_nfcore_rnaseq_pipeline/main.nf):
             # feeds the HISAT2 summary log
             # ("Overall alignment rate: <x>%") into the same fail_mapped table.
             log = hisat2_log
-        if not star_log:
+        elif not star_log and args.aligner == "bowtie2_salmon":
             # bowtie2_salmon: upstream ALIGN_BOWTIE2 emits {id}.bowtie2.log
             # ("N% overall alignment rate") and the multiqc_rnaseq subworkflow
             # parses it with getBowtie2PercentMapped into the same

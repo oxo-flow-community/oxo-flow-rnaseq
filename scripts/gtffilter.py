@@ -93,7 +93,7 @@ def filter_gtf(fasta: str | None, gtf_in: str, filtered_gtf_out: str, skip_trans
 
     except OSError as e:
         logger.error(f"File operation failed: {e}")
-        return
+        raise
 
     logger.debug("All sequence IDs from GTF: " + ", ".join(sorted(seq_names_in_gtf)))
     logger.info(f"Extracted {line_count} matching sequences from {gtf_in} into {filtered_gtf_out}")

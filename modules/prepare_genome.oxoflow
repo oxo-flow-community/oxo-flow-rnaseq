@@ -25,9 +25,10 @@ description = "Reference derivations: gene BED (ea-utils gtf2bed), chrom.sizes (
 #   results/reference/gtf.gtf -> gtf.filtered.gtf -> gtf.processed.gtf
 #   results/reference/genome.fa
 # The rules below use exclusive when-gates (repo pattern) so exactly one
-# variant writes each canonical path. NOTE: the [[references]] STAR index
-# builder in main.oxoflow keeps the raw fixture paths -- references build
-# before the rule DAG, so they cannot wait on these rule outputs.
+# variant writes each canonical path. The STAR genome index builder is a
+# normal when-gated rule too (star_index), so it consumes the processed
+# reference artifacts from this chain (transgenes from additional_fasta
+# included) instead of hardcoding fixture paths.
 # ---------------------------------------------------------------------------
 
 # GUNZIP_GTF: gunzip a .gz GTF, else copy. Exclusive with gffread_gtf.
@@ -60,12 +61,15 @@ input = ["{config.gff}"]
 output = ["{config.out_dir}/reference/gtf.gtf"]
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/gffread_gtf.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p {config.out_dir}/reference
 case "{config.gff}" in
-    *.gz) gzip -dc {input[0]} > gffread_in.gff ;;
-    *)    cp {input[0]} gffread_in.gff ;;
+    *.gz) gzip -dc {input[0]} > "$SCRATCH/gffread_in.gff" ;;
+    *)    cp {input[0]} "$SCRATCH/gffread_in.gff" ;;
 esac
-gffread --keep-exon-attrs -F -T -o {output[0]} gffread_in.gff
+gffread --keep-exon-attrs -F -T -o {output[0]} "$SCRATCH/gffread_in.gff"
+[ -s {output[0]} ] || { echo "ERROR: gffread produced an empty GTF" >&2; exit 1; }
 """
 when = "config.gff != \"\""
 [rules.resources]
@@ -193,18 +197,21 @@ input = [
 output = ["{config.out_dir}/reference/gtf.processed.gtf"]
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/gtf_additional.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p {config.out_dir}/reference
 case "{config.additional_fasta}" in
-    *.gz) gzip -dc {input[1]} > additional_plain.fa ;;
-    *)    cp {input[1]} additional_plain.fa ;;
+    *.gz) gzip -dc {input[1]} > "$SCRATCH/additional_plain.fa" ;;
+    *)    cp {input[1]} "$SCRATCH/additional_plain.fa" ;;
 esac
 if [ "{config.gencode}" = "true" ]; then
     BIOTYPE="gene_type"
 else
     BIOTYPE="{config.featurecounts_group_type}"
 fi
-python scripts/fasta2gtf.py additional_plain.fa --biotype $BIOTYPE --out transgenes.gtf
-cat {input[0]} transgenes.gtf > {output[0]}
+python scripts/fasta2gtf.py "$SCRATCH/additional_plain.fa" --biotype "$BIOTYPE" --out "$SCRATCH/transgenes.gtf"
+[ -s "$SCRATCH/transgenes.gtf" ] || { echo "ERROR: fasta2gtf.py produced no transgene GTF lines" >&2; exit 1; }
+cat {input[0]} "$SCRATCH/transgenes.gtf" > {output[0]}
 """
 when = "config.additional_fasta != \"\""
 [rules.resources]
@@ -232,6 +239,45 @@ memory = "1G"
 [rules.environment]
 conda = "envs/python.yaml"
 
+# STAR_GENOMEGENERATE (upstream PREPARE_GENOME): build the STAR index from
+# the processed genome + GTF (canonical results/reference/star_index), so a
+# user changing config.fasta / config.gtf gets an index for THEIR reference
+# (including additional_fasta transgenes), not the shipped fixture index. A
+# non-empty config.star_index stages the user's pre-built directory (must
+# contain SAindex) instead of rebuilding.
+[[rules]]
+name = "star_index"
+description = "Build the STAR index from the processed genome + GTF (nf-core STAR_GENOMEGENERATE, or stage a user-supplied index directory)"
+input = [
+    "{config.out_dir}/reference/genome.fa",
+    "{config.out_dir}/reference/gtf.processed.gtf",
+]
+output = ["{config.out_dir}/reference/star_index"]
+shell = """
+set -euo pipefail
+mkdir -p {config.out_dir}/reference
+rm -rf {config.out_dir}/reference/star_index
+if [ -n "{config.star_index}" ]; then
+    [ -d "{config.star_index}" ] || { echo "ERROR: config.star_index is not a populated directory: {config.star_index}" >&2; exit 1; }
+    STAR_INDEX_ABS=$(cd "{config.star_index}" && pwd)
+    [ -s "$STAR_INDEX_ABS/SAindex" ] || { echo "ERROR: config.star_index lacks an SAindex file: $STAR_INDEX_ABS" >&2; exit 1; }
+    ln -s "$STAR_INDEX_ABS" {config.out_dir}/reference/star_index
+    exit 0
+fi
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/star_index.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+STAR --runMode genomeGenerate --genomeDir "$SCRATCH" --genomeFastaFiles {input[0]} --sjdbGTFfile {input[1]} --runThreadN {effective_threads}
+[ -s "$SCRATCH/SAindex" ] || { echo "ERROR: STAR genomeGenerate produced no SAindex in $SCRATCH" >&2; exit 1; }
+mv "$SCRATCH" {output[0]}
+trap - EXIT
+"""
+when = "(config.aligner == 'star_salmon' || config.aligner == 'star_rsem') && !config.skip_alignment"
+[rules.resources]
+threads = 8
+memory = "16G"
+[rules.environment]
+conda = "envs/star.yaml"
+
 # EAUTILS_GTF2BED (modules/nf-core/ea-utils/gtf2bed): perl gtf2bed.pl <gtf>
 # <prefix> -> <prefix>.bed. Upstream runs it without ext.args (no -x), so the
 # 12-column BED carries transcript ids; runs on any non-prokaryotic GTF
@@ -246,6 +292,7 @@ set -euo pipefail
 mkdir -p {config.out_dir}/reference
 if [ -n "{config.gene_bed}" ]; then
     GENE_BED=$(cd "$(dirname {config.gene_bed})" && pwd)/$(basename {config.gene_bed})
+    [ -s "$GENE_BED" ] || { echo "ERROR: config.gene_bed missing or empty: $GENE_BED" >&2; exit 1; }
     # ln -sfn: tolerate a stale symlink from an earlier run era (a bare
     # ln -s fails with "File exists" when the engine re-runs this rule
     # over a dirty results/ tree)
@@ -253,6 +300,7 @@ if [ -n "{config.gene_bed}" ]; then
     exit 0
 fi
 perl scripts/gtf2bed.pl {input[0]} {config.out_dir}/reference/gene
+[ -s {config.out_dir}/reference/gene.bed ] || { echo "ERROR: gtf2bed produced an empty gene.bed" >&2; exit 1; }
 """
 when = "!config.skip_qc"
 [rules.resources]
@@ -275,19 +323,20 @@ set -euo pipefail
 mkdir -p {config.out_dir}/reference
 if [ -n "{config.chrom_sizes}" ]; then
     CHROM_SIZES=$(cd "$(dirname {config.chrom_sizes})" && pwd)/$(basename {config.chrom_sizes})
+    [ -s "$CHROM_SIZES" ] || { echo "ERROR: config.chrom_sizes missing or empty: $CHROM_SIZES" >&2; exit 1; }
     ln -sfn "$CHROM_SIZES" {config.out_dir}/reference/chrom_sizes.txt
     exit 0
 fi
 # {input[0]} renders as declared (relative fixture paths are relative
 # to the workflow root) — absolutize like the symlink branches above, or
-# the chrom_sizes_wd/genome.fa link resolves against its own directory
-# and samtools faidx fails (live: Failed to open chrom_sizes_wd/genome.fa).
+# the scratch genome.fa link resolves against its own directory and
+# samtools faidx fails (live: Failed to open chrom_sizes_wd/genome.fa).
 FASTA_ABS=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
-rm -rf chrom_sizes_wd
-mkdir chrom_sizes_wd
-ln -s "$FASTA_ABS" chrom_sizes_wd/genome.fa
-samtools faidx chrom_sizes_wd/genome.fa
-cut -f 1,2 chrom_sizes_wd/genome.fa.fai > {config.out_dir}/reference/chrom_sizes.txt
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/chrom_sizes.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+ln -s "$FASTA_ABS" "$SCRATCH/genome.fa"
+samtools faidx "$SCRATCH/genome.fa"
+cut -f 1,2 "$SCRATCH/genome.fa.fai" > {config.out_dir}/reference/chrom_sizes.txt
 """
 when = "!config.skip_bigwig"
 [rules.resources]
@@ -325,14 +374,17 @@ if [ -n "{config.transcript_fasta}" ]; then
         $CAT_CMD {config.transcript_fasta} | cut -d "|" -f1 > {config.out_dir}/reference/transcripts.fa
     else
         TRANSCRIPT_FASTA=$(cd "$(dirname {config.transcript_fasta})" && pwd)/$(basename {config.transcript_fasta})
+        [ -s "$TRANSCRIPT_FASTA" ] || { echo "ERROR: config.transcript_fasta missing or empty: $TRANSCRIPT_FASTA" >&2; exit 1; }
         ln -sfn "$TRANSCRIPT_FASTA" {config.out_dir}/reference/transcripts.fa
     fi
+    [ -s {config.out_dir}/reference/transcripts.fa ] || { echo "ERROR: transcript_fasta staging produced an empty file" >&2; exit 1; }
     exit 0
 fi
-rm -rf rsem_tf
-mkdir rsem_tf
-rsem-prepare-reference --gtf {input[1]} --num-threads {effective_threads} {input[0]} rsem_tf/genome
-cp rsem_tf/genome.transcripts.fa {config.out_dir}/reference/transcripts.fa
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rsem_tf.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+rsem-prepare-reference --gtf {input[1]} --num-threads {effective_threads} {input[0]} "$SCRATCH/genome"
+cp "$SCRATCH/genome.transcripts.fa" {config.out_dir}/reference/transcripts.fa
+[ -s {config.out_dir}/reference/transcripts.fa ] || { echo "ERROR: rsem-prepare-reference produced no transcripts.fa" >&2; exit 1; }
 """
 when = "((config.aligner == 'star_salmon' || config.aligner == 'bowtie2_salmon') && !config.skip_alignment) || ((config.pseudo_aligner == 'salmon' || config.pseudo_aligner == 'kallisto') && !config.skip_pseudo_alignment)"
 [rules.resources]

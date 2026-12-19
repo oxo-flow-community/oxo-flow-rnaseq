@@ -1,6 +1,16 @@
 #!/usr/bin/env Rscript
 
 # Written by Harshil Patel and Gavin Kelly and released under the MIT license.
+#
+# oxo-flow port note: the statistics/plotting path is the upstream
+# nf-core/rnaseq 3.28.0 bin/deseq2_qc.r, adapted so the rule's declared
+# output contract is always satisfied on degenerate count matrices. Upstream
+# writes only the DDS/RData files and exits early when there is <=1 sample or
+# <=1 gene (its module marks those outputs optional); oxo-flow rules declare
+# concrete outputs, so this script additionally writes valid placeholder
+# tables/PDF plus a deseq2.qc.status marker on those skip paths. MultiQC
+# staging reads the marker and omits the DESeq2 section (matching upstream's
+# missing-channel semantics) instead of showing fabricated coordinates.
 
 ################################################
 ################################################
@@ -68,8 +78,76 @@ if (length(empty.samples) > 0) {
     warning(paste("Excluding samples with no quantified reads:", paste(empty.samples, collapse=", ")), call.=FALSE)
     count.table <- count.table[, !colnames(count.table) %in% empty.samples, drop=FALSE]
 }
+
+if (file.exists(opt$outdir) == FALSE) {
+    dir.create(opt$outdir, recursive=TRUE)
+}
+setwd(opt$outdir)
+
+DDSFile   <- paste(opt$outprefix, ".dds.RData", sep="")
+PlotFile  <- paste(opt$outprefix, ".plots.pdf", sep="")
+PcaFile   <- paste(opt$outprefix, ".pca.vals.txt", sep="")
+DistsFile <- paste(opt$outprefix, ".sample.dists.txt", sep="")
+StatusFile <- "deseq2.qc.status"
+
+write_status <- function(status, reason, n_samples, n_genes) {
+    writeLines(paste(status, paste0("reason=", reason), paste0("samples=", n_samples),
+                     paste0("genes=", n_genes), sep="\t"), con=StatusFile)
+}
+
+write_session_info <- function() {
+    sink("R_sessionInfo.log")
+    a <- sessionInfo()
+    print(a)
+    sink()
+}
+
+save_dds <- function(dds, dds_file) {
+    save(dds, file=dds_file)
+    saveRDS(dds, file=sub("\\.dds\\.RData$", ".rds", dds_file))
+}
+
+save_size_factors <- function(dds, prefix) {
+    if (file.exists("size_factors") == FALSE) {
+        dir.create("size_factors", recursive=TRUE)
+    }
+    norm_file <- file.path("size_factors", paste(prefix, ".size_factors.RData", sep=""))
+    if (is.null(dds)) {
+        normFactors <- numeric(0)
+        save(normFactors, file=norm_file)
+        return(invisible(NULL))
+    }
+    normFactors <- sizeFactors(dds)
+    save(normFactors, file=norm_file)
+    if (!is.null(normFactors)) {
+        for (name in names(normFactors)) {
+            sizeFactorFile <- file.path("size_factors", paste(name, ".txt", sep=""))
+            write(as.numeric(normFactors[name]), file=sizeFactorFile)
+        }
+    }
+    invisible(NULL)
+}
+
+write_skipped_plot <- function(file, message) {
+    pdf(file=file, onefile=TRUE, width=7, height=7)
+    plot.new()
+    text(0.5, 0.5, message, cex=1.0)
+    dev.off()
+}
+
+n_samples <- ncol(count.table)
+n_genes   <- nrow(count.table)
+
 if (ncol(count.table) == 0) {
     warning("No samples with quantified reads; skipping DESeq2 QC.", call.=FALSE)
+    dds <- NULL
+    save_dds(dds, DDSFile)
+    writeLines("sample\tPC1\tPC2", con=PcaFile)
+    writeLines("sample", con=DistsFile)
+    write_skipped_plot(PlotFile, sprintf("DESeq2 QC skipped: no samples with quantified reads (genes=%d)", n_genes))
+    save_size_factors(NULL, opt$outprefix)
+    write_session_info()
+    write_status("skipped", "no_quantified_samples", 0, n_genes)
     quit(save = "no", status = 0, runLast = FALSE)
 }
 
@@ -78,11 +156,6 @@ if (ncol(count.table) == 0) {
 ## RUN DESEQ2                                 ##
 ################################################
 ################################################
-
-if (file.exists(opt$outdir) == FALSE) {
-    dir.create(opt$outdir, recursive=TRUE)
-}
-setwd(opt$outdir)
 
 samples.vec     <- colnames(count.table)
 name_components <- strsplit(samples.vec, "_")
@@ -101,16 +174,20 @@ if (decompose) {
     }
 }
 
-DDSFile <- paste(opt$outprefix,".dds.RData",sep="")
-
 counts  <- count.table[,samples.vec,drop=FALSE]
 # `design=~1` creates intercept-only model, equivalent to setting `blind=TRUE` for transformation.
 dds     <- DESeqDataSetFromMatrix(countData=round(counts), colData=coldata, design=~1)
 dds     <- estimateSizeFactors(dds)
+save_dds(dds, DDSFile)
+
 if (min(dim(count.table))<=1)  { # No point if only one sample, or one gene
-    save(dds,file=DDSFile)
-    saveRDS(dds, file=sub("\\.dds\\.RData$", ".rds", DDSFile))
     warning("Not enough samples or genes in counts file for PCA.", call.=FALSE)
+    writeLines("sample\tPC1\tPC2", con=PcaFile)
+    writeLines("sample", con=DistsFile)
+    write_skipped_plot(PlotFile, sprintf("DESeq2 QC skipped: not enough samples or genes for PCA (samples=%d, genes=%d)", n_samples, n_genes))
+    save_size_factors(dds, opt$outprefix)
+    write_session_info()
+    write_status("skipped", "not_enough_samples_or_genes", n_samples, n_genes)
     quit(save = "no", status = 0, runLast = FALSE)
 }
 if (!opt$vst) {
@@ -122,8 +199,7 @@ if (!opt$vst) {
 }
 
 assay(dds, vst_name) <- assay(rld)
-save(dds,file=DDSFile)
-saveRDS(dds, file=sub("\\.dds\\.RData$", ".rds", DDSFile))
+save_dds(dds, DDSFile)
 
 ################################################
 ################################################
@@ -157,8 +233,6 @@ plotPCA_vst <- function (object,  ntop = 500, assay=length(assays(object))) {
     attr(df, "percentVar") <- data.frame(PC=seq(along=percentVar), percentVar=100*percentVar)
     return(df)
 }
-
-PlotFile <- paste(opt$outprefix,".plots.pdf",sep="")
 
 pdf(file=PlotFile, onefile=TRUE, width=7, height=7)
 ## PCA
@@ -202,7 +276,7 @@ for (n_top_var in ntop) {
 pca.vals           <- pca.data[,c("PC1","PC2")]
 colnames(pca.vals) <- paste0(colnames(pca.vals), ": ", percentVar[1:2], '% variance')
 pca.vals           <- cbind(sample = rownames(pca.vals), pca.vals)
-write.table(pca.vals, file = paste(opt$outprefix, ".pca.vals.txt", sep=""),
+write.table(pca.vals, file = PcaFile,
             row.names = FALSE, col.names = TRUE, sep = "\t", quote = TRUE)
 
 ## SAMPLE CORRELATION HEATMAP
@@ -218,7 +292,7 @@ pheatmap(
 )
 
 ## WRITE SAMPLE DISTANCES TO FILE
-write.table(cbind(sample = rownames(sampleDistMatrix), sampleDistMatrix),file=paste(opt$outprefix, ".sample.dists.txt", sep=""),
+write.table(cbind(sample = rownames(sampleDistMatrix), sampleDistMatrix),file=DistsFile,
             row.names=FALSE, col.names=TRUE, sep="\t", quote=FALSE)
 dev.off()
 
@@ -228,20 +302,7 @@ dev.off()
 ################################################
 ################################################
 
-SizeFactorsDir <- "size_factors/"
-if (file.exists(SizeFactorsDir) == FALSE) {
-    dir.create(SizeFactorsDir, recursive=TRUE)
-}
-
-NormFactorsFile <- paste(SizeFactorsDir,opt$outprefix, ".size_factors.RData", sep="")
-
-normFactors <- sizeFactors(dds)
-save(normFactors, file=NormFactorsFile)
-
-for (name in names(sizeFactors(dds))) {
-    sizeFactorFile <- paste(SizeFactorsDir,name, ".txt", sep="")
-    write(as.numeric(sizeFactors(dds)[name]), file=sizeFactorFile)
-}
+save_size_factors(dds, opt$outprefix)
 
 ################################################
 ################################################
@@ -249,14 +310,5 @@ for (name in names(sizeFactors(dds))) {
 ################################################
 ################################################
 
-RLogFile <- "R_sessionInfo.log"
-
-sink(RLogFile)
-a <- sessionInfo()
-print(a)
-sink()
-
-################################################
-################################################
-################################################
-################################################
+write_session_info()
+write_status("ok", "computed", n_samples, n_genes)

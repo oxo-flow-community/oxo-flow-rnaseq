@@ -118,19 +118,23 @@ parse_metadata <- function(metadata_path, ids, metadata_id_col = NULL){
     # Allow for duplicate rows by the id column. The formula is built
     # from the column NAME — a bare metadata[[col]] inside the formula
     # is evaluated inside model.frame's data scope and dies with
-    # "'data' must be a data.frame" (live).
+    # "'data' must be a data.frame" (live). Keep the id column itself:
+    # upstream's `. ~ metadata[[id]]` formula also retained it as an
+    # aggregated column, and the gene-level rowData needs gene_id for
+    # row identifiers (dropping it made every lookup return NA rows).
     if (ncol(metadata) == 1) {
         # single-column samplesheet (a bare sample list): nothing to
         # aggregate over — the '.' LHS would expand to zero columns and
         # model.frame would reject the empty cbind() (live).
         metadata <- metadata[!duplicated(metadata[[metadata_id_col]]), , drop = FALSE]
     } else {
-        id_formula <- as.formula(paste(". ~", paste0("`", metadata_id_col, "`")))
-        metadata <- aggregate(
-            id_formula,
-            data = metadata,
+        other_cols <- setdiff(names(metadata), metadata_id_col)
+        agg <- aggregate(
+            metadata[, other_cols, drop = FALSE],
+            by = setNames(list(metadata[[metadata_id_col]]), metadata_id_col),
             FUN = function(x) paste(unique(x), collapse = ",")
-        )[,-1]
+        )
+        metadata <- agg[, names(metadata), drop = FALSE]
     }
 
     rownames(metadata) <- metadata[[metadata_id_col]]

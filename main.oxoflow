@@ -6,7 +6,7 @@
 #   duplicates -> Salmon quant (alignment mode) -> tximport merged counts +
 #   SummarizedExperiment RDS -> StringTie assembly/quant -> featureCounts gene
 #   counts -> RSeQC + dupRadar + Qualimap QC -> DESeq2 QC -> bigWig tracks
-#   -> MultiQC (44 rules).
+#   -> MultiQC report.
 #
 # Fidelity notes:
 # - Commands mirror the upstream modules byte-for-byte under default params
@@ -20,14 +20,17 @@
 #   are pulled in below via [[include]] namespaces.
 #
 # Not ported (see README fidelity table): the chain-wide per-sample
-# min_trimmed_reads drop (the fastqc_filtered_* rules DO gate on it via
-# reads_count). Ported in this wave: cat_fastq multi-pair
-# read merging (fastq_qc::cat_reads via input_groups), per-sample strandedness
-# (metadata_file 'strandedness' column with config fallback) and the
-# PREPARE_GENOME reference chain (CUSTOM_GTFFILTER / gffread GFF->GTF /
-# additional_fasta / GENCODE preprocessing). gene_bed / chrom_sizes /
-# transcript_fasta are auto-built from fasta+gtf in modules/prepare_genome.oxoflow
-# when the corresponding config key is empty (defaults point at the shipped fixtures).
+# min_trimmed_reads drop (the fastqc_filtered_* rules DO gate on the active
+# filtered-read source's R2 count via reads_count, bypassed under
+# skip_trimming) and umi_discard_read 1/2 (single-end branch, fails closed).
+# Ported: cat_fastq multi-pair read merging (fastq_qc::cat_reads via
+# input_groups), per-sample strandedness ([workflow] metadata_file
+# 'strandedness' column with config fallback), skip_trimming /
+# skip_markduplicates passthrough rewiring, and the PREPARE_GENOME reference
+# chain (CUSTOM_GTFFILTER / gffread GFF->GTF / additional_fasta / GENCODE
+# preprocessing). gene_bed / chrom_sizes / transcript_fasta / star_index are
+# auto-built from the configured references in modules/prepare_genome.oxoflow
+# when the corresponding config key is empty.
 
 [workflow]
 name = "oxo-flow-rnaseq"
@@ -44,16 +47,16 @@ out_dir = "results"
 reads_dir = "test/fixtures/raw"
 # Reference artifacts (upstream: --fasta / --gtf / --gene_bed / --chrom_sizes
 # / --transcript_fasta / STAR index). fasta and gtf are always inputs; the
-# other three are inputs by default but are DERIVED from fasta+gtf when the
-# key is empty (modules/prepare_genome.oxoflow mirrors upstream PREPARE_GENOME:
-# gene_bed via ea-utils gtf2bed, chrom_sizes via samtools faidx, transcript_fasta
-# via RSEM). The STAR index is an input (auto-built from the shipped fixture
-# genome by the [[references]] builder below when SAindex is missing).
+# other artifacts are derived from fasta + gtf when the key is empty
+# (modules/prepare_genome.oxoflow mirrors upstream PREPARE_GENOME: gene_bed
+# via ea-utils gtf2bed, chrom_sizes via samtools faidx, transcript_fasta via
+# RSEM, star_index via STAR genomeGenerate on the processed genome + GTF).
+# A non-empty star_index stages the user's pre-built index directory instead.
 fasta = "test/fixtures/reference/genome.fa"
 gtf = "test/fixtures/reference/genes.gtf"
 gene_bed = "test/fixtures/reference/gene.bed"
 chrom_sizes = "test/fixtures/reference/chrom_sizes.txt"
-star_index = "test/fixtures/reference/star_index"
+star_index = ""
 transcript_fasta = "test/fixtures/reference/transcripts.fa"
 # PREPARE_GENOME reference chain (upstream subworkflows/local/prepare_genome):
 # gtf / fasta may be gzipped (.gz); gff is converted to GTF with gffread;
@@ -76,10 +79,12 @@ gencode = false
 # Library strandedness. Upstream reads this per-sample from the samplesheet
 # ('auto' supported); the port falls back to this pipeline-level value. Three
 # explicit values are supported; 'auto' behaves like the fallback (resolved
-# per rule). For per-sample strandedness, add a metadata_file with a
-# 'strandedness' column ('forward' / 'reverse' / 'unstranded' / 'auto' /
-# empty): each rule resolves the metadata value first and falls back to this
-# key when the column is missing, empty or 'auto'. Consumers: featureCounts
+# per rule). For per-sample strandedness, add a TSV with a 'strandedness'
+# column ('forward' / 'reverse' / 'unstranded' / 'auto' / empty: each rule
+# resolves the metadata value first and falls back to this key when the column
+# is missing, empty or 'auto') and point [workflow] metadata_file at it
+# (engine 0.36.1 reads metadata_file from [workflow], not as a CLI override).
+# Consumers: featureCounts
 # (-s), Qualimap (-p), dupRadar, salmon/kallisto/RSEM/StringTie library-type,
 # HISAT2 --rna-strandness and the forward/reverse bigWig gates.
 strandedness = "unstranded"
@@ -98,7 +103,8 @@ aligner = "star_salmon"
 # the port supports 'trimmed' (post-trim reads — no STAR re-flag needed;
 # documented divergence, the upstream alternative that avoids
 # --outReadsUnmapped), while 'unmapped' is not ported (the port's star_align
-# rules do not emit STAR's Unmapped.out reads).
+# rules do not emit STAR's Unmapped.out reads) and fails closed if requested.
+# Gated by !skip_qc like upstream.
 contaminant_screening = ""
 contaminant_screening_input = "trimmed"
 kraken_db = ""
@@ -118,9 +124,10 @@ featurecounts_feature_type = "exon"
 extra_fqlint_args = "--disable-validator P001"
 # Skip options (upstream: --skip_fastqc / --skip_linting / --skip_trimming /
 # --skip_markduplicates / --skip_qc / --skip_bigwig). Same defaults as
-# upstream. NOTE: skip_trimming=true and skip_markduplicates=true break the
-# downstream chain (trimmed reads / markdup BAM are inputs of later rules);
-# unlike upstream there is no per-branch rewire, see README fidelity table.
+# upstream. skip_trimming=true and skip_markduplicates=true are wired via
+# passthrough rules (raw/UMI reads linked at the canonical trimmed paths;
+# sorted BAM + index linked at the canonical markdup paths), matching the
+# upstream skip rewires; see README fidelity row 6.
 skip_fastqc = false
 skip_linting = false
 skip_trimming = false
@@ -154,6 +161,9 @@ skip_deseq2_qc = false
 deseq2_vst = true
 # UMI handling (upstream: --with_umi / --skip_umi_extract / --umi_dedup_tool /
 # --umitools_* / --umi_discard_read / --save_umi_intermeds; same defaults).
+# umitools_grouping_method / umitools_umi_separator are passed through to
+# UMI-tools/UMICollapse dedup. umi_discard_read must stay 0 (paired-end port
+# fails closed for the upstream 1/2 single-end read-discard branch).
 with_umi = false
 skip_umi_extract = false
 umi_dedup_tool = "umitools"
@@ -186,9 +196,10 @@ save_non_ribo_reads = false
 # --rsem_index / --hisat2_index / --salmon_index / --bbsplit_index /
 # --sortmerna_index). Empty index keys are auto-built by when-gated builder
 # rules in modules/alignment.oxoflow / quantification.oxoflow from the
-# shipped fixtures when the branch is enabled (like star_index); a
-# user-supplied path is untarred (upstream UNTAR_*_INDEX accepts `.tar.gz`
-# only; the port additionally accepts `.tgz`/`.tar`) or symlinked (directories) or symlinked (directories) in instead.
+# configured reference artifacts when the branch is enabled (like
+# star_index); a user-supplied path is untarred (upstream UNTAR_*_INDEX
+# accepts `.tar.gz` only; the port additionally accepts `.tgz`/`.tar`) or
+# symlinked (directories) in instead.
 skip_alignment = false
 rsem_index = ""
 hisat2_index = ""
@@ -205,8 +216,8 @@ pseudo_aligner = ""
 skip_pseudo_alignment = false
 kallisto_index = ""
 pseudo_aligner_kmer_size = 31
-# tximport gene attributes (upstream: --gtf_group_features /
-# --gtf_extra_attributes; same defaults).
+# tx2gene gene attrs (upstream: --gtf_group_features / --gtf_extra_attributes;
+# same defaults); passed as --gene-id / --gene-name to tx2gene* rules.
 gtf_group_features = "gene_id"
 gtf_extra_attributes = "gene_name"
 
@@ -224,21 +235,10 @@ name = "samples"
 samples = ["S1", "S2"]
 metadata = { umi1_pattern = "NNNNNN", umi2_pattern = "" }
 
-# Auto-built reference: the STAR index is an upstream input artifact (the
-# port ships no binary index), so the engine builds it from the shipped
-# fixture genome when the sentinel is missing — a fresh clone runs end to
-# end. An existing index (SAindex present) wins; for real data point
-# config.star_index at your own index directory.
-[[references]]
-name = "star_index"
-source = "test/fixtures/reference/genome.fa"
-output = "test/fixtures/reference/star_index/SAindex"
-build = "mkdir -p test/fixtures/reference/star_index && STAR --runMode genomeGenerate --genomeDir test/fixtures/reference/star_index --genomeFastaFiles {source} --sjdbGTFfile test/fixtures/reference/genes.gtf --runThreadN 8"
-threads = 8
-memory = "16G"
-
-[references.environment]
-conda = "envs/star.yaml"
+# The STAR index is built by prepare_genome::star_index from the processed
+# results/reference/genome.fa + gtf.processed.gtf when config.star_index is
+# empty; a user-supplied directory (config.star_index=...) is staged via
+# symlink and must contain SAindex (see modules/prepare_genome.oxoflow).
 
 
 [[include]]
@@ -355,11 +355,18 @@ input = [
     "{config.out_dir}/multiqc/nf_core_rnaseq_software_mqc_versions.yml",
     "{config.out_dir}/multiqc/workflow_summary_mqc.yaml",
     "{config.out_dir}/multiqc/methods_description_mqc.yaml",
-    "{config.out_dir}/{config.aligner}/deseq2_qc/{config.aligner}.pca.vals_mqc.tsv",
-    "{config.out_dir}/{config.aligner}/deseq2_qc/{config.aligner}.sample.dists_mqc.tsv",
     "assets/multiqc/multiqc_config.yml",
 ]
 expand_inputs = [
+    # DESeq2 QC tables are optional contributors: the deseq2_qc rule is
+    # when-skipped under skip_qc / skip_deseq2_qc / skip_quantification_merge.
+    # Keeping them in HARD `input` makes the engine prune the whole MultiQC
+    # consumer when that producer is skipped (plan-time dead-node
+    # propagation); expand_inputs are gather channels, so a skipped/absent
+    # DESeq2 table leaves the MultiQC rule alive and stage_multiqc.sh skips
+    # it as an optional contributor (see README fidelity row 35).
+    { pattern = "{config.out_dir}/{config.aligner}/deseq2_qc/{config.aligner}.pca.vals_mqc.tsv" },
+    { pattern = "{config.out_dir}/{config.aligner}/deseq2_qc/{config.aligner}.sample.dists_mqc.tsv" },
     # FastQC raw + trimmed (html + zip), trimgalore reports, STAR logs,
     # salmon quant.sf (alignment + pseudo modes, staged into <id>/ subdirs),
     # samtools stats/flagstat/idxstats for sorted, markdup and UMI-deduped
@@ -512,13 +519,16 @@ input = [
     "{config.out_dir}/multiqc/nf_core_rnaseq_software_mqc_versions.yml",
     "{config.out_dir}/multiqc/workflow_summary_mqc.yaml",
     "{config.out_dir}/multiqc/methods_description_mqc.yaml",
-    "{config.out_dir}/{config.aligner}/deseq2_qc/{config.aligner}.pca.vals_mqc.tsv",
-    "{config.out_dir}/{config.aligner}/deseq2_qc/{config.aligner}.sample.dists_mqc.tsv",
-    "{config.out_dir}/{config.pseudo_aligner}/deseq2_qc/{config.pseudo_aligner}.pca.vals_mqc.tsv",
-    "{config.out_dir}/{config.pseudo_aligner}/deseq2_qc/{config.pseudo_aligner}.sample.dists_mqc.tsv",
     "assets/multiqc/multiqc_config.yml",
 ]
 expand_inputs = [
+    # DESeq2 QC tables for both chains are optional gather channels (see the
+    # `multiqc` rule comment): skip_deseq2_qc / skip_qc / skip_quantification_merge
+    # skip their producers without pruning this consumer.
+    { pattern = "{config.out_dir}/{config.aligner}/deseq2_qc/{config.aligner}.pca.vals_mqc.tsv" },
+    { pattern = "{config.out_dir}/{config.aligner}/deseq2_qc/{config.aligner}.sample.dists_mqc.tsv" },
+    { pattern = "{config.out_dir}/{config.pseudo_aligner}/deseq2_qc/{config.pseudo_aligner}.pca.vals_mqc.tsv" },
+    { pattern = "{config.out_dir}/{config.pseudo_aligner}/deseq2_qc/{config.pseudo_aligner}.sample.dists_mqc.tsv" },
     # Identical to `multiqc` plus the two pseudo-branch per-sample patterns
     # (salmon quant.sf / kallisto log under {config.pseudo_aligner}/<id>/),
     # mirroring the upstream MultiQC pseudo-alignment channels. See the

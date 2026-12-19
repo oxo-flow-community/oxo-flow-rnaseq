@@ -70,6 +70,22 @@ fi
 mkdir -p "$STAGE_DIR"
 OUT_PREFIX="${OUT_DIR%/}/"
 
+# DESeq2 QC writes a status marker next to its tables. `ok` is a computed
+# result; `skipped` marks the degenerate-input placeholders (<=1 sample or
+# <=1 gene) that keep the rule's declared outputs satisfiable but must not
+# be staged into MultiQC as real PCA/distance data.
+deseq2_qc_skipped() {
+    local rel="$1"
+    case "$rel" in
+        */deseq2_qc/*)
+            local qc_dir="${rel%%/deseq2_qc/*}"
+            local status="$OUT_DIR/$qc_dir/deseq2_qc/deseq2.qc.status"
+            [ -f "$status" ] && head -n 1 "$status" | grep -q '^skipped'
+            ;;
+        *) return 1 ;;
+    esac
+}
+
 # Sets REQUIRED (1/0) and REASON for a path relative to OUT_DIR (unchanged
 # for repo assets such as assets/multiqc/multiqc_config.yml).
 classify() {
@@ -118,12 +134,13 @@ classify() {
                     && [ "$SKIP_QC" != "true" ] \
                     && [ "$SKIP_DESEQ2_QC" != "true" ] \
                     && [ "$SKIP_QUANTIFICATION_MERGE" != "true" ] \
-                    && [ "$SAMPLE_COUNT" -ge 2 ]; then
+                    && [ "$SAMPLE_COUNT" -ge 2 ] \
+                    && ! deseq2_qc_skipped "$rel"; then
                     REQUIRED=1
                     REASON="pseudo-alignment DESeq2 QC table"
                 else
                     REQUIRED=0
-                    REASON="pseudo-alignment DESeq2 QC table inactive/not applicable"
+                    REASON="pseudo-alignment DESeq2 QC table inactive/not applicable (or skipped for degenerate input)"
                 fi
                 return 0
                 ;;
@@ -170,10 +187,11 @@ classify() {
                 && [ "$SKIP_QC" != "true" ] \
                 && [ "$SKIP_DESEQ2_QC" != "true" ] \
                 && [ "$SKIP_QUANTIFICATION_MERGE" != "true" ] \
-                && [ "$SAMPLE_COUNT" -ge 2 ]; then
+                && [ "$SAMPLE_COUNT" -ge 2 ] \
+                && ! deseq2_qc_skipped "$rel"; then
                 REQUIRED=1; REASON="alignment DESeq2 QC table"
             else
-                REQUIRED=0; REASON="alignment DESeq2 QC table inactive/not applicable"
+                REQUIRED=0; REASON="alignment DESeq2 QC table inactive/not applicable (or skipped for degenerate input)"
             fi
             return 0
             ;;

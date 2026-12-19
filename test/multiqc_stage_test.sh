@@ -274,4 +274,51 @@ grep -F -q 'ZeroDivisionError guard' "$TMP/jsd_zero.err"
 test ! -e "$FIX/mqc_stage/S1.junctionSaturation_plot.r"
 echo "  zero-denominator junction saturation script skipped without failing staging"
 
+# DESeq2 degenerate-input status marker: placeholder tables are ignored even
+# with >=2 samples when deseq2.qc.status says skipped; a status of ok keeps
+# the table required (missing -> fail closed).
+setup_default_fixture
+printf 'skipped\treason=not_enough_samples_or_genes\tsamples=2\tgenes=1\n' \
+    > "$FIX/results/star_salmon/deseq2_qc/deseq2.qc.status"
+printf 'sample\n' > "$FIX/results/star_salmon/deseq2_qc/star_salmon.sample.dists_mqc.tsv"
+(
+    cd "$FIX"
+    rm -rf mqc_stage
+    bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+        --aligner star_salmon --pseudo-aligner "" --with-umi false \
+        --umi-dedup-tool umitools --skip-alignment false --skip-fastqc false \
+        --skip-trimming false --skip-linting false --skip-qc false \
+        --skip-deseq2-qc false --skip-quantification-merge false \
+        --skip-pseudo-alignment false --skip-markduplicates false --samples S1,S2 \
+        -- "${base_inputs[@]}" \
+        results/star_salmon/deseq2_qc/star_salmon.pca.vals_mqc.tsv \
+        results/star_salmon/deseq2_qc/star_salmon.sample.dists_mqc.tsv
+) >"$TMP/deseq_skip.out" 2>"$TMP/deseq_skip.err"
+grep -F -q 'ignoring conditional contributor' "$TMP/deseq_skip.err"
+test ! -e "$FIX/mqc_stage/star_salmon.pca.vals_mqc.tsv"
+test ! -e "$FIX/mqc_stage/star_salmon.sample.dists_mqc.tsv"
+# Same files, status ok, but one required table missing -> fail closed.
+setup_default_fixture
+printf 'ok\treason=computed\tsamples=2\tgenes=100\n' \
+    > "$FIX/results/star_salmon/deseq2_qc/deseq2.qc.status"
+set +e
+(
+    cd "$FIX"
+    rm -rf mqc_stage
+    bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+        --aligner star_salmon --pseudo-aligner "" --with-umi false \
+        --umi-dedup-tool umitools --skip-alignment false --skip-fastqc false \
+        --skip-trimming false --skip-linting false --skip-qc false \
+        --skip-deseq2-qc false --skip-quantification-merge false \
+        --skip-pseudo-alignment false --skip-markduplicates false --samples S1,S2 \
+        -- "${base_inputs[@]}" \
+        results/star_salmon/deseq2_qc/star_salmon.pca.vals_mqc.tsv \
+        results/star_salmon/deseq2_qc/star_salmon.sample.dists_mqc.tsv
+) >"$TMP/deseq_ok_missing.out" 2>"$TMP/deseq_ok_missing.err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || { echo "status=ok with missing pca table unexpectedly succeeded"; exit 1; }
+grep -F -q 'required MultiQC contributor is missing' "$TMP/deseq_ok_missing.err"
+echo "  DESeq2 skipped-status placeholders ignored; status=ok still required"
+
 echo "  stage_multiqc tests PASS"
