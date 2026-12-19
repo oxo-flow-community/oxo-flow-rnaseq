@@ -84,7 +84,9 @@ test -s "$W/results/reference/star_index/SAindex" || fail "default build did not
 test ! -e "$W/results/reference/star_index/OLD_STALE" || fail "stale index file survived rebuild"
 grep -F -q -- '--genomeFastaFiles results/reference/genome.fa' "$STUB_STAR_LOG" || fail "STAR did not receive processed genome path"
 grep -F -q -- '--sjdbGTFfile results/reference/gtf.processed.gtf' "$STUB_STAR_LOG" || fail "STAR did not receive processed GTF path"
-grep -F -q -- '--runThreadN 8' "$STUB_STAR_LOG" || fail "STAR did not receive declared thread count"
+threads=$(grep -oE -- '--runThreadN [0-9]+' "$STUB_STAR_LOG" | awk '{print $2}' | head -1 || true)
+[ -n "$threads" ] && [ "$threads" -ge 1 ] && [ "$threads" -le 8 ] \
+    || fail "STAR did not receive a valid thread count (declared 8, clamped to host): '$threads'"
 echo "  STAR builder uses processed config-driven reference and clears stale output PASS"
 
 # 3. Failure injection: nonzero STAR and silent-no-output STAR both fail closed.
