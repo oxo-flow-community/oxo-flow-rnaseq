@@ -11,52 +11,109 @@ trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
-# 1. Gate structure + numeric threshold boundary harness
+# 1. Gate structure + real-engine plan-time reads_count boundary + bypass
 # ---------------------------------------------------------------------------
-python3 - "$ROOT/modules/fastq_qc.oxoflow" "$TMP" <<'PY'
-import gzip, os, re, sys, tomllib
+python3 - "$ROOT/modules/fastq_qc.oxoflow" "$TMP" "$OXO" <<'PY'
+import gzip, json, os, re, shutil, subprocess, sys, tomllib
 rules = tomllib.load(open(sys.argv[1], "rb"))["rules"]
 by_name = {r["name"]: r for r in rules}
 expected = {
-    "fastqc_filtered_bbsplit": "{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz",
-    "fastqc_filtered_sortmerna": "{config.out_dir}/sortmerna/{sample}_2.non_rRNA.fastq.gz",
-    "fastqc_filtered_bowtie2": "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_2.fastq.gz",
-    "fastqc_filtered_ribodetector": "{config.out_dir}/ribodetector/{sample}_2.non_rRNA.fastq.gz",
+    "fastqc_filtered_bbsplit": (
+        "{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz",
+        {"skip_bbsplit": False, "remove_ribo_rna": False},
+    ),
+    "fastqc_filtered_sortmerna": (
+        "{config.out_dir}/sortmerna/{sample}_2.non_rRNA.fastq.gz",
+        {"skip_bbsplit": False, "remove_ribo_rna": True, "ribo_removal_tool": "sortmerna"},
+    ),
+    "fastqc_filtered_bowtie2": (
+        "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_2.fastq.gz",
+        {"skip_bbsplit": False, "remove_ribo_rna": True, "ribo_removal_tool": "bowtie2"},
+    ),
+    "fastqc_filtered_ribodetector": (
+        "{config.out_dir}/ribodetector/{sample}_2.non_rRNA.fastq.gz",
+        {"skip_bbsplit": False, "remove_ribo_rna": True, "ribo_removal_tool": "ribodetector"},
+    ),
 }
 tmp = sys.argv[2]
+oxo = sys.argv[3]
+if os.sep in oxo:
+    oxo = os.path.abspath(oxo)
+else:
+    oxo = shutil.which(oxo) or oxo
+
 def write_fq(path, n):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with gzip.open(path, "wt") as f:
         for i in range(n):
             f.write(f"@r{i}\nACGT\n+\nIIII\n")
-def reads_count(path):
-    opener = gzip.open if path.endswith(".gz") else open
-    with opener(path, "rt") as f:
-        return sum(1 for _ in f) // 4
-for name, path_tmpl in expected.items():
+
+def engine_plan(work, when, cfg):
+    """Run the real engine dry-run on a one-rule workflow carrying the exact
+    gate expression; existing non-output files are evaluated at plan time by
+    oxo-flow 0.36.1, so this exercises the engine's reads_count parser rather
+    than reimplementing it. No workflow `run` is executed."""
+    values = {
+        "out_dir": "results",
+        "skip_fastqc": False,
+        "skip_bbsplit": False,
+        "remove_ribo_rna": False,
+        "ribo_removal_tool": "sortmerna",
+        "skip_trimming": False,
+        "min_trimmed_reads": 10,
+    }
+    values.update(cfg)
+    cfg_toml = "\n".join(f"{k} = {json.dumps(v)}" for k, v in values.items())
+    text = f"""[workflow]
+name = "reads-count-gate"
+
+[config]
+{cfg_toml}
+
+[[rules]]
+name = "gate"
+output = ["gate.txt"]
+when = {json.dumps(when)}
+shell = "printf ok > gate.txt"
+"""
+    wf = os.path.join(work, "w.oxoflow")
+    with open(wf, "w") as f:
+        f.write(text)
+    p = subprocess.run(
+        [oxo, "dry-run", "--json", "w.oxoflow"],
+        cwd=work, capture_output=True, text=True, timeout=60,
+    )
+    assert p.returncode == 0, f"dry-run failed: {p.stderr[-1000:]}"
+    plan = {r["name"]: r for r in json.loads(p.stdout)["plan"]}
+    assert "gate" in plan, f"gate missing from plan: {plan}"
+    return plan["gate"]["status"]
+
+for i, (name, (path_tmpl, branch_cfg)) in enumerate(expected.items()):
     when = by_name[name]["when"]
     assert "trimgalore" not in when, f"{name} gate still reads trimmed paths: {when}"
-    assert "config.skip_trimming ||" in when, f"{name} gate lacks skip_trimming bypass: {when}"
-    m = re.search(r"reads_count\('([^']+)'\)\s*>=\s*config\.min_trimmed_reads", when)
-    assert m, f"{name} gate missing reads_count threshold: {when}"
-    assert m.group(1) == path_tmpl, f"{name} gate path {m.group(1)} != expected {path_tmpl}"
-    p = path_tmpl.replace("{config.out_dir}", os.path.join(tmp, name)).replace("{sample}", "S1")
-    thr = 10
+    assert when.count(path_tmpl) == 1, f"{name} path must occur exactly once in gate: {when}"
+    tail = f"(config.skip_trimming || reads_count('{path_tmpl}') >= config.min_trimmed_reads)"
+    assert when.endswith(tail), f"{name} bypass/threshold clause mismatch: {when}"
+    assert when.count("skip_trimming") == 1, f"{name} extra skip_trimming reference: {when}"
+    work = os.path.join(tmp, f"gate_engine_{i}")
+    os.makedirs(work)
+    rendered = when.replace("{config.out_dir}", "results").replace("{sample}", "S1")
+    rel = "results/" + path_tmpl.replace("{config.out_dir}/", "").replace("{sample}", "S1")
+    p = os.path.join(work, rel)
+    cfg = dict(branch_cfg)
     results = {}
-    for n in (thr - 1, thr, thr + 1):
+    for n in (9, 10, 11):
         write_fq(p, n)
-        c = reads_count(p)
-        assert c == n, f"FASTQ record counter mismatch ({c} != {n})"
-        results[n] = (c >= thr)
-    assert results == {9: False, 10: True, 11: True}, results
-    # skip_trimming=true bypasses the upstream trim-count drop filter.
-    for n in (0, thr - 1):
-        if n == 0:
-            open(p, "wb").close()
-        else:
-            write_fq(p, n)
-        assert (True or reads_count(p) >= thr) is True
-print("  fastqc_filtered gates: source paths + threshold boundaries (extracted-gate harness) PASS")
+        results[n] = engine_plan(work, rendered, cfg)
+    assert results == {9: "skip", 10: "run", 11: "run"}, (name, results)
+    # skip_trimming=true bypasses the threshold even with 9 reads or a missing
+    # filtered file; other gate preconditions still apply.
+    write_fq(p, 9)
+    assert engine_plan(work, rendered, dict(cfg, skip_trimming=True)) == "run", name
+    os.remove(p)
+    assert engine_plan(work, rendered, dict(cfg, skip_trimming=True)) == "run", name
+    assert engine_plan(work, rendered, dict(cfg, skip_trimming=True, skip_fastqc=True)) == "skip", name
+print("  fastqc_filtered gates: real-engine reads_count boundaries + skip_trimming bypass PASS")
 PY
 
 # ---------------------------------------------------------------------------
@@ -85,6 +142,15 @@ if branch == "bbsplit":
     assert plan["alignment::star_align_bbsplit_samples_S1"]["status"] == "run"
 elif branch in ("sortmerna", "bowtie2", "ribodetector"):
     assert plan["alignment::star_align_" + branch + "_samples_S1"]["status"] == "run"
+# MultiQC must not be pruned and the fq_lint trimmed producer must follow
+# its when gate under skip_trimming (raw lint always runs when linting is on).
+assert plan["multiqc"]["status"] == "run", f"multiqc not scheduled under skip_trimming={skip}: {plan.get('multiqc')}"
+assert plan["fastq_qc::fq_lint_raw_samples_S1"]["status"] == "run", "raw fq_lint not scheduled"
+lnt = plan.get("fastq_qc::fq_lint_trimmed_samples_S1")
+if skip:
+    assert lnt is None or lnt["status"] != "run", "fq_lint_trimmed ran under skip_trimming=true"
+else:
+    assert lnt is not None and lnt["status"] == "run", "fq_lint_trimmed not scheduled without skip_trimming"
 PY
 }
 
@@ -170,6 +236,150 @@ extract_rule_shell() {
     ' "$TMP/debug.txt" > "$out"
     test -s "$out" || fail "could not extract shell for $rule"
 }
+
+# ---------------------------------------------------------------------------
+# 3a. Rendered MultiQC shell under skip_trimming (default skip_linting=false).
+# The rendered shell receives fq_lint/trimmed paths via expand_inputs even
+# though fq_lint_trimmed is skipped; stage_multiqc.sh must classify them
+# optional while keeping fq_lint/raw required.
+# ---------------------------------------------------------------------------
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/multiqc" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+fn=""; stage=""; prev=""
+for a in "$@"; do
+    [ "$prev" = "--filename" ] && fn="$a"
+    prev="$a"; stage="$a"
+done
+[ -n "$fn" ] || { echo "multiqc stub: --filename missing" >&2; exit 1; }
+d=$(dirname "$fn")
+mkdir -p "$d/multiqc_report_data" "$d/multiqc_report_plots"
+printf 'html\n' > "$fn"
+printf 'data\n' > "$d/multiqc_report_data/data.txt"
+printf 'plot\n' > "$d/multiqc_report_plots/plot.txt"
+[ -n "${STUB_MULTIQC_LIST:-}" ] && find "$stage" -type f | sort > "$STUB_MULTIQC_LIST"
+STUB
+chmod +x "$TMP/bin/multiqc"
+
+make_mqc_fixture_from_shell() {
+    local shell="$1" work="$2"
+    rm -rf "$work"
+    mkdir -p "$work"
+    cp -R "$ROOT/scripts" "$work/scripts"
+    cp -R "$ROOT/assets" "$work/assets"
+    python3 - "$shell" "$work" <<'PY'
+import os, re, sys
+shell, work = sys.argv[1], sys.argv[2]
+line = None
+for raw in open(shell):
+    if raw.startswith("    -- "):
+        line = raw.strip()[3:]
+        break
+assert line is not None, "rendered MultiQC shell has no -- inputs line"
+for rel in line.split():
+    if rel.startswith("assets/"):
+        continue
+    path = os.path.join(work, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(f"data {rel}\n")
+PY
+    # Simulate the skipped fq_lint_trimmed producer (no trimmed lint outputs).
+    rm -f "$work"/results/fq_lint/trimmed/*.fq_lint.txt
+}
+
+# default skip_trimming=true, skip_linting=false
+V="$TMP/mqc_skip_variant"
+mkdir -p "$V"
+cp -R "$ROOT/modules" "$V/modules"; cp -R "$ROOT/scripts" "$V/scripts"
+cp -R "$ROOT/envs" "$V/envs"; cp -R "$ROOT/assets" "$V/assets"
+sed 's|^skip_trimming = false$|skip_trimming = true|' "$ROOT/main.oxoflow" > "$V/main.oxoflow"
+extract_rule_shell "$V/main.oxoflow" "multiqc" "$TMP/mqc_skip.shell"
+grep -F -q -- '--skip-trimming "true"' "$TMP/mqc_skip.shell" || fail "rendered MultiQC shell missing skip-trimming true"
+grep -F -q -- '--skip-linting "false"' "$TMP/mqc_skip.shell" || fail "rendered MultiQC shell missing skip-linting false"
+grep -F -q 'results/fq_lint/trimmed/S1.fq_lint.txt' "$TMP/mqc_skip.shell" || fail "rendered MultiQC shell lost trimmed fq_lint gather input"
+W="$TMP/mqc_skip_work"
+make_mqc_fixture_from_shell "$TMP/mqc_skip.shell" "$W"
+export STUB_MULTIQC_LIST="$TMP/mqc_skip_stage_files.txt"; : > "$STUB_MULTIQC_LIST"
+( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/mqc_skip.shell" ) > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "rendered MultiQC shell failed under skip_trimming=true, skip_linting=false"; }
+grep -F -q 'skip_trimming=true' "$W/run.log" || fail "staging warning lacked skip_trimming=true explanation"
+grep -F -q 'results/fq_lint/trimmed/S1.fq_lint.txt' "$W/run.log" || fail "staging did not report skipped trimmed fq_lint contributor"
+grep -F -q 'S1.fq_lint.txt' "$STUB_MULTIQC_LIST" || fail "raw fq_lint table was not staged into MultiQC"
+test -s "$W/results/multiqc/star_salmon/multiqc_report.html" || fail "rendered MultiQC shell did not publish report"
+test -d "$W/results/multiqc/star_salmon/multiqc_report_data" || fail "rendered MultiQC shell did not publish report_data"
+test -d "$W/results/multiqc/star_salmon/multiqc_report_plots" || fail "rendered MultiQC shell did not publish report_plots"
+# raw lint remains required under skip_trimming=true, skip_linting=false.
+rm "$W/results/fq_lint/raw/S1.fq_lint.txt"
+set +e
+( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/mqc_skip.shell" ) > "$W/missing_raw.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "rendered MultiQC shell succeeded with missing required raw fq_lint"
+grep -F -q 'required MultiQC contributor is missing: results/fq_lint/raw/S1.fq_lint.txt' "$W/missing_raw.log" \
+    || fail "missing raw fq_lint did not fail closed with expected message"
+echo "  rendered MultiQC shell: skip_trimming=true skips trimmed lint, keeps raw lint required PASS"
+
+# combined skip_trimming + with_umi + BBSplit + SortMeRNA + skip_markduplicates
+V2="$TMP/mqc_combined_variant"
+mkdir -p "$V2"
+cp -R "$ROOT/modules" "$V2/modules"; cp -R "$ROOT/scripts" "$V2/scripts"
+cp -R "$ROOT/envs" "$V2/envs"; cp -R "$ROOT/assets" "$V2/assets"
+sed -e 's|^skip_trimming = false$|skip_trimming = true|' \
+    -e 's|^with_umi = false$|with_umi = true|' \
+    -e 's|^skip_bbsplit = true$|skip_bbsplit = false|' \
+    -e 's|^bbsplit_fasta_list = ""$|bbsplit_fasta_list = "test/fixtures/reference/genome.fa"|' \
+    -e 's|^remove_ribo_rna = false$|remove_ribo_rna = true|' \
+    -e 's|^skip_markduplicates = false$|skip_markduplicates = true|' \
+    "$ROOT/main.oxoflow" > "$V2/main.oxoflow"
+( cd "$V2" && "$OXO" dry-run --json --samples first:1 main.oxoflow > plan.json 2>/dev/null ) \
+    || fail "combined skip_trimming dry-run failed"
+python3 - "$V2/plan.json" <<'PY'
+import json, sys
+plan = {p["name"]: p for p in json.load(open(sys.argv[1]))["plan"]}
+assert plan["multiqc"]["status"] == "run", "combined: multiqc not scheduled"
+assert plan["fastq_qc::fq_lint_raw_samples_S1"]["status"] == "run"
+lnt = plan.get("fastq_qc::fq_lint_trimmed_samples_S1")
+assert lnt is None or lnt["status"] != "run", "combined: fq_lint_trimmed ran under skip_trimming"
+PY
+extract_rule_shell "$V2/main.oxoflow" "multiqc" "$TMP/mqc_combined.shell"
+for needle in '--skip-trimming "true"' '--skip-linting "false"' '--with-umi "true"' '--skip-markduplicates "true"'; do
+    grep -F -q -- "$needle" "$TMP/mqc_combined.shell" || fail "combined rendered MultiQC shell missing $needle"
+done
+grep -F -q 'results/fq_lint/raw/S1.fq_lint.txt' "$TMP/mqc_combined.shell" || fail "combined shell lost raw fq_lint path"
+grep -F -q 'results/fq_lint/trimmed/S1.fq_lint.txt' "$TMP/mqc_combined.shell" || fail "combined shell lost trimmed fq_lint path"
+W="$TMP/mqc_combined_work"
+make_mqc_fixture_from_shell "$TMP/mqc_combined.shell" "$W"
+export STUB_MULTIQC_LIST="$TMP/mqc_combined_stage_files.txt"; : > "$STUB_MULTIQC_LIST"
+( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/mqc_combined.shell" ) > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "combined rendered MultiQC shell failed"; }
+grep -F -q 'skip_trimming=true' "$W/run.log" || fail "combined staging warning lacked skip_trimming=true"
+grep -F -q 'S1.fq_lint.txt' "$STUB_MULTIQC_LIST" || fail "combined raw fq_lint not staged"
+test -s "$W/results/multiqc/star_salmon/multiqc_report.html" || fail "combined report not published"
+echo "  rendered MultiQC shell: combined skip_trimming+with_umi+BBSplit+SortMeRNA+skip_markduplicates PASS"
+
+# pseudo MultiQC variant under skip_trimming (shared staging, pseudo inputs)
+V3="$TMP/mqc_pseudo_skip_variant"
+mkdir -p "$V3"
+cp -R "$ROOT/modules" "$V3/modules"; cp -R "$ROOT/scripts" "$V3/scripts"
+cp -R "$ROOT/envs" "$V3/envs"; cp -R "$ROOT/assets" "$V3/assets"
+sed -e 's|^skip_trimming = false$|skip_trimming = true|' \
+    -e 's|^pseudo_aligner = ""$|pseudo_aligner = "salmon"|' \
+    "$ROOT/main.oxoflow" > "$V3/main.oxoflow"
+extract_rule_shell "$V3/main.oxoflow" "multiqc_pseudo" "$TMP/mqc_pseudo_skip.shell"
+grep -F -q -- '--skip-trimming "true"' "$TMP/mqc_pseudo_skip.shell" || fail "pseudo rendered shell missing skip-trimming true"
+grep -F -q -- '--skip-linting "false"' "$TMP/mqc_pseudo_skip.shell" || fail "pseudo rendered shell missing skip-linting false"
+grep -F -q 'results/fq_lint/trimmed/S1.fq_lint.txt' "$TMP/mqc_pseudo_skip.shell" || fail "pseudo shell lost trimmed fq_lint gather input"
+W="$TMP/mqc_pseudo_skip_work"
+make_mqc_fixture_from_shell "$TMP/mqc_pseudo_skip.shell" "$W"
+export STUB_MULTIQC_LIST="$TMP/mqc_pseudo_skip_stage_files.txt"; : > "$STUB_MULTIQC_LIST"
+( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/mqc_pseudo_skip.shell" ) > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "pseudo rendered MultiQC shell failed under skip_trimming"; }
+grep -F -q 'skip_trimming=true' "$W/run.log" || fail "pseudo staging warning lacked skip_trimming=true"
+grep -F -q 'S1.fq_lint.txt' "$STUB_MULTIQC_LIST" || fail "pseudo raw fq_lint not staged"
+test -s "$W/results/multiqc/star_salmon/multiqc_report.html" || fail "pseudo report not published"
+echo "  rendered multiqc_pseudo shell: skip_trimming=true skips trimmed lint PASS"
 
 # skip_trimming raw passthrough shell: creates links, refreshes stale links.
 V="$TMP/skip_trim_variant"

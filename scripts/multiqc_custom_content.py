@@ -567,8 +567,8 @@ def main():
             # bowtie2_salmon: upstream ALIGN_BOWTIE2 emits {id}.bowtie2.log
             # ("N% overall alignment rate") and the multiqc_rnaseq subworkflow
             # parses it with getBowtie2PercentMapped into the same
-            # fail_mapped table. The header line below stays the hardcoded
-            # STAR text — that is an upstream quirk we preserve verbatim.
+            # fail_mapped table. The column header uses the aligner-specific
+            # display name below, matching upstream 3.28.
             log = os.path.join(os.path.dirname(args.out_dir), args.aligner, "log", f"{sid}.bowtie2.log")
         if not os.path.exists(log):
             continue

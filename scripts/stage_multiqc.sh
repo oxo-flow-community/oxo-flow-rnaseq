@@ -243,6 +243,27 @@ classify() {
             fi
             return 0
             ;;
+        fq_lint/trimmed/*)
+            # fq_lint_trimmed is gated on `!skip_linting && !skip_trimming`
+            # (modules/fastq_qc.oxoflow); skip_trimming=true therefore leaves
+            # this contributor absent even when skip_linting is false.
+            if [ "$SKIP_LINTING" != "true" ] && [ "$SKIP_TRIMMING" != "true" ]; then
+                REQUIRED=1; REASON="fq lint table (trimmed reads)"
+            else
+                REQUIRED=0; REASON="trimmed fq lint table skipped (skip_linting=$SKIP_LINTING, skip_trimming=$SKIP_TRIMMING)"
+            fi
+            return 0
+            ;;
+        fq_lint/raw/*)
+            # fq_lint_raw is gated only on `!skip_linting`; it stays required
+            # whenever linting is enabled, including under skip_trimming=true.
+            if [ "$SKIP_LINTING" != "true" ]; then
+                REQUIRED=1; REASON="fq lint table (raw reads)"
+            else
+                REQUIRED=0; REASON="raw fq lint table skipped (skip_linting=$SKIP_LINTING)"
+            fi
+            return 0
+            ;;
         fq_lint/*)
             if [ "$SKIP_LINTING" != "true" ]; then
                 REQUIRED=1; REASON="fq lint table"

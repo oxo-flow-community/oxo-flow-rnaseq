@@ -171,7 +171,7 @@ shell = """
 set -euo pipefail
 BCP1="{umi1_pattern}"
 if [ "{config.umi_discard_read}" != "0" ]; then
-    echo "ERROR: umi_discard_read={config.umi_discard_read} requires the upstream single-end read-discard branch; this paired-end port does not implement it" >&2
+    echo "ERROR: umi_discard_read={config.umi_discard_read} requests the upstream R1/R2 read-discard option; this paired-end port fails closed for non-zero values" >&2
     exit 1
 fi
 BCP2="{umi2_pattern}"

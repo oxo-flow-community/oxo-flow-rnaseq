@@ -194,7 +194,7 @@
   "excluded": [
     "chain-wide per-sample min_trimmed_reads drop (alignment, quantification and downstream steps remain scheduled for samples below the threshold; only the fastqc_filtered_* QC rules gate on the active filtered-read source R2 count via reads_count >= config.min_trimmed_reads, bypassed under skip_trimming, see README fidelity row 5)",
     "auto strandedness inference without a [workflow] metadata_file column (no Salmon --libType A inference run; auto/empty cells fall back to config.strandedness, see README fidelity row 1)",
-    "umi_discard_read 1/2 (upstream single-end read-discard branch; this paired-end port fails closed for non-zero values, see README fidelity row 15)",
+    "umi_discard_read 1/2 (upstream UMITOOLS_EXTRACT read-discard option that drops R1 or R2 after UMI extraction; this paired-end port fails closed for non-zero values instead of dropping a mate, see README fidelity row 15)",
     "--use_gpu_ribodetector flag (the port always runs ribodetector_cpu, see README fidelity row 29)",
     "contaminant_screening_input = unmapped (upstream STAR Unmapped.out reads; the port reads post-trim reads via contaminant_screening_input = trimmed and fails closed on other values, see README fidelity row 30)"
   ],

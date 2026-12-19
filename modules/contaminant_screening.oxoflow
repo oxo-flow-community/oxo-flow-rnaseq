@@ -17,8 +17,8 @@ name = "oxo-flow-rnaseq-contaminant-screening"
 description = "nf-core/rnaseq 3.28.0 contaminant screening branch (Kraken2/Bracken or Sylph; gated on config.contaminant_screening)"
 
 # ---------------------------------------------------------------------------
-# KRAKEN2 (kraken2 2.1.6). Upstream call: kraken2 --db <db> --threads N
-# --report <prefix>.kraken2.report.txt --gzip-compressed
+# KRAKEN2 (kraken2 2.1.6). Upstream paired-end call: kraken2 --db <db>
+# --threads N --report <prefix>.kraken2.report.txt --gzip-compressed --paired
 # [--output <prefix>.kraken2.classifiedreads.txt | --output /dev/null]
 # [--unclassified-out ...]. Report feeds MultiQC.
 # ---------------------------------------------------------------------------
@@ -65,6 +65,7 @@ kraken2 \\
     --minimum-hit-groups 3 \\
     $READCLS \\
     $UNCLASS \\
+    --paired \\
     {input[0]} {input[1]}
 mv {sample}.kraken2.report.txt {config.out_dir}/contaminant_screening/kraken2/
 """

@@ -76,6 +76,17 @@ import json, sys
 plan = {p["name"]: p for p in json.load(open(sys.argv[1]))["plan"]}
 assert "multiqc_pseudo" in plan and plan["multiqc_pseudo"]["status"] == "run"
 PY
+# Pseudo branch under skip_trimming: multiqc_pseudo stays scheduled while the
+# trimmed fq_lint producer is skipped (staging handles its optional table).
+dry_json "$TMP/mqc_pseudo_skiptrim.json" pseudo_aligner=salmon skip_trimming=true
+python3 - "$TMP/mqc_pseudo_skiptrim.json" <<'PY'
+import json, sys
+plan = {p["name"]: p for p in json.load(open(sys.argv[1]))["plan"]}
+assert plan["multiqc_pseudo"]["status"] == "run", "multiqc_pseudo pruned under skip_trimming"
+assert plan["fastq_qc::fq_lint_raw_samples_S1"]["status"] == "run"
+lnt = plan.get("fastq_qc::fq_lint_trimmed_samples_S1")
+assert lnt is None or lnt["status"] != "run", "fq_lint_trimmed ran under skip_trimming"
+PY
 # One-sample pilot still plans DESeq2 QC (whose script now handles the
 # degenerate matrix) and the MultiQC consumer.
 dry_json "$TMP/one_sample.json"
@@ -85,7 +96,7 @@ plan = {p["name"]: p for p in json.load(open(sys.argv[1]))["plan"]}
 assert plan["quantification::deseq2_qc"]["status"] == "run"
 assert plan["multiqc"]["status"] == "run"
 PY
-echo "  MultiQC planned across skip_deseq2/skip_qc/skip_quant_merge/pseudo + one-sample PASS"
+echo "  MultiQC planned across skip_deseq2/skip_qc/skip_quant_merge/pseudo/skip_trimming + one-sample PASS"
 
 # ---------------------------------------------------------------------------
 # 2. UMI config knobs: grouping method + separator (executed with stubs)
@@ -216,8 +227,14 @@ grep -F -q "only 'trimmed' is wired" "$W/run.log" || fail "contaminant input gua
 cat > "$TMP/bin/kraken2" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-rep=""; prev=""
-for a in "$@"; do [ "$prev" = "--report" ] && rep="$a"; prev="$a"; done
+printf '%s\n' "$@" > kraken2.args
+rep=""; prev=""; paired=0
+for a in "$@"; do
+    [ "$prev" = "--report" ] && rep="$a"
+    [ "$a" = "--paired" ] && paired=1
+    prev="$a"
+done
+[ "$paired" -eq 1 ] || { echo "kraken2 stub: --paired missing on paired FASTQ inputs" >&2; exit 1; }
 [ -n "$rep" ] && printf 'report\n' > "$rep"
 STUB
 chmod +x "$TMP/bin/kraken2"
@@ -227,7 +244,12 @@ W="$TMP/contam_ok_work"; mkdir -p "$W"
 ( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/kraken_ok.sh" ) > "$W/run.log" 2>&1 \
     || { cat "$W/run.log" >&2; fail "kraken2 trimmed shell failed"; }
 test -s "$W/results/contaminant_screening/kraken2/S1.kraken2.report.txt" || fail "kraken2 report not published"
-echo "  contaminant skip_qc gate + input-mode guard + trimmed execution PASS"
+grep -Fxq -- '--paired' "$W/kraken2.args" || fail "kraken2 invocation missing --paired"
+[ "$(tail -n 2 "$W/kraken2.args" | head -n 1)" = "results/trimgalore/S1_trimmed_1_val_1.fq.gz" ] \
+    || fail "kraken2 R1 input is not the trimmed paired read"
+[ "$(tail -n 2 "$W/kraken2.args" | tail -n 1)" = "results/trimgalore/S1_trimmed_2_val_2.fq.gz" ] \
+    || fail "kraken2 R2 input is not the trimmed paired read"
+echo "  contaminant skip_qc gate + input-mode guard + paired trimmed execution PASS"
 
 # ---------------------------------------------------------------------------
 # 4. gtf_group_features / gtf_extra_attributes reach tx2gene.py
@@ -251,6 +273,46 @@ head -1 "$W/results/star_salmon/salmon.merged.tx2gene.tsv" | grep -F -q $'transc
 grep -F -q $'T1\tGN1\tG1' "$W/results/star_salmon/salmon.merged.tx2gene.tsv" \
     || fail "tx2gene mapping values wrong for configured attributes"
 echo "  gtf_group_features / gtf_extra_attributes wired through tx2gene PASS"
+
+# tx2gene_rsem uses private scratch (no fixed cwd qfirst), clears stale
+# outputs, and fails closed when the first sample's isoforms.results is absent.
+dry_json "$TMP/rsem_tx2gene.json" aligner=star_rsem
+cmd_for "$TMP/rsem_tx2gene.json" "quantification::tx2gene_rsem" "$TMP/tx2gene_rsem.sh"
+W="$TMP/tx2gene_rsem_work"
+mkdir -p "$W/results/reference" "$W/results/star_rsem" "$W/qfirst" "$TMP/bin_py"
+ln -sfn "$ROOT/scripts" "$W/scripts"
+ln -sfn "$(command -v python3)" "$TMP/bin_py/python"
+printf 'chr1\tsrc\ttranscript\t1\t100\t.\t+\t.\tgene_id "G1"; gene_name "GN1"; transcript_id "T1";\n' \
+    > "$W/results/reference/gtf.processed.gtf"
+printf 'transcript_id\tgene_id\tlength\tTPM\tFPKM\nT1\tG1\t100\t10\t5\n' \
+    > "$W/results/star_rsem/S1.isoforms.results"
+printf 'stale qfirst file\n' > "$W/qfirst/OLD.isoforms.results"
+printf 'STALE OUTPUT\n' > "$W/results/star_rsem/rsem.merged.tx2gene.tsv"
+( cd "$W" && PATH="$TMP/bin_py:$PATH" bash "$TMP/tx2gene_rsem.sh" ) > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "tx2gene_rsem shell failed"; }
+[ -s "$W/qfirst/OLD.isoforms.results" ] || fail "tx2gene_rsem modified pre-existing qfirst"
+grep -F -q 'stale qfirst file' "$W/qfirst/OLD.isoforms.results" || fail "tx2gene_rsem changed pre-existing qfirst content"
+[ ! -e "$W/qfirst/S1.isoforms.results" ] || fail "tx2gene_rsem wrote into fixed cwd qfirst"
+[ ! -e "$W/qfirst/tx2gene.tsv" ] || fail "tx2gene_rsem wrote scratch into fixed cwd qfirst"
+head -1 "$W/results/star_rsem/rsem.merged.tx2gene.tsv" | grep -F -q $'transcript_id\tgene_id\tgene_name' \
+    || fail "tx2gene_rsem header wrong"
+grep -F -q $'T1\tG1\tGN1' "$W/results/star_rsem/rsem.merged.tx2gene.tsv" \
+    || fail "tx2gene_rsem mapping value wrong"
+[ "$(wc -l < "$W/results/star_rsem/rsem.merged.tx2gene.tsv")" -eq 2 ] || fail "tx2gene_rsem output row count wrong"
+if grep -F -q 'STALE OUTPUT' "$W/results/star_rsem/rsem.merged.tx2gene.tsv"; then
+    fail "tx2gene_rsem stale output survived rerun"
+fi
+# Missing first-sample input fails closed and removes stale output.
+rm "$W/results/star_rsem/S1.isoforms.results"
+printf 'STALE OUTPUT 2\n' > "$W/results/star_rsem/rsem.merged.tx2gene.tsv"
+set +e
+( cd "$W" && PATH="$TMP/bin_py:$PATH" bash "$TMP/tx2gene_rsem.sh" ) > "$W/missing.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "tx2gene_rsem with missing isoforms.results unexpectedly succeeded"
+grep -F -q 'RSEM isoforms.results missing or empty' "$W/missing.log" || fail "tx2gene_rsem fail-closed message missing"
+[ ! -e "$W/results/star_rsem/rsem.merged.tx2gene.tsv" ] || fail "tx2gene_rsem did not clear stale output on failed input"
+echo "  tx2gene_rsem private scratch + stale cleanup + missing-input fail-closed PASS"
 
 # User-supplied single-file kallisto index and directory salmon index stage correctly.
 printf 'kidx\n' > "$TMP/user_kallisto.idx"
@@ -338,12 +400,32 @@ run_custom_mqc() {
         --engine-version 0.36.1 --config aligner=hisat2 > "$out" 2>&1
 }
 run_custom_mqc 90 "$TMP/mqc_custom_90.log" || { cat "$TMP/mqc_custom_90.log" >&2; fail "custom content failed"; }
+grep -F -q $'Sample\tHISAT2 overall alignment rate (%)' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" \
+    || fail "HISAT2 fail_mapped header missing aligner display name"
 grep -F -q $'S1\t80.0' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" || fail "HISAT2 fail_mapped row missing"
 run_custom_mqc 70 "$TMP/mqc_custom_70.log" || { cat "$TMP/mqc_custom_70.log" >&2; fail "custom content failed (threshold 70)"; }
 if grep -F -q $'S1\t' "$W/results/multiqc/fail_mapped_samples_mqc.tsv"; then
     fail "HISAT2 fail_mapped row present when above threshold"
 fi
-echo "  MultiQC custom content HISAT2 fail_mapped numeric threshold PASS"
+# bowtie2_salmon uses its own aligner_display_name header (README row 24).
+W="$TMP/mqc_bowtie2"
+mkdir -p "$W/results/bowtie2_salmon/log" "$W/reads"
+printf '80.0%% overall alignment rate\n' > "$W/results/bowtie2_salmon/log/S1.bowtie2.log"
+python3 "$ROOT/scripts/multiqc_custom_content.py" \
+    --out-dir "$W/results/multiqc" --aligner bowtie2_salmon --samples S1 \
+    --reads-dir "$W/reads" --strandedness unstranded \
+    --min-trimmed-reads 10000 --min-mapped-reads 90 \
+    --stranded-threshold 0.8 --unstranded-threshold 0.1 \
+    --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
+    --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
+    --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
+    --engine-version 0.36.1 --config aligner=bowtie2_salmon > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "custom content bowtie2 failed"; }
+grep -F -q $'Sample\tBowtie2 overall alignment rate (%)' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" \
+    || fail "bowtie2_salmon fail_mapped header missing aligner display name"
+grep -F -q $'S1\t80.0' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" \
+    || fail "bowtie2_salmon fail_mapped row missing"
+echo "  MultiQC custom content HISAT2/Bowtie2 fail_mapped numeric threshold + headers PASS"
 
 # ---------------------------------------------------------------------------
 # 7. Fail-closed helper scripts

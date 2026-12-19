@@ -133,4 +133,44 @@ assert old in t
 p.write_text(t.replace(old, new, 1))
 '
 
-echo "  mutation_test PASS (9 mutations caught)"
+# 10. MultiQC staging ignores skip_trimming for fq_lint/trimmed (B1 regression).
+run_mutation "stage_fq_lint_trimmed_ignores_skip_trimming" "test/multiqc_stage_test.sh" '
+p = root / "scripts/stage_multiqc.sh"
+t = p.read_text()
+old = "if [ \"$SKIP_LINTING\" != \"true\" ] && [ \"$SKIP_TRIMMING\" != \"true\" ]; then"
+new = "if [ \"$SKIP_LINTING\" != \"true\" ]; then"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 11. fastqc_filtered gate loses the skip_trimming bypass.
+run_mutation "fastqc_gate_bypass_removed" "test/fastq_gate_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+old = "(config.skip_trimming || reads_count(\x27{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz\x27) >= config.min_trimmed_reads)"
+new = "(reads_count(\x27{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz\x27) >= config.min_trimmed_reads)"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 12. tx2gene_rsem returns to fixed cwd qfirst scratch.
+run_mutation "tx2gene_rsem_fixed_qfirst" "test/branch_checks_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "SCRATCH=$(mktemp -d \"${TMPDIR:-/tmp}/tx2gene_rsem.XXXXXX\")"
+new = "SCRATCH=qfirst\nmkdir -p qfirst"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 13. Kraken2 loses --paired on paired FASTQ inputs.
+run_mutation "kraken2_paired_dropped" "test/branch_checks_test.sh" '
+p = root / "modules/contaminant_screening.oxoflow"
+t = p.read_text()
+old = "    --paired \\\\\n    {input[0]} {input[1]}"
+new = "    {input[0]} {input[1]}"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+echo "  mutation_test PASS (13 mutations caught)"

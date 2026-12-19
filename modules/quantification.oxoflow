@@ -1012,16 +1012,24 @@ output = [
 depends_on = ["rsem_calculateexpression", "rsem_calculateexpression_umi"]
 shell = """
 set -euo pipefail
+rm -f {output[0]}
 FIRST_SAMPLE=$(printf "%s" "{config.samples_list}" | cut -d, -f1)
-mkdir -p qfirst
-cp -L {config.out_dir}/{config.aligner}/$FIRST_SAMPLE.isoforms.results qfirst/
+SRC="{config.out_dir}/{config.aligner}/$FIRST_SAMPLE.isoforms.results"
+[ -s "$SRC" ] || { echo "ERROR: RSEM isoforms.results missing or empty for first sample $FIRST_SAMPLE: $SRC" >&2; exit 1; }
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/tx2gene_rsem.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+cp -L "$SRC" "$SCRATCH/$FIRST_SAMPLE.isoforms.results"
+OUT_TMP="$SCRATCH/tx2gene.tsv"
 python scripts/tx2gene.py \\
-    --quant-dir qfirst \\
+    --quant-dir "$SCRATCH" \\
     --gtf {input[0]} \\
     --quant-type rsem \\
     --gene-id {config.gtf_group_features} \\
     --gene-name {config.gtf_extra_attributes} \\
-    --output {output[0]}
+    --output "$OUT_TMP"
+[ -s "$OUT_TMP" ] || { echo "ERROR: tx2gene_rsem output missing or empty" >&2; exit 1; }
+mkdir -p "$(dirname {output[0]})"
+mv "$OUT_TMP" {output[0]}
 """
 when = "config.aligner == 'star_rsem' && !config.skip_alignment"
 [rules.resources]

@@ -22,7 +22,8 @@
 # Not ported (see README fidelity table): the chain-wide per-sample
 # min_trimmed_reads drop (the fastqc_filtered_* rules DO gate on the active
 # filtered-read source's R2 count via reads_count, bypassed under
-# skip_trimming) and umi_discard_read 1/2 (single-end branch, fails closed).
+# skip_trimming) and umi_discard_read 1/2 (upstream R1/R2 read-discard option;
+# this paired-end port fails closed for non-zero values).
 # Ported: cat_fastq multi-pair read merging (fastq_qc::cat_reads via
 # input_groups), per-sample strandedness ([workflow] metadata_file
 # 'strandedness' column with config fallback), skip_trimming /
@@ -162,8 +163,9 @@ deseq2_vst = true
 # UMI handling (upstream: --with_umi / --skip_umi_extract / --umi_dedup_tool /
 # --umitools_* / --umi_discard_read / --save_umi_intermeds; same defaults).
 # umitools_grouping_method / umitools_umi_separator are passed through to
-# UMI-tools/UMICollapse dedup. umi_discard_read must stay 0 (paired-end port
-# fails closed for the upstream 1/2 single-end read-discard branch).
+# UMI-tools/UMICollapse dedup. umi_discard_read must stay 0: upstream 1/2
+# discards R1/R2 after UMI extraction, and this paired-end port fails closed
+# for non-zero values instead of silently dropping a mate.
 with_umi = false
 skip_umi_extract = false
 umi_dedup_tool = "umitools"
@@ -387,7 +389,10 @@ expand_inputs = [
     # producer outputs that still contain the literal {config.out_dir} wildcard.
     # fq lint tables (raw + trimmed) — upstream nf-core stages both into
     # MultiQC; without these patterns the lint rules look disconnected in
-    # the workflow graph and their tables never reach the report.
+    # the workflow graph and their tables never reach the report. The
+    # trimmed table is absent under skip_trimming=true (fq_lint_trimmed gate
+    # is !skip_linting && !skip_trimming); stage_multiqc.sh classifies it
+    # optional there while fq_lint/raw stays required when skip_linting=false.
     { pattern = "{config.out_dir}/fq_lint/raw/{sample}.fq_lint.txt", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/fq_lint/trimmed/{sample}.fq_lint.txt", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/fastqc/raw/{sample}_raw_1_fastqc.html", variables = { sample = "config.samples_list" } },
