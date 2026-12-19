@@ -36,8 +36,8 @@ GetOptions("x"=>\$extended);
 
 $in = "$ARGV[0]";
 
-my $in_cmd =($in =~ /\.gz$/ ? "gunzip -c $in|" : $in =~ /\.zip$/ ? "unzip -p $in|" : "$in") || die "Can't open $in: $!\n";
-open IN, $in_cmd;
+my $in_cmd =($in =~ /\.gz$/ ? "gunzip -c '$in'|" : $in =~ /\.zip$/ ? "unzip -p '$in'|" : $in) || die "Can't open $in: $!\n";
+open IN, $in_cmd or die "Can't open $in: $!\n";
 
 while (<IN>) {
     $gff = 2 if /^##gff-version 2/;

@@ -1,0 +1,497 @@
+#!/usr/bin/env bash
+# Executed branch checks for the audit sweep:
+# - MultiQC survives skip_deseq2_qc / skip_qc / skip_quantification_merge /
+#   skip_alignment+pseudo (finding 4);
+# - UMI grouping-method / separator knobs are honored; umi_discard_read fails
+#   closed; contaminant_screening_input fails closed; skip_qc gates screening;
+# - gtf_group_features / gtf_extra_attributes reach tx2gene.py;
+# - HISAT2 strand block is single and executes FR/RF from metadata_file;
+# - MultiQC custom content parses HISAT2 alignment logs;
+# - fail-closed helper scripts (mqc_features_stat.py, gtffilter.py,
+#   gtf2bed.pl, fasta2gtf.py) reject bad inputs instead of exiting green.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+OXO=${1:-${OXO:-oxo-flow}}
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# Static wiring checks: all 5 HISAT2 variants carry the strand block once;
+# all 3 SummarizedExperiment variants use upstream matrix order + augmented
+# transcript rowData.
+python3 - "$ROOT/modules/alignment.oxoflow" "$ROOT/modules/quantification.oxoflow" <<'PY'
+import sys, tomllib
+aln = {r["name"]: r for r in tomllib.load(open(sys.argv[1], "rb"))["rules"]}
+for name in ["hisat2_align", "hisat2_align_bbsplit", "hisat2_align_sortmerna",
+             "hisat2_align_bowtie2", "hisat2_align_ribodetector"]:
+    sh = aln[name]["shell"]
+    assert sh.count('STRANDEDNESS="{meta.strandedness}"') == 1, name
+    assert sh.count('if [ -z "$STRANDEDNESS" ]') == 1, name
+quant = {r["name"]: r for r in tomllib.load(open(sys.argv[2], "rb"))["rules"]}
+for name, prefix, path in [
+    ("summarizedexperiment", "salmon.merged", "{config.out_dir}/{config.aligner}/"),
+    ("summarizedexperiment_rsem", "rsem.merged", "{config.out_dir}/{config.aligner}/"),
+    ("summarizedexperiment_pseudo", "{config.pseudo_aligner}.merged", "{config.out_dir}/{config.pseudo_aligner}/"),
+]:
+    sh = quant[name]["shell"]
+    for files, names in [
+        (["gene_counts.tsv", "gene_counts_length_scaled.tsv", "gene_counts_scaled.tsv",
+          "gene_lengths.tsv", "gene_tpm.tsv"],
+         "--assay-names counts,counts_length_scaled,counts_scaled,lengths,tpm"),
+        (["transcript_counts.tsv", "transcript_lengths.tsv", "transcript_tpm.tsv"],
+         "--assay-names counts,lengths,tpm"),
+    ]:
+        ordered = " ".join(f"{path}{prefix}.{f}" for f in files)
+        assert ordered in sh, f"{name}: matrix order mismatch: {ordered}"
+        assert names in sh, f"{name}: missing {names}"
+    assert f"--rowdata {path}{prefix}.tx2gene_augmented.tsv" in sh, f"{name}: augmented rowData missing"
+PY
+
+dry_json() {
+    local out="$1"; shift
+    "$OXO" dry-run --json "$ROOT/main.oxoflow" --samples first:1 "$@" > "$out" 2>/dev/null \
+        || fail "dry-run failed: $*"
+}
+
+# ---------------------------------------------------------------------------
+# 1. MultiQC consumer remains planned when DESeq2 QC producers are skipped
+# ---------------------------------------------------------------------------
+for cfg in skip_deseq2_qc=true skip_qc=true skip_quantification_merge=true; do
+    dry_json "$TMP/mqc_${cfg%%=*}.json" "$cfg"
+    python3 - "$TMP/mqc_${cfg%%=*}.json" "$cfg" <<'PY'
+import json, sys
+plan = {p["name"]: p for p in json.load(open(sys.argv[1]))["plan"]}
+assert "multiqc" in plan, f"multiqc pruned under {sys.argv[2]}"
+assert plan["multiqc"]["status"] == "run", plan["multiqc"]
+dq = plan.get("quantification::deseq2_qc")
+assert dq is None or dq["status"] != "run", f"deseq2_qc unexpectedly runs under {sys.argv[2]}"
+PY
+done
+# Pseudo branch with skip_alignment: multiqc_pseudo must not be pruned by the
+# absent alignment DESeq2 tables.
+dry_json "$TMP/mqc_pseudo_skipalg.json" pseudo_aligner=salmon skip_alignment=true
+python3 - "$TMP/mqc_pseudo_skipalg.json" <<'PY'
+import json, sys
+plan = {p["name"]: p for p in json.load(open(sys.argv[1]))["plan"]}
+assert "multiqc_pseudo" in plan and plan["multiqc_pseudo"]["status"] == "run"
+PY
+# Pseudo branch under skip_trimming: multiqc_pseudo stays scheduled while the
+# trimmed fq_lint producer is skipped (staging handles its optional table).
+dry_json "$TMP/mqc_pseudo_skiptrim.json" pseudo_aligner=salmon skip_trimming=true
+python3 - "$TMP/mqc_pseudo_skiptrim.json" <<'PY'
+import json, sys
+plan = {p["name"]: p for p in json.load(open(sys.argv[1]))["plan"]}
+assert plan["multiqc_pseudo"]["status"] == "run", "multiqc_pseudo pruned under skip_trimming"
+assert plan["fastq_qc::fq_lint_raw_samples_S1"]["status"] == "run"
+lnt = plan.get("fastq_qc::fq_lint_trimmed_samples_S1")
+assert lnt is None or lnt["status"] != "run", "fq_lint_trimmed ran under skip_trimming"
+PY
+# One-sample pilot still plans DESeq2 QC (whose script now handles the
+# degenerate matrix) and the MultiQC consumer.
+dry_json "$TMP/one_sample.json"
+python3 - "$TMP/one_sample.json" <<'PY'
+import json, sys
+plan = {p["name"]: p for p in json.load(open(sys.argv[1]))["plan"]}
+assert plan["quantification::deseq2_qc"]["status"] == "run"
+assert plan["multiqc"]["status"] == "run"
+PY
+echo "  MultiQC planned across skip_deseq2/skip_qc/skip_quant_merge/pseudo/skip_trimming + one-sample PASS"
+
+# ---------------------------------------------------------------------------
+# 2. UMI config knobs: grouping method + separator (executed with stubs)
+# ---------------------------------------------------------------------------
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/samtools" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "index" ]; then exit 0; fi
+cat > /dev/null
+printf 'BAM\n'
+STUB
+chmod +x "$TMP/bin/samtools"
+cat > "$TMP/bin/umi_tools" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "${STUB_UMI_LOG:?}"
+out=""; log=""
+prev=""
+for a in "$@"; do
+    [ "$prev" = "-S" ] && out="$a"
+    [ "$prev" = "-L" ] && log="$a"
+    prev="$a"
+done
+[ -n "$out" ] && printf 'bam\n' > "$out"
+[ -n "$log" ] && printf 'log\n' > "$log"
+STUB
+chmod +x "$TMP/bin/umi_tools"
+cat > "$TMP/bin/umicollapse" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+chmod +x "$TMP/bin/umicollapse"
+cat > "$TMP/bin/java" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "${STUB_JAVA_LOG:?}"
+out=""
+prev=""
+for a in "$@"; do
+    [ "$prev" = "-o" ] && out="$a"
+    prev="$a"
+done
+[ -n "$out" ] && printf 'bam\n' > "$out"
+STUB
+chmod +x "$TMP/bin/java"
+
+cmd_for() {
+    python3 - "$1" "$2" "$3" <<'PY'
+import json, sys
+plan = {p["name"]: p for p in json.load(open(sys.argv[1]))["plan"]}
+name = sys.argv[2]
+if name not in plan:
+    raise SystemExit(f"rule {name} missing from plan")
+open(sys.argv[3], "w").write(plan[name]["command"])
+PY
+}
+
+# umi_tools dedup: adjacency + ':' separator, genome and transcriptome.
+dry_json "$TMP/umi_tools.json" with_umi=true umi_dedup_tool=umitools \
+    umitools_grouping_method=adjacency umitools_umi_separator=:
+cmd_for "$TMP/umi_tools.json" "alignment::bam_dedup_genome_umitools_samples_S1" "$TMP/umi_genome.sh"
+cmd_for "$TMP/umi_tools.json" "quantification::bam_dedup_transcriptome_umitools_samples_S1" "$TMP/umi_transcriptome.sh"
+for kind in genome transcriptome; do
+    W="$TMP/umi_${kind}_work"
+    mkdir -p "$W/results/star_salmon"
+    if [ "$kind" = genome ]; then
+        printf 'bam\n' > "$W/results/star_salmon/S1.sorted.bam"
+        printf 'bai\n' > "$W/results/star_salmon/S1.sorted.bam.bai"
+    else
+        printf 'bam\n' > "$W/results/star_salmon/S1.transcriptome.sorted.bam"
+    fi
+    export STUB_UMI_LOG="$TMP/umi_${kind}.log"; : > "$STUB_UMI_LOG"
+    ( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/umi_${kind}.sh" ) > "$W/run.log" 2>&1 \
+        || { cat "$W/run.log" >&2; fail "umi_tools $kind shell failed"; }
+    grep -F -q -- '--method=adjacency' "$STUB_UMI_LOG" || fail "umi_tools $kind ignored grouping method"
+    grep -F -q -- '--umi-separator=:' "$STUB_UMI_LOG" || fail "umi_tools $kind ignored separator"
+    grep -F -q -- '--paired' "$STUB_UMI_LOG" || fail "umi_tools $kind lost --paired"
+done
+# umicollapse: cluster -> cc + ':' separator.
+dry_json "$TMP/umi_collapse.json" with_umi=true umi_dedup_tool=umicollapse \
+    umitools_grouping_method=cluster umitools_umi_separator=:
+cmd_for "$TMP/umi_collapse.json" "alignment::bam_dedup_genome_umicollapse_samples_S1" "$TMP/umi_collapse.sh"
+W="$TMP/umi_collapse_work"
+mkdir -p "$W/results/star_salmon"
+printf 'bam\n' > "$W/results/star_salmon/S1.sorted.bam"
+printf 'bai\n' > "$W/results/star_salmon/S1.sorted.bam.bai"
+export STUB_JAVA_LOG="$TMP/java.log"; : > "$STUB_JAVA_LOG"
+( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/umi_collapse.sh" ) > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "umicollapse shell failed"; }
+grep -F -q -- '--algo cc' "$STUB_JAVA_LOG" || fail "umicollapse ignored grouping method mapping"
+grep -F -q -- '--umi-sep=:' "$STUB_JAVA_LOG" || fail "umicollapse ignored separator"
+# umi_discard_read=1 fails closed before running umi_tools.
+dry_json "$TMP/umi_discard.json" with_umi=true umi_discard_read=1
+cmd_for "$TMP/umi_discard.json" "fastq_qc::umitools_extract_umis_samples_S1" "$TMP/umi_extract.sh"
+W="$TMP/umi_discard_work"; mkdir -p "$W"
+set +e
+( cd "$W" && bash "$TMP/umi_extract.sh" ) > "$W/run.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "umi_discard_read=1 unexpectedly succeeded"
+grep -F -q 'umi_discard_read=1' "$W/run.log" || fail "umi_discard_read guard message missing"
+echo "  UMI grouping/separator knobs honored (umitools + umicollapse); umi_discard_read fail-closed PASS"
+
+# ---------------------------------------------------------------------------
+# 3. Contaminant screening: skip_qc gate + input-mode guard
+# ---------------------------------------------------------------------------
+dry_json "$TMP/contam_on.json" contaminant_screening=kraken2 kraken_db=test/fixtures/db
+dry_json "$TMP/contam_skipqc.json" contaminant_screening=kraken2 kraken_db=test/fixtures/db skip_qc=true
+python3 - "$TMP/contam_on.json" "$TMP/contam_skipqc.json" <<'PY'
+import json, sys
+on = {p["name"]: p for p in json.load(open(sys.argv[1]))["plan"]}
+off = {p["name"]: p for p in json.load(open(sys.argv[2]))["plan"]}
+assert on["contaminant::kraken2_samples_S1"]["status"] == "run"
+k = off.get("contaminant::kraken2_samples_S1")
+assert k is None or k["status"] != "run", "kraken2 ran under skip_qc=true"
+PY
+dry_json "$TMP/contam_unmapped.json" contaminant_screening=kraken2 kraken_db=test/fixtures/db contaminant_screening_input=unmapped
+cmd_for "$TMP/contam_unmapped.json" "contaminant::kraken2_samples_S1" "$TMP/kraken_bad.sh"
+W="$TMP/contam_bad_work"; mkdir -p "$W"
+set +e
+( cd "$W" && bash "$TMP/kraken_bad.sh" ) > "$W/run.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "contaminant_screening_input=unmapped unexpectedly succeeded"
+grep -F -q "only 'trimmed' is wired" "$W/run.log" || fail "contaminant input guard message missing"
+# trimmed mode executes against a stubbed kraken2 and publishes the report.
+cat > "$TMP/bin/kraken2" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$@" > kraken2.args
+rep=""; prev=""; paired=0
+for a in "$@"; do
+    [ "$prev" = "--report" ] && rep="$a"
+    [ "$a" = "--paired" ] && paired=1
+    prev="$a"
+done
+[ "$paired" -eq 1 ] || { echo "kraken2 stub: --paired missing on paired FASTQ inputs" >&2; exit 1; }
+[ -n "$rep" ] && printf 'report\n' > "$rep"
+STUB
+chmod +x "$TMP/bin/kraken2"
+dry_json "$TMP/contam_trimmed.json" contaminant_screening=kraken2 kraken_db=test/fixtures/db
+cmd_for "$TMP/contam_trimmed.json" "contaminant::kraken2_samples_S1" "$TMP/kraken_ok.sh"
+W="$TMP/contam_ok_work"; mkdir -p "$W"
+( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/kraken_ok.sh" ) > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "kraken2 trimmed shell failed"; }
+test -s "$W/results/contaminant_screening/kraken2/S1.kraken2.report.txt" || fail "kraken2 report not published"
+grep -Fxq -- '--paired' "$W/kraken2.args" || fail "kraken2 invocation missing --paired"
+[ "$(tail -n 2 "$W/kraken2.args" | head -n 1)" = "results/trimgalore/S1_trimmed_1_val_1.fq.gz" ] \
+    || fail "kraken2 R1 input is not the trimmed paired read"
+[ "$(tail -n 2 "$W/kraken2.args" | tail -n 1)" = "results/trimgalore/S1_trimmed_2_val_2.fq.gz" ] \
+    || fail "kraken2 R2 input is not the trimmed paired read"
+echo "  contaminant skip_qc gate + input-mode guard + paired trimmed execution PASS"
+
+# ---------------------------------------------------------------------------
+# 4. gtf_group_features / gtf_extra_attributes reach tx2gene.py
+# ---------------------------------------------------------------------------
+dry_json "$TMP/gtfattrs.json" gtf_group_features=gene_name gtf_extra_attributes=gene_id
+cmd_for "$TMP/gtfattrs.json" "quantification::tx2gene" "$TMP/tx2gene.sh"
+grep -F -q -- '--gene-id gene_name' "$TMP/tx2gene.sh" || fail "gtf_group_features not passed to tx2gene"
+grep -F -q -- '--gene-name gene_id' "$TMP/tx2gene.sh" || fail "gtf_extra_attributes not passed to tx2gene"
+W="$TMP/tx2gene_work"
+mkdir -p "$W/results/reference" "$W/results/star_salmon/S1" "$TMP/bin_py"
+ln -sfn "$ROOT/scripts" "$W/scripts"
+printf 'chr1\tsrc\ttranscript\t1\t100\t.\t+\t.\tgene_id "G1"; gene_name "GN1"; transcript_id "T1";\n' \
+    > "$W/results/reference/gtf.processed.gtf"
+printf 'Name\tLength\tEffectiveLength\tTPM\tNumReads\nT1\t100\t90\t10\t5\n' \
+    > "$W/results/star_salmon/S1/quant.sf"
+ln -sfn "$(command -v python3)" "$TMP/bin_py/python"
+( cd "$W" && PATH="$TMP/bin_py:$PATH" bash "$TMP/tx2gene.sh" ) > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "tx2gene shell failed"; }
+head -1 "$W/results/star_salmon/salmon.merged.tx2gene.tsv" | grep -F -q $'transcript_id\tgene_name\tgene_id' \
+    || fail "tx2gene output header did not use configured attributes"
+grep -F -q $'T1\tGN1\tG1' "$W/results/star_salmon/salmon.merged.tx2gene.tsv" \
+    || fail "tx2gene mapping values wrong for configured attributes"
+echo "  gtf_group_features / gtf_extra_attributes wired through tx2gene PASS"
+
+# tx2gene_rsem uses private scratch (no fixed cwd qfirst), clears stale
+# outputs, and fails closed when the first sample's isoforms.results is absent.
+dry_json "$TMP/rsem_tx2gene.json" aligner=star_rsem
+cmd_for "$TMP/rsem_tx2gene.json" "quantification::tx2gene_rsem" "$TMP/tx2gene_rsem.sh"
+W="$TMP/tx2gene_rsem_work"
+mkdir -p "$W/results/reference" "$W/results/star_rsem" "$W/qfirst" "$TMP/bin_py"
+ln -sfn "$ROOT/scripts" "$W/scripts"
+ln -sfn "$(command -v python3)" "$TMP/bin_py/python"
+printf 'chr1\tsrc\ttranscript\t1\t100\t.\t+\t.\tgene_id "G1"; gene_name "GN1"; transcript_id "T1";\n' \
+    > "$W/results/reference/gtf.processed.gtf"
+printf 'transcript_id\tgene_id\tlength\tTPM\tFPKM\nT1\tG1\t100\t10\t5\n' \
+    > "$W/results/star_rsem/S1.isoforms.results"
+printf 'stale qfirst file\n' > "$W/qfirst/OLD.isoforms.results"
+printf 'STALE OUTPUT\n' > "$W/results/star_rsem/rsem.merged.tx2gene.tsv"
+( cd "$W" && PATH="$TMP/bin_py:$PATH" bash "$TMP/tx2gene_rsem.sh" ) > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "tx2gene_rsem shell failed"; }
+[ -s "$W/qfirst/OLD.isoforms.results" ] || fail "tx2gene_rsem modified pre-existing qfirst"
+grep -F -q 'stale qfirst file' "$W/qfirst/OLD.isoforms.results" || fail "tx2gene_rsem changed pre-existing qfirst content"
+[ ! -e "$W/qfirst/S1.isoforms.results" ] || fail "tx2gene_rsem wrote into fixed cwd qfirst"
+[ ! -e "$W/qfirst/tx2gene.tsv" ] || fail "tx2gene_rsem wrote scratch into fixed cwd qfirst"
+head -1 "$W/results/star_rsem/rsem.merged.tx2gene.tsv" | grep -F -q $'transcript_id\tgene_id\tgene_name' \
+    || fail "tx2gene_rsem header wrong"
+grep -F -q $'T1\tG1\tGN1' "$W/results/star_rsem/rsem.merged.tx2gene.tsv" \
+    || fail "tx2gene_rsem mapping value wrong"
+[ "$(wc -l < "$W/results/star_rsem/rsem.merged.tx2gene.tsv")" -eq 2 ] || fail "tx2gene_rsem output row count wrong"
+if grep -F -q 'STALE OUTPUT' "$W/results/star_rsem/rsem.merged.tx2gene.tsv"; then
+    fail "tx2gene_rsem stale output survived rerun"
+fi
+# Missing first-sample input fails closed and removes stale output.
+rm "$W/results/star_rsem/S1.isoforms.results"
+printf 'STALE OUTPUT 2\n' > "$W/results/star_rsem/rsem.merged.tx2gene.tsv"
+set +e
+( cd "$W" && PATH="$TMP/bin_py:$PATH" bash "$TMP/tx2gene_rsem.sh" ) > "$W/missing.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "tx2gene_rsem with missing isoforms.results unexpectedly succeeded"
+grep -F -q 'RSEM isoforms.results missing or empty' "$W/missing.log" || fail "tx2gene_rsem fail-closed message missing"
+[ ! -e "$W/results/star_rsem/rsem.merged.tx2gene.tsv" ] || fail "tx2gene_rsem did not clear stale output on failed input"
+echo "  tx2gene_rsem private scratch + stale cleanup + missing-input fail-closed PASS"
+
+# User-supplied single-file kallisto index and directory salmon index stage correctly.
+printf 'kidx\n' > "$TMP/user_kallisto.idx"
+dry_json "$TMP/kidx.json" pseudo_aligner=kallisto kallisto_index="$TMP/user_kallisto.idx"
+cmd_for "$TMP/kidx.json" "quantification::kallisto_index" "$TMP/kidx.sh"
+W="$TMP/kidx_work"; mkdir -p "$W"
+( cd "$W" && bash "$TMP/kidx.sh" ) > "$W/run.log" 2>&1 || { cat "$W/run.log" >&2; fail "kallisto_index user-file shell failed"; }
+[ "$(readlink "$W/results/reference/kallisto")" = "$TMP/user_kallisto.idx" ] || fail "kallisto user index not symlinked"
+mkdir -p "$TMP/user_salmon_idx" && printf 'sal\n' > "$TMP/user_salmon_idx/info.json"
+dry_json "$TMP/sidx.json" pseudo_aligner=salmon salmon_index="$TMP/user_salmon_idx"
+cmd_for "$TMP/sidx.json" "quantification::salmon_index" "$TMP/sidx.sh"
+W="$TMP/sidx_work"; mkdir -p "$W"
+( cd "$W" && bash "$TMP/sidx.sh" ) > "$W/run.log" 2>&1 || { cat "$W/run.log" >&2; fail "salmon_index user-dir shell failed"; }
+[ "$(readlink "$W/results/reference/salmon_index")" = "$TMP/user_salmon_idx" ] || fail "salmon user index not symlinked"
+echo "  user-supplied kallisto file + salmon directory index staging PASS"
+
+# ---------------------------------------------------------------------------
+# 5. HISAT2 strand block: no duplicate, FR/RF from [workflow] metadata_file
+# ---------------------------------------------------------------------------
+V="$TMP/hisat_variant"
+mkdir -p "$V"
+cp -R "$ROOT/modules" "$V/modules"; cp -R "$ROOT/scripts" "$V/scripts"
+cp -R "$ROOT/envs" "$V/envs"; cp -R "$ROOT/assets" "$V/assets"
+printf 'sample\tstrandedness\nS1\tforward\nS2\treverse\n' > "$V/meta.tsv"
+sed 's|^version = "1.0.0"$|version = "1.0.0"\nmetadata_file = "meta.tsv"|' "$ROOT/main.oxoflow" > "$V/main.oxoflow"
+( cd "$V" && "$OXO" dry-run --json main.oxoflow --samples S1,S2 aligner=hisat2 > hisat.json 2>/dev/null ) \
+    || fail "hisat2 metadata dry-run failed"
+python3 - "$V/hisat.json" <<'PY'
+import json, sys
+plan = {p["name"]: p for p in json.load(open(sys.argv[1]))["plan"]}
+c1 = plan["alignment::hisat2_align_samples_S1"]["command"]
+c2 = plan["alignment::hisat2_align_samples_S2"]["command"]
+assert c1.count('STRANDEDNESS="forward"') == 1, "duplicate/absent forward strand block"
+assert c2.count('STRANDEDNESS="reverse"') == 1, "duplicate/absent reverse strand block"
+assert "STRAND=\"--rna-strandness FR\"" in c1
+assert "STRAND=\"--rna-strandness RF\"" in c2
+PY
+cat > "$TMP/bin/hisat2" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "${STUB_HISAT2_LOG:?}"
+sum=""; prev=""
+for a in "$@"; do [ "$prev" = "--summary-file" ] && sum="$a"; prev="$a"; done
+[ -n "$sum" ] && printf 'Overall alignment rate: 90.0%%\n' > "$sum"
+printf 'BAM\n'
+STUB
+chmod +x "$TMP/bin/hisat2"
+for s in S1 S2; do
+    cmd_for "$V/hisat.json" "alignment::hisat2_align_samples_$s" "$TMP/hisat_$s.sh"
+    W="$TMP/hisat_work_$s"
+    mkdir -p "$W/results/reference/hisat2_index" "$W/results/trimgalore" "$W/results/hisat2/log"
+    printf 'idx\n' > "$W/results/reference/hisat2_index/genes.1.ht2"
+    printf 'ss\n' > "$W/results/reference/genes.splice_sites.txt"
+    printf 'r1\n' > "$W/results/trimgalore/${s}_trimmed_1_val_1.fq.gz"
+    printf 'r2\n' > "$W/results/trimgalore/${s}_trimmed_2_val_2.fq.gz"
+    export STUB_HISAT2_LOG="$TMP/hisat_$s.log"; : > "$STUB_HISAT2_LOG"
+    ( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/hisat_$s.sh" ) > "$W/run.log" 2>&1 \
+        || { cat "$W/run.log" >&2; fail "hisat2 shell failed for $s"; }
+    test -s "$W/results/hisat2/${s}.bam" || fail "hisat2 BAM missing for $s"
+    test -s "$W/results/hisat2/log/${s}.hisat2.summary.log" || fail "hisat2 summary log missing for $s"
+done
+grep -F -q -- '--rna-strandness FR' "$TMP/hisat_S1.log" || fail "HISAT2 S1 did not receive FR"
+grep -F -q -- '--rna-strandness RF' "$TMP/hisat_S2.log" || fail "HISAT2 S2 did not receive RF"
+if grep -F -q -- '--rna-strandness' "$TMP/hisat_S1.log" && grep -F -q -- ' RF' "$TMP/hisat_S1.log"; then
+    fail "HISAT2 S1 received RF as well as FR"
+fi
+echo "  HISAT2 single strand block + executed FR/RF branches from metadata_file PASS"
+
+# ---------------------------------------------------------------------------
+# 6. MultiQC custom content parses HISAT2 fail_mapped rows
+# ---------------------------------------------------------------------------
+W="$TMP/mqc_custom"
+mkdir -p "$W/results/hisat2/log" "$W/reads"
+printf 'Overall alignment rate: 80.0%%\n' > "$W/results/hisat2/log/S1.hisat2.summary.log"
+run_custom_mqc() {
+    local min_mapped="$1" out="$2"
+    python3 "$ROOT/scripts/multiqc_custom_content.py" \
+        --out-dir "$W/results/multiqc" --aligner hisat2 --samples S1 \
+        --reads-dir "$W/reads" --strandedness unstranded \
+        --min-trimmed-reads 10000 --min-mapped-reads "$min_mapped" \
+        --stranded-threshold 0.8 --unstranded-threshold 0.1 \
+        --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
+        --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
+        --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
+        --engine-version 0.36.1 --config aligner=hisat2 > "$out" 2>&1
+}
+run_custom_mqc 90 "$TMP/mqc_custom_90.log" || { cat "$TMP/mqc_custom_90.log" >&2; fail "custom content failed"; }
+grep -F -q $'Sample\tHISAT2 overall alignment rate (%)' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" \
+    || fail "HISAT2 fail_mapped header missing aligner display name"
+grep -F -q $'S1\t80.0' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" || fail "HISAT2 fail_mapped row missing"
+run_custom_mqc 70 "$TMP/mqc_custom_70.log" || { cat "$TMP/mqc_custom_70.log" >&2; fail "custom content failed (threshold 70)"; }
+if grep -F -q $'S1\t' "$W/results/multiqc/fail_mapped_samples_mqc.tsv"; then
+    fail "HISAT2 fail_mapped row present when above threshold"
+fi
+# bowtie2_salmon uses its own aligner_display_name header (README row 24).
+W="$TMP/mqc_bowtie2"
+mkdir -p "$W/results/bowtie2_salmon/log" "$W/reads"
+printf '80.0%% overall alignment rate\n' > "$W/results/bowtie2_salmon/log/S1.bowtie2.log"
+python3 "$ROOT/scripts/multiqc_custom_content.py" \
+    --out-dir "$W/results/multiqc" --aligner bowtie2_salmon --samples S1 \
+    --reads-dir "$W/reads" --strandedness unstranded \
+    --min-trimmed-reads 10000 --min-mapped-reads 90 \
+    --stranded-threshold 0.8 --unstranded-threshold 0.1 \
+    --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
+    --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
+    --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
+    --engine-version 0.36.1 --config aligner=bowtie2_salmon > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "custom content bowtie2 failed"; }
+grep -F -q $'Sample\tBowtie2 overall alignment rate (%)' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" \
+    || fail "bowtie2_salmon fail_mapped header missing aligner display name"
+grep -F -q $'S1\t80.0' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" \
+    || fail "bowtie2_salmon fail_mapped row missing"
+echo "  MultiQC custom content HISAT2/Bowtie2 fail_mapped numeric threshold + headers PASS"
+
+# ---------------------------------------------------------------------------
+# 7. Fail-closed helper scripts
+# ---------------------------------------------------------------------------
+# mqc_features_stat.py: valid numeric rRNA percentage + nonzero on bad data.
+W="$TMP/biotype"; mkdir -p "$W"
+cat > "$W/fc.tsv" <<'EOF'
+# Program:featureCounts
+Geneid	Chr	Start	End	Strand	Length	/tmp/S1.bam
+rRNA	chr1	1	100	+	100	25
+protein_coding	chr1	101	200	+	100	75
+EOF
+python3 "$ROOT/scripts/mqc_features_stat.py" "$W/fc.tsv" "$ROOT/assets/multiqc/biotypes_header.txt" S1 "$W" > "$W/ok.log" 2>&1 \
+    || fail "mqc_features_stat valid run failed"
+grep -q $'\'S1\'\t25.0' "$W/S1.biotype_counts_rrna_mqc.tsv" || fail "rRNA percentage assertion failed"
+printf 'Geneid\tChr\tStart\tEnd\tStrand\tLength\tcount\nrRNA\tchr1\t1\t100\t+\t100\t0\n' > "$W/zero.tsv"
+head -1 "$W/fc.tsv" | cat - "$W/zero.tsv" > "$W/zero2.tsv"
+set +e
+python3 "$ROOT/scripts/mqc_features_stat.py" "$W/zero2.tsv" "$ROOT/assets/multiqc/biotypes_header.txt" S1 "$W" > "$W/zero.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "mqc_features_stat zero-total unexpectedly succeeded"
+{ head -2 "$W/fc.tsv"; for i in $(seq 1 101); do printf 'B%s\tchr1\t1\t100\t+\t100\t1\n' "$i"; done; } > "$W/many.tsv"
+set +e
+python3 "$ROOT/scripts/mqc_features_stat.py" "$W/many.tsv" "$ROOT/assets/multiqc/biotypes_header.txt" S1 "$W" > "$W/many.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "mqc_features_stat >100 biotypes unexpectedly succeeded"
+
+# gtffilter.py: valid filtering numeric + OSError fails closed.
+W="$TMP/gtff"; mkdir -p "$W"
+printf '>chr1\nACGTACGT\n' > "$W/genome.fa"
+printf 'chr1\tsrc\texon\t1\t4\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\nchr9\tsrc\texon\t1\t4\t.\t+\t.\tgene_id "g9"; transcript_id "t9";\n' > "$W/in.gtf"
+python3 "$ROOT/scripts/gtffilter.py" "$W/in.gtf" "$W/genome.fa" "$W/out.gtf" > "$W/ok.log" 2>&1 \
+    || fail "gtffilter valid run failed"
+[ "$(grep -c 'chr1' "$W/out.gtf")" -eq 1 ] && [ "$(grep -c 'chr9' "$W/out.gtf")" -eq 0 ] \
+    || fail "gtffilter did not filter chr9"
+set +e
+python3 "$ROOT/scripts/gtffilter.py" "$W/in.gtf" "$W/genome.fa" "$W/no_such_dir/out.gtf" > "$W/bad.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "gtffilter OSError unexpectedly succeeded"
+
+# gtf2bed.pl: missing input fails closed; valid input writes a BED line.
+W="$TMP/gtfbed"; mkdir -p "$W"
+set +e
+perl "$ROOT/scripts/gtf2bed.pl" "$W/missing.gtf" "$W/out" > "$W/bad.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "gtf2bed.pl missing input unexpectedly succeeded"
+printf 'chr1\tsrc\texon\t1\t4\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\nchr1\tsrc\texon\t11\t14\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\n' > "$W/in.gtf"
+perl "$ROOT/scripts/gtf2bed.pl" "$W/in.gtf" "$W/out" > "$W/ok.log" 2>&1 || fail "gtf2bed.pl valid run failed"
+grep -q $'^chr1\t0\t14\tt1\t' "$W/out.bed" || fail "gtf2bed.pl output coordinates wrong"
+
+# fasta2gtf.py: empty FASTA fails closed; valid FASTA creates a transgene line.
+W="$TMP/f2g"; mkdir -p "$W"
+: > "$W/empty.fa"
+set +e
+python3 "$ROOT/scripts/fasta2gtf.py" "$W/empty.fa" --biotype gene_biotype --out "$W/empty.gtf" > "$W/bad.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "fasta2gtf empty FASTA unexpectedly succeeded"
+printf '>ERCC1\nACGTACGT\n' > "$W/add.fa"
+python3 "$ROOT/scripts/fasta2gtf.py" "$W/add.fa" --biotype gene_biotype --out "$W/add.gtf" > "$W/ok.log" 2>&1 \
+    || fail "fasta2gtf valid run failed"
+grep -F -q $'ERCC1\ttransgene\texon\t1\t8\t' "$W/add.gtf" || fail "fasta2gtf line wrong"
+echo "  fail-closed helper scripts (biotype/gtffilter/gtf2bed/fasta2gtf) PASS"
+
+echo "  branch_checks_test PASS"

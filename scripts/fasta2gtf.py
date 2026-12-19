@@ -43,6 +43,9 @@ def fasta_to_gtf(fasta: str, output_file: str, biotype: str) -> None:
         line = generate_gtf_line(seq_name, len(sequence), biotype)
         lines.append(line)
 
+    if not lines:
+        raise ValueError(f"no FASTA records found in {fasta}")
+
     with open(output_file, "w") as file_handle:
         file_handle.writelines(lines)
 

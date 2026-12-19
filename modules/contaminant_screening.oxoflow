@@ -17,14 +17,14 @@ name = "oxo-flow-rnaseq-contaminant-screening"
 description = "nf-core/rnaseq 3.28.0 contaminant screening branch (Kraken2/Bracken or Sylph; gated on config.contaminant_screening)"
 
 # ---------------------------------------------------------------------------
-# KRAKEN2 (kraken2 2.1.6). Upstream call: kraken2 --db <db> --threads N
-# --report <prefix>.kraken2.report.txt --gzip-compressed
+# KRAKEN2 (kraken2 2.1.6). Upstream paired-end call: kraken2 --db <db>
+# --threads N --report <prefix>.kraken2.report.txt --gzip-compressed --paired
 # [--output <prefix>.kraken2.classifiedreads.txt | --output /dev/null]
 # [--unclassified-out ...]. Report feeds MultiQC.
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "kraken2"
-when = "config.contaminant_screening == 'kraken2' || config.contaminant_screening == 'kraken2_bracken'"
+when = "(config.contaminant_screening == 'kraken2' || config.contaminant_screening == 'kraken2_bracken') && !config.skip_qc"
 input = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_1_val_1.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
@@ -36,6 +36,10 @@ output = [
 description = "KRAKEN2: taxonomic classification of contaminant reads (upstream KRAKEN2; config.kraken_db = Kraken2 DB dir)"
 shell = """
 set -euo pipefail
+if [ "{config.contaminant_screening_input}" != "trimmed" ]; then
+    echo "ERROR: contaminant_screening_input={config.contaminant_screening_input} is not supported by this port (only 'trimmed' is wired; upstream 'unmapped' needs STAR Unmapped.out reads)" >&2
+    exit 1
+fi
 mkdir -p {config.out_dir}/contaminant_screening/kraken2
 # save_kraken_assignments / save_kraken_unassigned mirror the upstream
 # module's readclassification_option / unclassified_option (both default
@@ -43,12 +47,12 @@ mkdir -p {config.out_dir}/contaminant_screening/kraken2
 # upstream single-end is not modelled (the port is paired-end only), so
 # --unclassified-out names the paired '#template' form.
 if [ "{config.save_kraken_assignments}" = "true" ]; then
-    READCLS="--output {sample}.kraken2.classifiedreads.txt"
+    READCLS="--output {config.out_dir}/contaminant_screening/kraken2/{sample}.kraken2.classifiedreads.txt"
 else
     READCLS="--output /dev/null"
 fi
 if [ "{config.save_kraken_unassigned}" = "true" ]; then
-    UNCLASS="--unclassified-out {sample}.kraken2.unclassified#.fastq.gz"
+    UNCLASS="--unclassified-out {config.out_dir}/contaminant_screening/kraken2/{sample}.kraken2.unclassified#.fastq.gz"
 else
     UNCLASS=""
 fi
@@ -61,6 +65,7 @@ kraken2 \\
     --minimum-hit-groups 3 \\
     $READCLS \\
     $UNCLASS \\
+    --paired \\
     {input[0]} {input[1]}
 mv {sample}.kraken2.report.txt {config.out_dir}/contaminant_screening/kraken2/
 """
@@ -78,7 +83,7 @@ conda = "envs/kraken2.yaml"
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "bracken"
-when = "config.contaminant_screening == 'kraken2_bracken'"
+when = "config.contaminant_screening == 'kraken2_bracken' && !config.skip_qc"
 input = [
     "{config.out_dir}/contaminant_screening/kraken2/{sample}.kraken2.report.txt",
     "{config.kraken_db}",
@@ -111,7 +116,7 @@ conda = "envs/bracken.yaml"
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "sylph_profile"
-when = "config.contaminant_screening == 'sylph'"
+when = "config.contaminant_screening == 'sylph' && !config.skip_qc"
 input = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_1_val_1.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
@@ -121,6 +126,10 @@ output = ["{config.out_dir}/contaminant_screening/sylph/{sample}.tsv"]
 description = "SYLPH_PROFILE: profile metagenome composition against Sylph database (upstream SYLPH_PROFILE; config.sylph_db)"
 shell = """
 set -euo pipefail
+if [ "{config.contaminant_screening_input}" != "trimmed" ]; then
+    echo "ERROR: contaminant_screening_input={config.contaminant_screening_input} is not supported by this port (only 'trimmed' is wired; upstream 'unmapped' needs STAR Unmapped.out reads)" >&2
+    exit 1
+fi
 mkdir -p {config.out_dir}/contaminant_screening/sylph
 sylph profile \\
     -t {effective_threads} \\
@@ -147,7 +156,7 @@ conda = "envs/sylph.yaml"
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "sylphtax_taxprof"
-when = "config.contaminant_screening == 'sylph'"
+when = "config.contaminant_screening == 'sylph' && !config.skip_qc"
 input = [
     "{config.out_dir}/contaminant_screening/sylph/{sample}.tsv",
     "{config.sylph_taxonomy}",

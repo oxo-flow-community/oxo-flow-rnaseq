@@ -24,10 +24,16 @@
 #
 # Fidelity notes:
 # - The per-sample min_trimmed_reads gate is ported on the fastqc_filtered_*
-#   variants via reads_count (>= config.min_trimmed_reads, matching the
-#   upstream drop filter); the chain-wide per-sample drop (alignment /
+#   variants via reads_count on the R2 file of that variant's active
+#   filtered-read source (>= config.min_trimmed_reads). When
+#   skip_trimming=true, upstream runs no trim-count drop filter, so the QC
+#   gate is bypassed; the chain-wide per-sample drop (alignment /
 #   quantification also excluded for failing samples) is NOT ported — see
-#   README fidelity table. Requires oxo-flow >= 0.17.0.
+#   README fidelity table.
+# - skip_trimming=true is rewired by the trim_skip_passthrough(_umi) rules:
+#   they expose raw/UMI-extracted reads at the canonical trimmed-read paths
+#   (upstream ch_trim_reads = ch_trimmer_reads when skip_trimming) so every
+#   downstream rule keeps resolving one static path.
 # - Branches whose filtered-read source depends on earlier filters are ported
 #   as exclusive-gate rule variants with IDENTICAL outputs (sortmerna /
 #   bowtie2_align_rrna / fastqc_filtered / fq_lint_rrna): the engine's DAG
@@ -76,21 +82,26 @@ shell = """
 set -euo pipefail
 read -ra FILES <<< "{input}"
 read -ra READS <<< "{input_group.read}"
-R1=""
-R2=""
+R1=()
+R2=()
 for i in "${!FILES[@]}"; do
     case "${READS[$i]}" in
-        1*) R1="$R1 ${FILES[$i]}" ;;
-        *)  R2="$R2 ${FILES[$i]}" ;;
+        1*) R1+=("${FILES[$i]}") ;;
+        *)  R2+=("${FILES[$i]}") ;;
     esac
 done
+[ "${#R1[@]}" -gt 0 ] && [ "${#R2[@]}" -gt 0 ] || { echo "ERROR: sample {sample} is missing R1 or R2 FASTQ files" >&2; exit 1; }
 mkdir -p {config.out_dir}/read_merging
-cat $R1 > {config.out_dir}/read_merging/{sample}_1.merged.fastq.gz
-cat $R2 > {config.out_dir}/read_merging/{sample}_2.merged.fastq.gz
+cat "${R1[@]}" > {config.out_dir}/read_merging/{sample}_1.merged.fastq.gz
+cat "${R2[@]}" > {config.out_dir}/read_merging/{sample}_2.merged.fastq.gz
+[ -s {config.out_dir}/read_merging/{sample}_1.merged.fastq.gz ] || { echo "ERROR: merged R1 FASTQ is empty" >&2; exit 1; }
+[ -s {config.out_dir}/read_merging/{sample}_2.merged.fastq.gz ] || { echo "ERROR: merged R2 FASTQ is empty" >&2; exit 1; }
 """
 [rules.resources]
 threads = 1
 memory = "2G"
+[rules.environment]
+conda = "envs/cat_fastq.yaml"
 
 
 # FQ_LINT: fq lint <extra_fqlint_args> <R1> <R2> > <id>.fq_lint.txt
@@ -124,12 +135,12 @@ output = [
 ]
 shell = """
 set -euo pipefail
-printf "%s %s\\n" {input[0]} {sample}_raw_1.fastq.gz | while read old_name new_name; do
-    [ -f "$new_name" ] || ln -s $old_name $new_name
-done
-printf "%s %s\\n" {input[1]} {sample}_raw_2.fastq.gz | while read old_name new_name; do
-    [ -f "$new_name" ] || ln -s $old_name $new_name
-done
+mkdir -p {config.out_dir}/fastqc/raw
+OLD1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+OLD2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
+ln -sfn "$OLD1" {sample}_raw_1.fastq.gz
+ln -sfn "$OLD2" {sample}_raw_2.fastq.gz
+[ -s {sample}_raw_1.fastq.gz ] && [ -s {sample}_raw_2.fastq.gz ] || { echo "ERROR: raw FastQC input link missing for {sample}" >&2; exit 1; }
 fastqc --quiet --threads 2 --memory 6000 {sample}_raw_1.fastq.gz {sample}_raw_2.fastq.gz
 mv {sample}_raw_1_fastqc.html {sample}_raw_1_fastqc.zip {config.out_dir}/fastqc/raw/
 mv {sample}_raw_2_fastqc.html {sample}_raw_2_fastqc.zip {config.out_dir}/fastqc/raw/
@@ -159,6 +170,10 @@ output = [
 shell = """
 set -euo pipefail
 BCP1="{umi1_pattern}"
+if [ "{config.umi_discard_read}" != "0" ]; then
+    echo "ERROR: umi_discard_read={config.umi_discard_read} requests the upstream R1/R2 read-discard option; this paired-end port fails closed for non-zero values" >&2
+    exit 1
+fi
 BCP2="{umi2_pattern}"
 if [ -z "$BCP1" ]; then
     echo "[oxo-flow-rnaseq] error: with_umi needs a UMI barcode pattern — set umi1_pattern in the [[sample_groups]] metadata (upstream samplesheet umi1_pattern column)" >&2
@@ -207,8 +222,12 @@ output = [
 ]
 shell = """
 set -euo pipefail
-[ ! -f {sample}_trimmed_1.fastq.gz ] && ln -s {input[0]} {sample}_trimmed_1.fastq.gz
-[ ! -f {sample}_trimmed_2.fastq.gz ] && ln -s {input[1]} {sample}_trimmed_2.fastq.gz
+mkdir -p {config.out_dir}/trimgalore {config.out_dir}/fastqc/trim
+READ1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+READ2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
+ln -sfn "$READ1" {sample}_trimmed_1.fastq.gz
+ln -sfn "$READ2" {sample}_trimmed_2.fastq.gz
+[ -s {sample}_trimmed_1.fastq.gz ] && [ -s {sample}_trimmed_2.fastq.gz ] || { echo "ERROR: trimgalore input link missing for {sample}" >&2; exit 1; }
 trim_galore --fastqc_args '-t 8' --cores 4 --paired --gzip {sample}_trimmed_1.fastq.gz {sample}_trimmed_2.fastq.gz
 mv {sample}_trimmed_1_val_1.fq.gz {sample}_trimmed_2_val_2.fq.gz {config.out_dir}/trimgalore/
 mv {sample}_trimmed_1.fastq.gz_trimming_report.txt {sample}_trimmed_2.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/
@@ -245,8 +264,12 @@ output = [
 ]
 shell = """
 set -euo pipefail
-[ ! -f {sample}_trimmed_1.fastq.gz ] && ln -s {input[0]} {sample}_trimmed_1.fastq.gz
-[ ! -f {sample}_trimmed_2.fastq.gz ] && ln -s {input[1]} {sample}_trimmed_2.fastq.gz
+mkdir -p {config.out_dir}/trimgalore {config.out_dir}/fastqc/trim
+READ1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+READ2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
+ln -sfn "$READ1" {sample}_trimmed_1.fastq.gz
+ln -sfn "$READ2" {sample}_trimmed_2.fastq.gz
+[ -s {sample}_trimmed_1.fastq.gz ] && [ -s {sample}_trimmed_2.fastq.gz ] || { echo "ERROR: trimgalore_umi input link missing for {sample}" >&2; exit 1; }
 trim_galore --fastqc_args '-t 8' --cores 4 --paired --gzip {sample}_trimmed_1.fastq.gz {sample}_trimmed_2.fastq.gz
 mv {sample}_trimmed_1_val_1.fq.gz {sample}_trimmed_2_val_2.fq.gz {config.out_dir}/trimgalore/
 mv {sample}_trimmed_1.fastq.gz_trimming_report.txt {sample}_trimmed_2.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/
@@ -260,6 +283,68 @@ memory = "1G"
 [rules.environment]
 conda = "envs/trimgalore.yaml"
 
+# SKIP_TRIMMING passthrough (upstream: `if (!skip_trimming)` leaves
+# ch_trim_reads = raw/UMI-extracted reads and does not apply the
+# min_trimmed_reads drop filter). Expose those reads at the canonical
+# trimmed-read paths downstream rules consume so skip_trimming=true rewires
+# the chain instead of silently pruning every consumer. Exclusive twins
+# mirror trimgalore / trimgalore_umi; no trimming FastQC/reports are emitted.
+[[rules]]
+name = "trim_skip_passthrough"
+description = "Skip adapter trimming: expose raw merged reads at the canonical trimmed-read paths (nf-core skip_trimming branch)"
+input = [
+    "{config.out_dir}/read_merging/{sample}_1.merged.fastq.gz",
+    "{config.out_dir}/read_merging/{sample}_2.merged.fastq.gz",
+]
+output = [
+    "{config.out_dir}/trimgalore/{sample}_trimmed_1_val_1.fq.gz",
+    "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
+]
+shell = """
+set -euo pipefail
+mkdir -p {config.out_dir}/trimgalore
+READ1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+READ2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
+[ -s "$READ1" ] && [ -s "$READ2" ] || { echo "ERROR: raw merged reads missing for skip_trimming sample {sample}" >&2; exit 1; }
+ln -sfn "$READ1" {output[0]}
+ln -sfn "$READ2" {output[1]}
+[ -s {output[0]} ] && [ -s {output[1]} ] || { echo "ERROR: skip_trimming passthrough link missing for {sample}" >&2; exit 1; }
+"""
+when = "config.skip_trimming && !(config.with_umi && !config.skip_umi_extract)"
+[rules.resources]
+threads = 1
+memory = "1G"
+[rules.environment]
+conda = "envs/cat_fastq.yaml"
+
+[[rules]]
+name = "trim_skip_passthrough_umi"
+description = "Skip adapter trimming: expose UMI-extracted reads at the canonical trimmed-read paths (nf-core skip_trimming + with_umi branch)"
+input = [
+    "{config.out_dir}/umitools/{sample}.umi_extract_1.fastq.gz",
+    "{config.out_dir}/umitools/{sample}.umi_extract_2.fastq.gz",
+]
+output = [
+    "{config.out_dir}/trimgalore/{sample}_trimmed_1_val_1.fq.gz",
+    "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
+]
+shell = """
+set -euo pipefail
+mkdir -p {config.out_dir}/trimgalore
+READ1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+READ2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
+[ -s "$READ1" ] && [ -s "$READ2" ] || { echo "ERROR: UMI-extracted reads missing for skip_trimming sample {sample}" >&2; exit 1; }
+ln -sfn "$READ1" {output[0]}
+ln -sfn "$READ2" {output[1]}
+[ -s {output[0]} ] && [ -s {output[1]} ] || { echo "ERROR: skip_trimming UMI passthrough link missing for {sample}" >&2; exit 1; }
+"""
+when = "config.skip_trimming && config.with_umi && !config.skip_umi_extract"
+[rules.resources]
+threads = 1
+memory = "1G"
+[rules.environment]
+conda = "envs/cat_fastq.yaml"
+
 # FQ_LINT_AFTER_TRIMMING
 [[rules]]
 name = "fq_lint_trimmed"
@@ -272,7 +357,7 @@ output = ["{config.out_dir}/fq_lint/trimmed/{sample}.fq_lint.txt"]
 shell = """
 fq lint {config.extra_fqlint_args} {input[0]} {input[1]} > {output[0]}
 """
-when = "!config.skip_linting"
+when = "!config.skip_linting && !config.skip_trimming"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -297,49 +382,51 @@ description = "Build the BBSplit index from the genome + bbsplit_fasta_list CSV 
 input = ["{config.out_dir}/reference/genome.fa"]
 output = ["{config.out_dir}/reference/bbsplit_index"]
 shell = """
+set -euo pipefail
 if [ -n "{config.bbsplit_index}" ]; then
+    rm -rf {config.out_dir}/reference/bbsplit_index
+    mkdir -p {config.out_dir}/reference
     case "{config.bbsplit_index}" in
     *.tar.gz|*.tgz|*.tar)
-        rm -rf {config.out_dir}/reference/bbsplit_index
         mkdir -p {config.out_dir}/reference/bbsplit_index
         tar -xzf "{config.bbsplit_index}" -C {config.out_dir}/reference/bbsplit_index 2>/dev/null \\
             || tar -xf "{config.bbsplit_index}" -C {config.out_dir}/reference/bbsplit_index
         ;;
     *)
-        rm -rf {config.out_dir}/reference/bbsplit_index
-        mkdir -p {config.out_dir}/reference
-        ln -s {config.bbsplit_index} {config.out_dir}/reference/bbsplit_index
+        BBS_INDEX_ABS=$(cd "{config.bbsplit_index}" && pwd)
+        ln -s "$BBS_INDEX_ABS" {config.out_dir}/reference/bbsplit_index
         ;;
     esac
+    [ -d {config.out_dir}/reference/bbsplit_index ] || { echo "ERROR: bbsplit_index staging failed" >&2; exit 1; }
     exit 0
 fi
 if [ -z "{config.bbsplit_fasta_list}" ] || [ ! -s "{config.bbsplit_fasta_list}" ]; then
     echo "ERROR: Please specify a bbsplit_fasta_list CSV (short_name,path)" >&2
     exit 1
 fi
-REFS="ref_primary={input[0]}"
+REFS=("ref_primary={input[0]}")
 while IFS=, read -r name path; do
     [ -z "$name" ] && continue
-    REFS="$REFS ref_${name}=${path}"
+    REFS+=("ref_${name}=${path}")
 done < {config.bbsplit_fasta_list}
 XMX=$(( {effective_memory_mb} * 8 / 10 ))
-rm -rf bbsplit_build bbsplit_index
+rm -rf bbsplit_build bbsplit_index {config.out_dir}/reference/bbsplit_index
 bbsplit.sh \\
     -Xmx${XMX}M \\
-    $REFS \\
+    "${REFS[@]}" \\
     path=bbsplit_build \\
     threads=12 \\
     build=1 ambiguous2=all maxindel=150000 ow=f 2>| >(tee genome_transcriptome.log >&2)
 # Summary files will have an absolute path that will make the index
 # impossible to use in other processes - fix paths and rename atomically
-if [ -d bbsplit_build/ref/genome ]; then
-    find bbsplit_build/ref/genome -name summary.txt | while read -r summary_file; do
-        sed "s|^source.*|source\\t$(grep '^source' "$summary_file" | cut -f2- -d$'\\t' | sed 's|.*/bbsplit_build|bbsplit_index|')|" "$summary_file" > ${summary_file}.tmp && mv ${summary_file}.tmp ${summary_file}
-    done
-    mv bbsplit_build bbsplit_index
-fi
-mkdir -p {config.out_dir}/reference/bbsplit_index
-mv bbsplit_index/* {config.out_dir}/reference/bbsplit_index/
+[ -d bbsplit_build/ref/genome ] || { echo "ERROR: bbsplit.sh build produced no bbsplit_build/ref/genome" >&2; exit 1; }
+find bbsplit_build/ref/genome -name summary.txt | while read -r summary_file; do
+    sed "s|^source.*|source\\t$(grep '^source' "$summary_file" | cut -f2- -d$'\\t' | sed 's|.*/bbsplit_build|bbsplit_index|')|" "$summary_file" > ${summary_file}.tmp && mv ${summary_file}.tmp ${summary_file}
+done
+mv bbsplit_build bbsplit_index
+mkdir -p {config.out_dir}/reference
+mv bbsplit_index {config.out_dir}/reference/bbsplit_index
+[ -d {config.out_dir}/reference/bbsplit_index ] || { echo "ERROR: bbsplit_index output missing" >&2; exit 1; }
 """
 when = "!config.skip_bbsplit"
 [rules.resources]
@@ -368,6 +455,7 @@ output = [
     "{config.out_dir}/bbsplit/log/{sample}.log",
 ]
 shell = """
+set -euo pipefail
 START_DIR=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bbsplit.{sample}.XXXXXX") || exit 1
 trap 'cd "$START_DIR" 2>/dev/null || cd /; rm -rf "$SCRATCH"' EXIT
@@ -389,11 +477,13 @@ ln -s "$INDEX_DIR" input_index
 find input_index/ref -type f | while read -r f; do
     target="index_writable/${f#input_index/}"
     mkdir -p "$(dirname "$target")"
-    [[ $(basename "$f") == "summary.txt" ]] && cp "$f" "$target" || ln -s "$(realpath "$f")" "$target"
+    if [[ $(basename "$f") == "summary.txt" ]]; then cp "$f" "$target"; else ln -s "$(realpath "$f")" "$target"; fi
 done
 find index_writable/ref/genome -name summary.txt | while read -r summary_file; do
     src=$(grep '^source' "$summary_file" | cut -f2- -d$'\\t' | sed 's|.*/ref/|index_writable/ref/|')
-    mod=$(echo "System.out.println(java.nio.file.Files.getLastModifiedTime(java.nio.file.Paths.get(\\"$src\\")).toMillis());" | jshell -J-Djdk.lang.Process.launchMechanism=vfork - 2>/dev/null | grep -oE '^[0-9]{12,14}$')
+    # jshell timestamp probe is best-effort: an unavailable jshell leaves the
+    # upstream timestamp line empty rather than aborting the index staging.
+    mod=$(echo "System.out.println(java.nio.file.Files.getLastModifiedTime(java.nio.file.Paths.get(\\"$src\\")).toMillis());" | jshell -J-Djdk.lang.Process.launchMechanism=vfork - 2>/dev/null | grep -oE '^[0-9]{12,14}$' || true)
     sed -e 's|bbsplit_index/ref|index_writable/ref|' -e "s|^last modified.*|last modified\\t$mod|" "$summary_file" > ${summary_file}.tmp && mv ${summary_file}.tmp ${summary_file}
 done
 
@@ -451,8 +541,10 @@ description = "Prepare rRNA reference FASTA files from the ribo_database_manifes
 input = ["{config.ribo_database_manifest}"]
 output = ["{config.out_dir}/reference/rrna_fastas"]
 shell = """
+set -euo pipefail
 rm -rf {config.out_dir}/reference/rrna_fastas
 mkdir -p {config.out_dir}/reference/rrna_fastas
+n=0
 while read -r f; do
     [ -z "$f" ] && continue
     case "$f" in
@@ -463,7 +555,10 @@ while read -r f; do
             cp "$f" {config.out_dir}/reference/rrna_fastas/
             ;;
     esac
+    n=$((n + 1))
 done < {config.ribo_database_manifest}
+[ "$n" -gt 0 ] || { echo "ERROR: ribo_database_manifest contains no rRNA FASTA entries" >&2; exit 1; }
+[ -n "$(ls -A {config.out_dir}/reference/rrna_fastas)" ] || { echo "ERROR: rrna_fastas staging produced no files" >&2; exit 1; }
 """
 when = "config.remove_ribo_rna && (config.ribo_removal_tool == 'sortmerna' || config.ribo_removal_tool == 'bowtie2')"
 [rules.resources]
@@ -484,31 +579,36 @@ description = "Build the SortMeRNA index from the rRNA FASTA references (nf-core
 input = ["{config.out_dir}/reference/rrna_fastas"]
 output = ["{config.out_dir}/reference/sortmerna_index"]
 shell = """
+set -euo pipefail
 if [ -n "{config.sortmerna_index}" ]; then
+    rm -rf {config.out_dir}/reference/sortmerna_index
+    mkdir -p {config.out_dir}/reference
     case "{config.sortmerna_index}" in
     *.tar.gz|*.tgz|*.tar)
-        rm -rf {config.out_dir}/reference/sortmerna_index
         mkdir -p {config.out_dir}/reference/sortmerna_index
         tar -xzf "{config.sortmerna_index}" -C {config.out_dir}/reference/sortmerna_index 2>/dev/null \\
             || tar -xf "{config.sortmerna_index}" -C {config.out_dir}/reference/sortmerna_index
         ;;
     *)
-        rm -rf {config.out_dir}/reference/sortmerna_index
-        mkdir -p {config.out_dir}/reference
-        ln -s {config.sortmerna_index} {config.out_dir}/reference/sortmerna_index
+        SORTMERNA_INDEX_ABS=$(cd "{config.sortmerna_index}" && pwd)
+        ln -s "$SORTMERNA_INDEX_ABS" {config.out_dir}/reference/sortmerna_index
         ;;
     esac
+    [ -d {config.out_dir}/reference/sortmerna_index ] || { echo "ERROR: sortmerna_index staging failed" >&2; exit 1; }
     exit 0
 fi
-REFS=""
+REFS=()
 for f in {config.out_dir}/reference/rrna_fastas/*; do
-    REFS="$REFS --ref $f"
+    [ -e "$f" ] || { echo "ERROR: no rRNA reference FASTAs in results/reference/rrna_fastas" >&2; exit 1; }
+    REFS+=(--ref "$f")
 done
 rm -rf idx
-sortmerna $REFS \\
+sortmerna "${REFS[@]}" \\
     --threads 12 \\
     --workdir . \\
     --num_alignments 1 -v --index 1
+[ -d idx ] && [ -n "$(ls -A idx)" ] || { echo "ERROR: sortmerna --index 1 produced no idx/ contents" >&2; exit 1; }
+rm -rf {config.out_dir}/reference/sortmerna_index
 mkdir -p {config.out_dir}/reference/sortmerna_index
 mv idx/* {config.out_dir}/reference/sortmerna_index/
 """
@@ -537,6 +637,7 @@ output = [
     "{config.out_dir}/sortmerna/{sample}.sortmerna.log",
 ]
 shell = """
+set -euo pipefail
 START_DIR=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sortmerna.{sample}.XXXXXX") || exit 1
 trap 'cd "$START_DIR" 2>/dev/null || cd /; rm -rf "$SCRATCH"' EXIT
@@ -550,12 +651,13 @@ READ2=$(cd "$(dirname {input[1]})" && pwd) || exit 1
 READ2="$READ2/$(basename {input[1]})"
 [ -n "$SCRATCH" ] && [ -n "$OUT_DIR" ] && [ -n "$REF_DIR" ] && [ -n "$IDX_DIR" ] && [ -n "$READ1" ] && [ -n "$READ2" ] || exit 1
 cd "$SCRATCH" || exit 1
-REFS=""
+REFS=()
 for f in "$REF_DIR"/*; do
-    REFS="$REFS --ref $f"
+    [ -e "$f" ] || { echo "ERROR: no rRNA reference FASTAs in $REF_DIR" >&2; exit 1; }
+    REFS+=(--ref "$f")
 done
 rm -f non_rRNA_reads_fwd.f*q.gz non_rRNA_reads_rev.f*q.gz rRNA_reads.log {sample}.sortmerna.log
-sortmerna $REFS \\
+sortmerna "${REFS[@]}" \\
     --idx-dir "$IDX_DIR" \\
     --reads "$READ1" --reads "$READ2" \\
     --threads 12 \\
@@ -568,6 +670,7 @@ sortmerna $REFS \\
 mv non_rRNA_reads_fwd.f*q.gz {sample}_1.non_rRNA.fastq.gz
 mv non_rRNA_reads_rev.f*q.gz {sample}_2.non_rRNA.fastq.gz
 mv rRNA_reads.log {sample}.sortmerna.log
+[ -s {sample}_1.non_rRNA.fastq.gz ] && [ -s {sample}_2.non_rRNA.fastq.gz ] || { echo "ERROR: sortmerna produced no filtered reads for {sample}" >&2; exit 1; }
 mv {sample}_1.non_rRNA.fastq.gz {sample}_2.non_rRNA.fastq.gz {sample}.sortmerna.log "$OUT_DIR/"
 """
 when = "config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna' && config.skip_bbsplit"
@@ -595,6 +698,7 @@ output = [
     "{config.out_dir}/sortmerna/{sample}.sortmerna.log",
 ]
 shell = """
+set -euo pipefail
 START_DIR=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sortmerna.{sample}.XXXXXX") || exit 1
 trap 'cd "$START_DIR" 2>/dev/null || cd /; rm -rf "$SCRATCH"' EXIT
@@ -608,12 +712,13 @@ READ2=$(cd "$(dirname {input[1]})" && pwd) || exit 1
 READ2="$READ2/$(basename {input[1]})"
 [ -n "$SCRATCH" ] && [ -n "$OUT_DIR" ] && [ -n "$REF_DIR" ] && [ -n "$IDX_DIR" ] && [ -n "$READ1" ] && [ -n "$READ2" ] || exit 1
 cd "$SCRATCH" || exit 1
-REFS=""
+REFS=()
 for f in "$REF_DIR"/*; do
-    REFS="$REFS --ref $f"
+    [ -e "$f" ] || { echo "ERROR: no rRNA reference FASTAs in $REF_DIR" >&2; exit 1; }
+    REFS+=(--ref "$f")
 done
 rm -f non_rRNA_reads_fwd.f*q.gz non_rRNA_reads_rev.f*q.gz rRNA_reads.log {sample}.sortmerna.log
-sortmerna $REFS \\
+sortmerna "${REFS[@]}" \\
     --idx-dir "$IDX_DIR" \\
     --reads "$READ1" --reads "$READ2" \\
     --threads 12 \\
@@ -626,6 +731,7 @@ sortmerna $REFS \\
 mv non_rRNA_reads_fwd.f*q.gz {sample}_1.non_rRNA.fastq.gz
 mv non_rRNA_reads_rev.f*q.gz {sample}_2.non_rRNA.fastq.gz
 mv rRNA_reads.log {sample}.sortmerna.log
+[ -s {sample}_1.non_rRNA.fastq.gz ] && [ -s {sample}_2.non_rRNA.fastq.gz ] || { echo "ERROR: sortmerna produced no filtered reads for {sample}" >&2; exit 1; }
 mv {sample}_1.non_rRNA.fastq.gz {sample}_2.non_rRNA.fastq.gz {sample}.sortmerna.log "$OUT_DIR/"
 """
 when = "config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna' && !config.skip_bbsplit"
@@ -795,6 +901,7 @@ description = "Keep read pairs where both mates are unmapped to rRNA (nf-core SA
 input = ["{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_rrna.bam"]
 output = ["{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_unmapped.bam"]
 shell = """
+set -euo pipefail
 samtools \\
     view \\
     --threads 1 \\
@@ -823,6 +930,7 @@ output = [
     "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_2.fastq.gz",
 ]
 shell = """
+set -euo pipefail
 samtools \\
     fastq \\
     --threads 1 \\
@@ -882,18 +990,17 @@ output = [
 ]
 shell = """
 set -euo pipefail
-printf "%s %s\\n" {input[0]} {sample}_filtered_1.fastq.gz | while read old_name new_name; do
-    [ -f "$new_name" ] || ln -s $old_name $new_name
-done
-printf "%s %s\\n" {input[1]} {sample}_filtered_2.fastq.gz | while read old_name new_name; do
-    [ -f "$new_name" ] || ln -s $old_name $new_name
-done
-fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_filtered_2.fastq.gz
 mkdir -p {config.out_dir}/fastqc/filtered
+OLD1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+OLD2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
+ln -sfn "$OLD1" {sample}_filtered_1.fastq.gz
+ln -sfn "$OLD2" {sample}_filtered_2.fastq.gz
+[ -s {sample}_filtered_1.fastq.gz ] && [ -s {sample}_filtered_2.fastq.gz ] || { echo "ERROR: filtered FastQC input link missing for {sample}" >&2; exit 1; }
+fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_filtered_2.fastq.gz
 mv {sample}_filtered_1_fastqc.html {sample}_filtered_1_fastqc.zip {config.out_dir}/fastqc/filtered/
 mv {sample}_filtered_2_fastqc.html {sample}_filtered_2_fastqc.zip {config.out_dir}/fastqc/filtered/
 """
-when = "!config.skip_fastqc && !config.skip_bbsplit && !config.remove_ribo_rna && reads_count('{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz') >= config.min_trimmed_reads"
+when = "!config.skip_fastqc && !config.skip_bbsplit && !config.remove_ribo_rna && (config.skip_trimming || reads_count('{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz') >= config.min_trimmed_reads)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -915,18 +1022,17 @@ output = [
 ]
 shell = """
 set -euo pipefail
-printf "%s %s\\n" {input[0]} {sample}_filtered_1.fastq.gz | while read old_name new_name; do
-    [ -f "$new_name" ] || ln -s $old_name $new_name
-done
-printf "%s %s\\n" {input[1]} {sample}_filtered_2.fastq.gz | while read old_name new_name; do
-    [ -f "$new_name" ] || ln -s $old_name $new_name
-done
-fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_filtered_2.fastq.gz
 mkdir -p {config.out_dir}/fastqc/filtered
+OLD1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+OLD2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
+ln -sfn "$OLD1" {sample}_filtered_1.fastq.gz
+ln -sfn "$OLD2" {sample}_filtered_2.fastq.gz
+[ -s {sample}_filtered_1.fastq.gz ] && [ -s {sample}_filtered_2.fastq.gz ] || { echo "ERROR: filtered FastQC input link missing for {sample}" >&2; exit 1; }
+fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_filtered_2.fastq.gz
 mv {sample}_filtered_1_fastqc.html {sample}_filtered_1_fastqc.zip {config.out_dir}/fastqc/filtered/
 mv {sample}_filtered_2_fastqc.html {sample}_filtered_2_fastqc.zip {config.out_dir}/fastqc/filtered/
 """
-when = "!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna' && reads_count('{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz') >= config.min_trimmed_reads"
+when = "!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna' && (config.skip_trimming || reads_count('{config.out_dir}/sortmerna/{sample}_2.non_rRNA.fastq.gz') >= config.min_trimmed_reads)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -948,18 +1054,17 @@ output = [
 ]
 shell = """
 set -euo pipefail
-printf "%s %s\\n" {input[0]} {sample}_filtered_1.fastq.gz | while read old_name new_name; do
-    [ -f "$new_name" ] || ln -s $old_name $new_name
-done
-printf "%s %s\\n" {input[1]} {sample}_filtered_2.fastq.gz | while read old_name new_name; do
-    [ -f "$new_name" ] || ln -s $old_name $new_name
-done
-fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_filtered_2.fastq.gz
 mkdir -p {config.out_dir}/fastqc/filtered
+OLD1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+OLD2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
+ln -sfn "$OLD1" {sample}_filtered_1.fastq.gz
+ln -sfn "$OLD2" {sample}_filtered_2.fastq.gz
+[ -s {sample}_filtered_1.fastq.gz ] && [ -s {sample}_filtered_2.fastq.gz ] || { echo "ERROR: filtered FastQC input link missing for {sample}" >&2; exit 1; }
+fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_filtered_2.fastq.gz
 mv {sample}_filtered_1_fastqc.html {sample}_filtered_1_fastqc.zip {config.out_dir}/fastqc/filtered/
 mv {sample}_filtered_2_fastqc.html {sample}_filtered_2_fastqc.zip {config.out_dir}/fastqc/filtered/
 """
-when = "!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2' && reads_count('{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz') >= config.min_trimmed_reads"
+when = "!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2' && (config.skip_trimming || reads_count('{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_2.fastq.gz') >= config.min_trimmed_reads)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1031,6 +1136,7 @@ output = [
     "{config.out_dir}/ribodetector/{sample}.log",
 ]
 shell = """
+set -euo pipefail
 # getReadLengthFromSeqkitStats(): mean of the avg_len column, Math.round,
 # fallback 100 for <2 lines or a missing column.
 LENGTH=$(
@@ -1039,6 +1145,7 @@ LENGTH=$(
         END { if (col && n) printf "%d", (sum + n / 2) / n; else print 100 }' \\
         {input[2]}
 )
+[ -n "$LENGTH" ] || { echo "ERROR: failed to derive read length from seqkit stats" >&2; exit 1; }
 ribodetector_cpu \\
     -i {input[0]} {input[1]} \\
     -o {sample}_1.nonrna.1.fastq.gz {sample}_2.nonrna.2.fastq.gz \\
@@ -1074,6 +1181,7 @@ output = [
     "{config.out_dir}/ribodetector/{sample}.log",
 ]
 shell = """
+set -euo pipefail
 # getReadLengthFromSeqkitStats(): mean of the avg_len column, Math.round,
 # fallback 100 for <2 lines or a missing column.
 LENGTH=$(
@@ -1082,6 +1190,7 @@ LENGTH=$(
         END { if (col && n) printf "%d", (sum + n / 2) / n; else print 100 }' \\
         {input[2]}
 )
+[ -n "$LENGTH" ] || { echo "ERROR: failed to derive read length from seqkit stats" >&2; exit 1; }
 ribodetector_cpu \\
     -i {input[0]} {input[1]} \\
     -o {sample}_1.nonrna.1.fastq.gz {sample}_2.nonrna.2.fastq.gz \\
@@ -1135,18 +1244,17 @@ output = [
 ]
 shell = """
 set -euo pipefail
-printf "%s %s\\n" {input[0]} {sample}_filtered_1.fastq.gz | while read old_name new_name; do
-    [ -f "$new_name" ] || ln -s $old_name $new_name
-done
-printf "%s %s\\n" {input[1]} {sample}_filtered_2.fastq.gz | while read old_name new_name; do
-    [ -f "$new_name" ] || ln -s $old_name $new_name
-done
-fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_filtered_2.fastq.gz
 mkdir -p {config.out_dir}/fastqc/filtered
+OLD1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+OLD2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
+ln -sfn "$OLD1" {sample}_filtered_1.fastq.gz
+ln -sfn "$OLD2" {sample}_filtered_2.fastq.gz
+[ -s {sample}_filtered_1.fastq.gz ] && [ -s {sample}_filtered_2.fastq.gz ] || { echo "ERROR: filtered FastQC input link missing for {sample}" >&2; exit 1; }
+fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_filtered_2.fastq.gz
 mv {sample}_filtered_1_fastqc.html {sample}_filtered_1_fastqc.zip {config.out_dir}/fastqc/filtered/
 mv {sample}_filtered_2_fastqc.html {sample}_filtered_2_fastqc.zip {config.out_dir}/fastqc/filtered/
 """
-when = "!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector' && reads_count('{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz') >= config.min_trimmed_reads"
+when = "!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector' && (config.skip_trimming || reads_count('{config.out_dir}/ribodetector/{sample}_2.non_rRNA.fastq.gz') >= config.min_trimmed_reads)"
 [rules.resources]
 threads = 2
 memory = "12G"

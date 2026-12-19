@@ -144,4 +144,22 @@ bash test/multiqc_stage_test.sh
 echo "==> MultiQC publish: idempotent rerun and stale nested debris cleanup"
 bash test/multiqc_publish_test.sh "$OXO"
 
+echo "==> Environment pin audit + full container sweep"
+python3 test/env_audit.py
+
+echo "==> R scripts: deseq2 degenerate inputs, wrapper, SummarizedExperiment assay mapping"
+bash test/r_scripts_test.sh "$OXO"
+
+echo "==> STAR index builder: config-driven reference, stale/failure/user-index branches"
+bash test/star_index_test.sh "$OXO"
+
+echo "==> fastq QC gates + skip_trimming/skip_markduplicates rewiring"
+bash test/fastq_gate_test.sh "$OXO"
+
+echo "==> Branch/config sweep: UMI knobs, contaminant guard, HISAT2 strand, MultiQC custom content, fail-closed scripts"
+bash test/branch_checks_test.sh "$OXO"
+
+echo "==> Mutation self-tests (each reintroduced defect must be caught)"
+bash test/mutation_test.sh "$OXO"
+
 echo "PASS"

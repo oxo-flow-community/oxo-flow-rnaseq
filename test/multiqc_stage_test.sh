@@ -113,6 +113,18 @@ run_stage() {
     )
 }
 
+run_stage_with_trimmed() {
+    local out="$1" err="$2"; shift 2
+    rm -rf "$FIX/mqc_stage"
+    (
+        cd "$FIX"
+        bash "$STAGE" --stage-dir mqc_stage --out-dir results "$@" \
+            -- "${stage_inputs[@]}" \
+            results/fq_lint/trimmed/S1.fq_lint.txt \
+            results/fq_lint/trimmed/S2.fq_lint.txt
+    ) >"$out" 2>"$err"
+}
+
 setup_default_fixture
 if ! run_stage --aligner star_salmon --pseudo-aligner "" \
         --with-umi false --umi-dedup-tool umitools \
@@ -273,5 +285,145 @@ printf '%s\n' "pdf('x')" "x=c(5,10)" "y=c(1,2)" "z=c(1,2)" "w=c(0,0)" "dev.off()
 grep -F -q 'ZeroDivisionError guard' "$TMP/jsd_zero.err"
 test ! -e "$FIX/mqc_stage/S1.junctionSaturation_plot.r"
 echo "  zero-denominator junction saturation script skipped without failing staging"
+
+# DESeq2 degenerate-input status marker: placeholder tables are ignored even
+# with >=2 samples when deseq2.qc.status says skipped; a status of ok keeps
+# the table required (missing -> fail closed).
+setup_default_fixture
+printf 'skipped\treason=not_enough_samples_or_genes\tsamples=2\tgenes=1\n' \
+    > "$FIX/results/star_salmon/deseq2_qc/deseq2.qc.status"
+printf 'sample\n' > "$FIX/results/star_salmon/deseq2_qc/star_salmon.sample.dists_mqc.tsv"
+(
+    cd "$FIX"
+    rm -rf mqc_stage
+    bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+        --aligner star_salmon --pseudo-aligner "" --with-umi false \
+        --umi-dedup-tool umitools --skip-alignment false --skip-fastqc false \
+        --skip-trimming false --skip-linting false --skip-qc false \
+        --skip-deseq2-qc false --skip-quantification-merge false \
+        --skip-pseudo-alignment false --skip-markduplicates false --samples S1,S2 \
+        -- "${base_inputs[@]}" \
+        results/star_salmon/deseq2_qc/star_salmon.pca.vals_mqc.tsv \
+        results/star_salmon/deseq2_qc/star_salmon.sample.dists_mqc.tsv
+) >"$TMP/deseq_skip.out" 2>"$TMP/deseq_skip.err"
+grep -F -q 'ignoring conditional contributor' "$TMP/deseq_skip.err"
+test ! -e "$FIX/mqc_stage/star_salmon.pca.vals_mqc.tsv"
+test ! -e "$FIX/mqc_stage/star_salmon.sample.dists_mqc.tsv"
+# Same files, status ok, but one required table missing -> fail closed.
+setup_default_fixture
+printf 'ok\treason=computed\tsamples=2\tgenes=100\n' \
+    > "$FIX/results/star_salmon/deseq2_qc/deseq2.qc.status"
+set +e
+(
+    cd "$FIX"
+    rm -rf mqc_stage
+    bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+        --aligner star_salmon --pseudo-aligner "" --with-umi false \
+        --umi-dedup-tool umitools --skip-alignment false --skip-fastqc false \
+        --skip-trimming false --skip-linting false --skip-qc false \
+        --skip-deseq2-qc false --skip-quantification-merge false \
+        --skip-pseudo-alignment false --skip-markduplicates false --samples S1,S2 \
+        -- "${base_inputs[@]}" \
+        results/star_salmon/deseq2_qc/star_salmon.pca.vals_mqc.tsv \
+        results/star_salmon/deseq2_qc/star_salmon.sample.dists_mqc.tsv
+) >"$TMP/deseq_ok_missing.out" 2>"$TMP/deseq_ok_missing.err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || { echo "status=ok with missing pca table unexpectedly succeeded"; exit 1; }
+grep -F -q 'required MultiQC contributor is missing' "$TMP/deseq_ok_missing.err"
+echo "  DESeq2 skipped-status placeholders ignored; status=ok still required"
+
+# fq_lint_trimmed is gated on `!skip_linting && !skip_trimming`: under
+# skip_trimming=true with default skip_linting=false its missing path is an
+# optional contributor (matching the skipped producer), while fq_lint/raw
+# stays required. Stale trimmed tables must be ignored, not staged over raw.
+setup_default_fixture
+mkdir -p "$FIX/results/fq_lint/trimmed"
+printf 'stale trimmed lint\n' > "$FIX/results/fq_lint/trimmed/S1.fq_lint.txt"
+run_stage_with_trimmed "$TMP/skiptrim.out" "$TMP/skiptrim.err" \
+    --aligner star_salmon --pseudo-aligner "" \
+    --with-umi false --umi-dedup-tool umitools \
+    --skip-alignment false --skip-fastqc false --skip-trimming true \
+    --skip-linting false --skip-qc false --skip-deseq2-qc false \
+    --skip-quantification-merge false --skip-pseudo-alignment false \
+    --skip-markduplicates false --samples S1,S2
+grep -F -q 'staged ' "$TMP/skiptrim.out"
+grep -F -q 'ignoring conditional contributor not active for this run: results/fq_lint/trimmed/S1.fq_lint.txt' "$TMP/skiptrim.err" \
+    || { cat "$TMP/skiptrim.err" >&2; echo "trimmed fq_lint stale file not ignored under skip_trimming"; exit 1; }
+grep -F -q 'skipping missing optional/conditional contributor: results/fq_lint/trimmed/S2.fq_lint.txt' "$TMP/skiptrim.err"
+grep -F -q 'skip_trimming=true' "$TMP/skiptrim.err"
+grep -F -q 'data results/fq_lint/raw/S1.fq_lint.txt' "$FIX/mqc_stage/S1.fq_lint.txt" \
+    || { echo "raw fq_lint table was not staged (or stale trimmed table overwrote it)"; exit 1; }
+echo "  skip_trimming=true, skip_linting=false: missing/stale trimmed lint optional, raw lint staged"
+
+# Raw fq_lint remains required under skip_trimming=true, skip_linting=false.
+setup_default_fixture
+rm "$FIX/results/fq_lint/raw/S1.fq_lint.txt"
+set +e
+run_stage_with_trimmed "$TMP/skiptrim_raw.out" "$TMP/skiptrim_raw.err" \
+    --aligner star_salmon --pseudo-aligner "" \
+    --with-umi false --umi-dedup-tool umitools \
+    --skip-alignment false --skip-fastqc false --skip-trimming true \
+    --skip-linting false --skip-qc false --skip-deseq2-qc false \
+    --skip-quantification-merge false --skip-pseudo-alignment false \
+    --skip-markduplicates false --samples S1,S2
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || { echo "skip_trimming=true with missing raw fq_lint unexpectedly succeeded"; exit 1; }
+grep -F -q 'required MultiQC contributor is missing: results/fq_lint/raw/S1.fq_lint.txt' "$TMP/skiptrim_raw.err" \
+    || { cat "$TMP/skiptrim_raw.err" >&2; echo "missing raw fq_lint did not fail closed"; exit 1; }
+echo "  skip_trimming=true, skip_linting=false still requires raw fq_lint"
+
+# Without skip_trimming, trimmed fq_lint stays required when linting is on.
+setup_default_fixture
+set +e
+run_stage_with_trimmed "$TMP/trim_required.out" "$TMP/trim_required.err" \
+    --aligner star_salmon --pseudo-aligner "" \
+    --with-umi false --umi-dedup-tool umitools \
+    --skip-alignment false --skip-fastqc false --skip-trimming false \
+    --skip-linting false --skip-qc false --skip-deseq2-qc false \
+    --skip-quantification-merge false --skip-pseudo-alignment false \
+    --skip-markduplicates false --samples S1,S2
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || { echo "skip_trimming=false with missing trimmed fq_lint unexpectedly succeeded"; exit 1; }
+grep -F -q 'required MultiQC contributor is missing: results/fq_lint/trimmed/S1.fq_lint.txt' "$TMP/trim_required.err" \
+    || { cat "$TMP/trim_required.err" >&2; echo "missing trimmed fq_lint not required without skip_trimming"; exit 1; }
+echo "  skip_trimming=false, skip_linting=false requires trimmed fq_lint"
+
+# skip_linting=true makes both raw and trimmed lint optional.
+setup_default_fixture
+rm "$FIX/results/fq_lint/raw/S1.fq_lint.txt" "$FIX/results/fq_lint/raw/S2.fq_lint.txt"
+run_stage_with_trimmed "$TMP/skiplint.out" "$TMP/skiplint.err" \
+    --aligner star_salmon --pseudo-aligner "" \
+    --with-umi false --umi-dedup-tool umitools \
+    --skip-alignment false --skip-fastqc false --skip-trimming false \
+    --skip-linting true --skip-qc false --skip-deseq2-qc false \
+    --skip-quantification-merge false --skip-pseudo-alignment false \
+    --skip-markduplicates false --samples S1,S2
+grep -F -q 'skip_linting=true' "$TMP/skiplint.err"
+echo "  skip_linting=true skips both raw and trimmed fq_lint tables"
+
+# Combined flags: skip_trimming + with_umi + skip_markduplicates still skips
+# trimmed lint, stages UMI contributors, and ignores markdup contributors.
+setup_default_fixture
+for s in S1 S2; do
+    mkdir -p "$FIX/results/star_salmon/umitools/genomic_dedup_log"
+    printf 'umi log %s\n' "$s" > "$FIX/results/star_salmon/umitools/genomic_dedup_log/$s.umi_dedup.sorted.log"
+    printf 'umi stats %s\n' "$s" > "$FIX/results/star_salmon/samtools_stats/$s.umi_dedup.sorted.bam.stats"
+done
+run_stage_with_trimmed "$TMP/skiptrim_combo.out" "$TMP/skiptrim_combo.err" \
+    --aligner star_salmon --pseudo-aligner "" \
+    --with-umi true --umi-dedup-tool umitools \
+    --skip-alignment false --skip-fastqc false --skip-trimming true \
+    --skip-linting false --skip-qc false --skip-deseq2-qc false \
+    --skip-quantification-merge false --skip-pseudo-alignment false \
+    --skip-markduplicates true --samples S1,S2
+grep -F -q 'skip_trimming=true' "$TMP/skiptrim_combo.err"
+grep -F -q 'results/fq_lint/trimmed/S1.fq_lint.txt' "$TMP/skiptrim_combo.err"
+test -s "$FIX/mqc_stage/S1.umi_dedup.sorted.log" || { echo "combined: UMI log not staged"; exit 1; }
+test ! -e "$FIX/mqc_stage/S1.markdup.sorted.bam.stats" || { echo "combined: markdup stats staged under skip_markduplicates"; exit 1; }
+test -s "$FIX/mqc_stage/S1.fq_lint.txt" || { echo "combined: raw fq_lint not staged"; exit 1; }
+echo "  combined skip_trimming + with_umi + skip_markduplicates staging PASS"
 
 echo "  stage_multiqc tests PASS"

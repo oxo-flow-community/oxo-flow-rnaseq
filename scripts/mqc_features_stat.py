@@ -48,6 +48,8 @@ def prepare_biotype_counts(count_file, header_file, prefix):
                 of.write(f"{fields[0]}\t{fields[6]}\n")
                 n_rows += 1
 
+    if n_rows == 0:
+        raise ValueError(f"featureCounts file has no usable biotype rows: {count_file}")
     return outfile, n_rows
 
 
@@ -79,19 +81,19 @@ def mqc_feature_stat(bfile, features, outfile, sname=None):
                 if len(parts) == 2:
                     ft, cn = parts
                     fcounts[ft] = float(cn)
-    except Exception:
+    except Exception as exc:
         logger.error(f"Trouble reading the biocount file {bfile}")
-        return
+        raise RuntimeError(f"failed to read biotype counts from {bfile}: {exc}") from exc
 
     total_count = sum(fcounts.values())
     if total_count == 0:
         logger.error("No biocounts found, exiting")
-        return
+        raise ValueError(f"no biotype counts found in {bfile} (total_count == 0)")
 
     fpercent = {f: (fcounts[f] / total_count) * 100 if f in fcounts else 0 for f in features}
     if len(fpercent) == 0:
         logger.error(f"None of given features '{', '.join(features)}' found in the biocount file {bfile}")
-        return
+        raise ValueError(f"none of the requested biotype features found in {bfile}")
 
     out_head, out_value, out_mqc = ("Sample", f"'{sname}'", mqc_main)
     for ft, pt in fpercent.items():
