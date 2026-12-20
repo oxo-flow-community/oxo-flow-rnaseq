@@ -832,6 +832,20 @@ conda = "envs/salmon.yaml"
 # ---------------------------------------------------------------------------
 
 [[rules]]
+name = "rsem_index_path_guard"
+description = "Preflight ownership guard for config.rsem_index: fail before any cleanup if the supplied path is missing or resolves to/overlaps the declared output path"
+when = "config.aligner == 'star_rsem' && !config.skip_alignment && config.rsem_index != ''"
+shell = """
+set -euo pipefail
+python3 scripts/check_staging_paths.py --source "{config.rsem_index}" --target "{config.out_dir}/reference/rsem_index" --kind dir --label config.rsem_index
+"""
+[rules.resources]
+threads = 1
+memory = "6G"
+[rules.environment]
+conda = "envs/python.yaml"
+
+[[rules]]
 name = "rsem_index"
 description = "Build RSEM index with STAR-compatible transcriptome references (nf-core RSEM_PREPAREREFERENCE, or symlink a user-supplied index)"
 input = [
@@ -841,11 +855,25 @@ input = [
 output = ["{config.out_dir}/reference/rsem_index"]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
+TARGET="{config.out_dir}/reference/rsem_index"
 if [ -n "{config.rsem_index}" ]; then
-    rm -rf {config.out_dir}/reference/rsem_index
     mkdir -p {config.out_dir}/reference
-    RSEM_INDEX_ABS=$(cd "{config.rsem_index}" && pwd)
-    ln -s "$RSEM_INDEX_ABS" {config.out_dir}/reference/rsem_index
+    SRC_CAN=$(stage_canonical "{config.rsem_index}") || { echo "ERROR: could not resolve config.rsem_index: {config.rsem_index}" >&2; exit 1; }
+    SRC_LINK=$(stage_logical_abs "{config.rsem_index}") || { echo "ERROR: could not resolve {config.rsem_index}: {config.rsem_index}" >&2; exit 1; }
+    TGT_CAN=$(stage_canonical "$TARGET") || { echo "ERROR: could not resolve staged output path: $TARGET" >&2; exit 1; }
+    [ -d "$SRC_CAN" ] || { echo "ERROR: config.rsem_index is not a populated directory: {config.rsem_index}" >&2; exit 1; }
+    if [ "$SRC_CAN" = "$TGT_CAN" ]; then
+        exit 0
+    fi
+    case "$SRC_CAN" in
+        "$TGT_CAN"/*) echo "ERROR: config.rsem_index lies inside the declared output path; refusing to clean it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    case "$TGT_CAN" in
+        "$SRC_CAN"/*) echo "ERROR: config.rsem_index contains the declared output path; refusing to clean inside it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    rm -rf "$TARGET"
+    ln -s "$SRC_LINK" "$TARGET"
     exit 0
 fi
 rm -rf rsem {config.out_dir}/reference/rsem_index
@@ -854,6 +882,7 @@ rsem-prepare-reference --gtf {input[1]} --num-threads 12 {input[0]} rsem/genome
 mv rsem {output[0]}
 [ -d {output[0]} ] && [ -n "$(ls -A {output[0]})" ] || { echo "ERROR: rsem-prepare-reference produced no index files" >&2; exit 1; }
 """
+depends_on = ["rsem_index_path_guard"]
 when = "config.aligner == 'star_rsem' && !config.skip_alignment"
 [rules.resources]
 threads = 12
@@ -1247,6 +1276,20 @@ conda = "envs/deseq2.yaml"
 # ---------------------------------------------------------------------------
 
 [[rules]]
+name = "salmon_index_path_guard"
+description = "Preflight ownership guard for config.salmon_index: fail before any cleanup if the supplied path is missing or resolves to/overlaps the declared output path"
+when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.salmon_index != ''"
+shell = """
+set -euo pipefail
+python3 scripts/check_staging_paths.py --source "{config.salmon_index}" --target "{config.out_dir}/reference/salmon_index" --kind dir --label config.salmon_index
+"""
+[rules.resources]
+threads = 1
+memory = "6G"
+[rules.environment]
+conda = "envs/python.yaml"
+
+[[rules]]
 name = "salmon_index"
 description = "Build Salmon index with decoys from the genome FASTA (nf-core SALMON_INDEX, or symlink a user-supplied index)"
 input = [
@@ -1256,11 +1299,25 @@ input = [
 output = ["{config.out_dir}/reference/salmon_index"]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
+TARGET="{config.out_dir}/reference/salmon_index"
 if [ -n "{config.salmon_index}" ]; then
-    rm -rf {config.out_dir}/reference/salmon_index
     mkdir -p {config.out_dir}/reference
-    SALMON_INDEX_ABS=$(cd "{config.salmon_index}" && pwd)
-    ln -s "$SALMON_INDEX_ABS" {config.out_dir}/reference/salmon_index
+    SRC_CAN=$(stage_canonical "{config.salmon_index}") || { echo "ERROR: could not resolve config.salmon_index: {config.salmon_index}" >&2; exit 1; }
+    SRC_LINK=$(stage_logical_abs "{config.salmon_index}") || { echo "ERROR: could not resolve {config.salmon_index}: {config.salmon_index}" >&2; exit 1; }
+    TGT_CAN=$(stage_canonical "$TARGET") || { echo "ERROR: could not resolve staged output path: $TARGET" >&2; exit 1; }
+    [ -d "$SRC_CAN" ] || { echo "ERROR: config.salmon_index is not a populated directory: {config.salmon_index}" >&2; exit 1; }
+    if [ "$SRC_CAN" = "$TGT_CAN" ]; then
+        exit 0
+    fi
+    case "$SRC_CAN" in
+        "$TGT_CAN"/*) echo "ERROR: config.salmon_index lies inside the declared output path; refusing to clean it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    case "$TGT_CAN" in
+        "$SRC_CAN"/*) echo "ERROR: config.salmon_index contains the declared output path; refusing to clean inside it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    rm -rf "$TARGET"
+    ln -s "$SRC_LINK" "$TARGET"
     exit 0
 fi
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/salmon_index.XXXXXX")
@@ -1283,6 +1340,7 @@ salmon index \\
 rm -rf {config.out_dir}/reference/salmon_index
 mv "$SCRATCH/salmon" {output[0]}
 """
+depends_on = ["salmon_index_path_guard"]
 when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment"
 [rules.resources]
 threads = 6
@@ -1304,18 +1362,45 @@ conda = "envs/salmon.yaml"
 # ---------------------------------------------------------------------------
 
 [[rules]]
+name = "kallisto_index_path_guard"
+description = "Preflight ownership guard for config.kallisto_index: fail before any cleanup if the supplied path is missing or resolves to/overlaps the declared output path"
+when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.kallisto_index != ''"
+shell = """
+set -euo pipefail
+python3 scripts/check_staging_paths.py --source "{config.kallisto_index}" --target "{config.out_dir}/reference/kallisto" --kind file --label config.kallisto_index
+"""
+[rules.resources]
+threads = 1
+memory = "6G"
+[rules.environment]
+conda = "envs/python.yaml"
+
+[[rules]]
 name = "kallisto_index"
 description = "Build Kallisto index from the transcript FASTA (nf-core KALLISTO_INDEX, -k from pseudo_aligner_kmer_size, or symlink a user-supplied index)"
 input = ["{config.out_dir}/reference/transcripts.fa"]
 output = ["{config.out_dir}/reference/kallisto"]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
+mkdir -p {config.out_dir}/reference
+TARGET="{config.out_dir}/reference/kallisto"
 if [ -n "{config.kallisto_index}" ]; then
-    rm -rf {config.out_dir}/reference/kallisto
-    mkdir -p {config.out_dir}/reference
-    [ -s "{config.kallisto_index}" ] || { echo "ERROR: config.kallisto_index missing or empty: {config.kallisto_index}" >&2; exit 1; }
-    KALLISTO_INDEX_ABS=$(cd "$(dirname "{config.kallisto_index}")" && pwd)/$(basename "{config.kallisto_index}")
-    ln -s "$KALLISTO_INDEX_ABS" {config.out_dir}/reference/kallisto
+    SRC_CAN=$(stage_canonical "{config.kallisto_index}") || { echo "ERROR: could not resolve config.kallisto_index: {config.kallisto_index}" >&2; exit 1; }
+    SRC_LINK=$(stage_logical_abs "{config.kallisto_index}") || { echo "ERROR: could not resolve {config.kallisto_index}: {config.kallisto_index}" >&2; exit 1; }
+    TGT_CAN=$(stage_canonical "$TARGET") || { echo "ERROR: could not resolve staged output path: $TARGET" >&2; exit 1; }
+    [ -f "$SRC_CAN" ] && [ -s "$SRC_CAN" ] || { echo "ERROR: config.kallisto_index missing or empty: {config.kallisto_index}" >&2; exit 1; }
+    if [ "$SRC_CAN" = "$TGT_CAN" ]; then
+        exit 0
+    fi
+    case "$SRC_CAN" in
+        "$TGT_CAN"/*) echo "ERROR: config.kallisto_index lies inside the declared output path; refusing to clean it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    case "$TGT_CAN" in
+        "$SRC_CAN"/*) echo "ERROR: config.kallisto_index contains the declared output path; refusing to clean inside it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    rm -rf "$TARGET"
+    ln -s "$SRC_LINK" "$TARGET"
     exit 0
 fi
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/kallisto_index.XXXXXX")
@@ -1330,6 +1415,7 @@ kallisto \\
 rm -rf {config.out_dir}/reference/kallisto
 mv "$SCRATCH/kallisto" {output[0]}
 """
+depends_on = ["kallisto_index_path_guard"]
 when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment"
 [rules.resources]
 threads = 6
@@ -1363,21 +1449,27 @@ OUTDIR={config.out_dir}/{config.pseudo_aligner}/{sample}
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/kallisto_quant.{sample}.XXXXXX")
 cleanup_kallisto_quant() { rm -rf "$SCRATCH"; }
 trap cleanup_kallisto_quant EXIT
+fail_kallisto_quant() {
+    echo "ERROR: $1" >&2
+    if [ -s "$SCRATCH/kallisto_quant.log" ]; then
+        echo "--- kallisto stderr (preserved before scratch cleanup) ---" >&2
+        cat "$SCRATCH/kallisto_quant.log" >&2
+    fi
+    exit "${2:-1}"
+}
 # Clear rule-owned per-sample outputs/logs before running so a rerun never
 # reuses stale files and the log is written synchronously (no tee append race).
 rm -rf "$OUTDIR"
 mkdir -p "$SCRATCH/quant"
-kallisto quant \\
-    --threads 12 \\
-    --index {input[2]} \\
-    --gtf {input[3]} \\
-    $STRANDED \\
-    -o "$SCRATCH/quant" \\
-    {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
-[ -s "$SCRATCH/quant/abundance.tsv" ] || { echo "ERROR: kallisto abundance.tsv missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/quant/abundance.h5" ] || { echo "ERROR: kallisto abundance.h5 missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/quant/run_info.json" ] || { echo "ERROR: kallisto run_info.json missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/kallisto_quant.log" ] || { echo "ERROR: kallisto quant log empty for {sample}" >&2; exit 1; }
+set +e
+kallisto quant --threads 12 --index {input[2]} --gtf {input[3]} $STRANDED -o "$SCRATCH/quant" {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
+KALLISTO_RC=$?
+set -e
+[ "$KALLISTO_RC" -eq 0 ] || fail_kallisto_quant "kallisto quant failed for {sample} (exit $KALLISTO_RC)" "$KALLISTO_RC"
+[ -s "$SCRATCH/quant/abundance.tsv" ] || fail_kallisto_quant "kallisto abundance.tsv missing for {sample}"
+[ -s "$SCRATCH/quant/abundance.h5" ] || fail_kallisto_quant "kallisto abundance.h5 missing for {sample}"
+[ -s "$SCRATCH/quant/run_info.json" ] || fail_kallisto_quant "kallisto run_info.json missing for {sample}"
+[ -s "$SCRATCH/kallisto_quant.log" ] || fail_kallisto_quant "kallisto quant log empty for {sample}"
 mkdir -p "$OUTDIR"
 mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
 
@@ -1415,21 +1507,27 @@ OUTDIR={config.out_dir}/{config.pseudo_aligner}/{sample}
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/kallisto_quant.{sample}.XXXXXX")
 cleanup_kallisto_quant() { rm -rf "$SCRATCH"; }
 trap cleanup_kallisto_quant EXIT
+fail_kallisto_quant() {
+    echo "ERROR: $1" >&2
+    if [ -s "$SCRATCH/kallisto_quant.log" ]; then
+        echo "--- kallisto stderr (preserved before scratch cleanup) ---" >&2
+        cat "$SCRATCH/kallisto_quant.log" >&2
+    fi
+    exit "${2:-1}"
+}
 # Clear rule-owned per-sample outputs/logs before running so a rerun never
 # reuses stale files and the log is written synchronously (no tee append race).
 rm -rf "$OUTDIR"
 mkdir -p "$SCRATCH/quant"
-kallisto quant \\
-    --threads 12 \\
-    --index {input[2]} \\
-    --gtf {input[3]} \\
-    $STRANDED \\
-    -o "$SCRATCH/quant" \\
-    {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
-[ -s "$SCRATCH/quant/abundance.tsv" ] || { echo "ERROR: kallisto abundance.tsv missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/quant/abundance.h5" ] || { echo "ERROR: kallisto abundance.h5 missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/quant/run_info.json" ] || { echo "ERROR: kallisto run_info.json missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/kallisto_quant.log" ] || { echo "ERROR: kallisto quant log empty for {sample}" >&2; exit 1; }
+set +e
+kallisto quant --threads 12 --index {input[2]} --gtf {input[3]} $STRANDED -o "$SCRATCH/quant" {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
+KALLISTO_RC=$?
+set -e
+[ "$KALLISTO_RC" -eq 0 ] || fail_kallisto_quant "kallisto quant failed for {sample} (exit $KALLISTO_RC)" "$KALLISTO_RC"
+[ -s "$SCRATCH/quant/abundance.tsv" ] || fail_kallisto_quant "kallisto abundance.tsv missing for {sample}"
+[ -s "$SCRATCH/quant/abundance.h5" ] || fail_kallisto_quant "kallisto abundance.h5 missing for {sample}"
+[ -s "$SCRATCH/quant/run_info.json" ] || fail_kallisto_quant "kallisto run_info.json missing for {sample}"
+[ -s "$SCRATCH/kallisto_quant.log" ] || fail_kallisto_quant "kallisto quant log empty for {sample}"
 mkdir -p "$OUTDIR"
 mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
 
@@ -1467,21 +1565,27 @@ OUTDIR={config.out_dir}/{config.pseudo_aligner}/{sample}
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/kallisto_quant.{sample}.XXXXXX")
 cleanup_kallisto_quant() { rm -rf "$SCRATCH"; }
 trap cleanup_kallisto_quant EXIT
+fail_kallisto_quant() {
+    echo "ERROR: $1" >&2
+    if [ -s "$SCRATCH/kallisto_quant.log" ]; then
+        echo "--- kallisto stderr (preserved before scratch cleanup) ---" >&2
+        cat "$SCRATCH/kallisto_quant.log" >&2
+    fi
+    exit "${2:-1}"
+}
 # Clear rule-owned per-sample outputs/logs before running so a rerun never
 # reuses stale files and the log is written synchronously (no tee append race).
 rm -rf "$OUTDIR"
 mkdir -p "$SCRATCH/quant"
-kallisto quant \\
-    --threads 12 \\
-    --index {input[2]} \\
-    --gtf {input[3]} \\
-    $STRANDED \\
-    -o "$SCRATCH/quant" \\
-    {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
-[ -s "$SCRATCH/quant/abundance.tsv" ] || { echo "ERROR: kallisto abundance.tsv missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/quant/abundance.h5" ] || { echo "ERROR: kallisto abundance.h5 missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/quant/run_info.json" ] || { echo "ERROR: kallisto run_info.json missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/kallisto_quant.log" ] || { echo "ERROR: kallisto quant log empty for {sample}" >&2; exit 1; }
+set +e
+kallisto quant --threads 12 --index {input[2]} --gtf {input[3]} $STRANDED -o "$SCRATCH/quant" {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
+KALLISTO_RC=$?
+set -e
+[ "$KALLISTO_RC" -eq 0 ] || fail_kallisto_quant "kallisto quant failed for {sample} (exit $KALLISTO_RC)" "$KALLISTO_RC"
+[ -s "$SCRATCH/quant/abundance.tsv" ] || fail_kallisto_quant "kallisto abundance.tsv missing for {sample}"
+[ -s "$SCRATCH/quant/abundance.h5" ] || fail_kallisto_quant "kallisto abundance.h5 missing for {sample}"
+[ -s "$SCRATCH/quant/run_info.json" ] || fail_kallisto_quant "kallisto run_info.json missing for {sample}"
+[ -s "$SCRATCH/kallisto_quant.log" ] || fail_kallisto_quant "kallisto quant log empty for {sample}"
 mkdir -p "$OUTDIR"
 mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
 
@@ -1519,21 +1623,27 @@ OUTDIR={config.out_dir}/{config.pseudo_aligner}/{sample}
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/kallisto_quant.{sample}.XXXXXX")
 cleanup_kallisto_quant() { rm -rf "$SCRATCH"; }
 trap cleanup_kallisto_quant EXIT
+fail_kallisto_quant() {
+    echo "ERROR: $1" >&2
+    if [ -s "$SCRATCH/kallisto_quant.log" ]; then
+        echo "--- kallisto stderr (preserved before scratch cleanup) ---" >&2
+        cat "$SCRATCH/kallisto_quant.log" >&2
+    fi
+    exit "${2:-1}"
+}
 # Clear rule-owned per-sample outputs/logs before running so a rerun never
 # reuses stale files and the log is written synchronously (no tee append race).
 rm -rf "$OUTDIR"
 mkdir -p "$SCRATCH/quant"
-kallisto quant \\
-    --threads 12 \\
-    --index {input[2]} \\
-    --gtf {input[3]} \\
-    $STRANDED \\
-    -o "$SCRATCH/quant" \\
-    {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
-[ -s "$SCRATCH/quant/abundance.tsv" ] || { echo "ERROR: kallisto abundance.tsv missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/quant/abundance.h5" ] || { echo "ERROR: kallisto abundance.h5 missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/quant/run_info.json" ] || { echo "ERROR: kallisto run_info.json missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/kallisto_quant.log" ] || { echo "ERROR: kallisto quant log empty for {sample}" >&2; exit 1; }
+set +e
+kallisto quant --threads 12 --index {input[2]} --gtf {input[3]} $STRANDED -o "$SCRATCH/quant" {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
+KALLISTO_RC=$?
+set -e
+[ "$KALLISTO_RC" -eq 0 ] || fail_kallisto_quant "kallisto quant failed for {sample} (exit $KALLISTO_RC)" "$KALLISTO_RC"
+[ -s "$SCRATCH/quant/abundance.tsv" ] || fail_kallisto_quant "kallisto abundance.tsv missing for {sample}"
+[ -s "$SCRATCH/quant/abundance.h5" ] || fail_kallisto_quant "kallisto abundance.h5 missing for {sample}"
+[ -s "$SCRATCH/quant/run_info.json" ] || fail_kallisto_quant "kallisto run_info.json missing for {sample}"
+[ -s "$SCRATCH/kallisto_quant.log" ] || fail_kallisto_quant "kallisto quant log empty for {sample}"
 mkdir -p "$OUTDIR"
 mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
 
@@ -1571,21 +1681,27 @@ OUTDIR={config.out_dir}/{config.pseudo_aligner}/{sample}
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/kallisto_quant.{sample}.XXXXXX")
 cleanup_kallisto_quant() { rm -rf "$SCRATCH"; }
 trap cleanup_kallisto_quant EXIT
+fail_kallisto_quant() {
+    echo "ERROR: $1" >&2
+    if [ -s "$SCRATCH/kallisto_quant.log" ]; then
+        echo "--- kallisto stderr (preserved before scratch cleanup) ---" >&2
+        cat "$SCRATCH/kallisto_quant.log" >&2
+    fi
+    exit "${2:-1}"
+}
 # Clear rule-owned per-sample outputs/logs before running so a rerun never
 # reuses stale files and the log is written synchronously (no tee append race).
 rm -rf "$OUTDIR"
 mkdir -p "$SCRATCH/quant"
-kallisto quant \\
-    --threads 12 \\
-    --index {input[2]} \\
-    --gtf {input[3]} \\
-    $STRANDED \\
-    -o "$SCRATCH/quant" \\
-    {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
-[ -s "$SCRATCH/quant/abundance.tsv" ] || { echo "ERROR: kallisto abundance.tsv missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/quant/abundance.h5" ] || { echo "ERROR: kallisto abundance.h5 missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/quant/run_info.json" ] || { echo "ERROR: kallisto run_info.json missing for {sample}" >&2; exit 1; }
-[ -s "$SCRATCH/kallisto_quant.log" ] || { echo "ERROR: kallisto quant log empty for {sample}" >&2; exit 1; }
+set +e
+kallisto quant --threads 12 --index {input[2]} --gtf {input[3]} $STRANDED -o "$SCRATCH/quant" {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
+KALLISTO_RC=$?
+set -e
+[ "$KALLISTO_RC" -eq 0 ] || fail_kallisto_quant "kallisto quant failed for {sample} (exit $KALLISTO_RC)" "$KALLISTO_RC"
+[ -s "$SCRATCH/quant/abundance.tsv" ] || fail_kallisto_quant "kallisto abundance.tsv missing for {sample}"
+[ -s "$SCRATCH/quant/abundance.h5" ] || fail_kallisto_quant "kallisto abundance.h5 missing for {sample}"
+[ -s "$SCRATCH/quant/run_info.json" ] || fail_kallisto_quant "kallisto run_info.json missing for {sample}"
+[ -s "$SCRATCH/kallisto_quant.log" ] || fail_kallisto_quant "kallisto quant log empty for {sample}"
 mkdir -p "$OUTDIR"
 mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
 

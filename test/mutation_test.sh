@@ -272,4 +272,102 @@ assert old in t
 p.write_text(t.replace(old, "# stale clearing removed\n", 1))
 '
 
-echo "  mutation_test PASS (23 mutations caught)"
+# 24. Staging rule removes target before self-path safety check (hisat2).
+run_mutation "staging_self_rm_hisat2" "test/audit_sweep_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+old = "    [ -d \"$SRC_CAN\" ] || { echo \"ERROR: config.hisat2_index is not a populated directory: {config.hisat2_index}\" >&2; exit 1; }\n    if [ \"$SRC_CAN\" = \"$TGT_CAN\" ]; then\n        exit 0\n    fi\n"
+new = old.replace("    if [ \"$SRC_CAN\" = \"$TGT_CAN\" ]; then", "    rm -rf \"$TARGET\"\n    if [ \"$SRC_CAN\" = \"$TGT_CAN\" ]; then", 1)
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 25. File staging rule removes target before self-path safety check (gene_bed).
+run_mutation "staging_file_rm_gene_bed" "test/audit_sweep_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+old = "    [ -f \"$SRC_CAN\" ] && [ -s \"$SRC_CAN\" ] || { echo \"ERROR: config.gene_bed missing or empty: {config.gene_bed}\" >&2; exit 1; }\n    if [ \"$SRC_CAN\" = \"$TGT_CAN\" ]; then\n        exit 0\n    fi\n"
+new = old.replace("    if [ \"$SRC_CAN\" = \"$TGT_CAN\" ]; then", "    rm -rf \"$TARGET\"\n    if [ \"$SRC_CAN\" = \"$TGT_CAN\" ]; then", 1)
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 26. Staging guard no longer rejects source/target overlap.
+run_mutation "staging_overlap_guard_bypassed" "test/audit_sweep_test.sh" '
+p = root / "scripts/check_staging_paths.py"
+t = p.read_text()
+old = "    if within(source, target) or within(target, source):"
+new = "    if False:"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 27. Kallisto failure diagnostics are no longer surfaced before scratch cleanup.
+run_mutation "kallisto_diagnostics_suppressed" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "        cat \"$SCRATCH/kallisto_quant.log\" >&2\n"
+assert old in t
+p.write_text(t.replace(old, "        :\n"))
+'
+
+# 28. strandedness_meta accepts unsupported metadata values as unstranded.
+run_mutation "strandedness_meta_invalid_accepts" "test/audit_sweep_test.sh" '
+p = root / "main.oxoflow"
+t = p.read_text()
+old = "    *) echo \"ERROR: unsupported strandedness for {sample}: $STRANDEDNESS (expected forward, reverse, unstranded or auto)\" >&2; exit 1 ;;"
+new = "    *) STRANDEDNESS=\"unstranded\" ;;"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 29. MultiQC resolve_strandedness accepts unsupported values as unstranded.
+run_mutation "resolve_strandedness_invalid_accepts" "test/audit_sweep_test.sh" '
+p = root / "scripts/multiqc_custom_content.py"
+t = p.read_text()
+old = "    raise SystemExit(\n        \"ERROR: unsupported strandedness %r (expected forward, reverse, unstranded or auto)\"\n        % (value,)\n    )"
+new = "    return \"unstranded\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 30. salmon_index drops the GENCODE --gencode flag.
+run_mutation "salmon_index_gencode_flag_dropped" "test/audit_sweep_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "    GENCODE_FLAG=\"--gencode\""
+new = "    GENCODE_FLAG=\"\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 31. gtf_additional reverts to featurecounts_group_type even for gencode=true.
+run_mutation "gtf_additional_gencode_reverted" "test/audit_sweep_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+old = "if [ \"{config.gencode}\" = \"true\" ]; then\n    BIOTYPE=\"gene_type\"\nelse\n    BIOTYPE=\"{config.featurecounts_group_type}\"\nfi"
+new = "BIOTYPE=\"{config.featurecounts_group_type}\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 32. transcript_fasta GENCODE branch no longer truncates | headers.
+run_mutation "transcript_fasta_gencode_truncation_dropped" "test/audit_sweep_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+old = "            *) cat \"$SRC_CAN\" | cut -d \"|\" -f1 > \"$SCRATCH/transcript.fa\" ;;"
+new = "            *) cat \"$SRC_CAN\" > \"$SCRATCH/transcript.fa\" ;;"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 33. Salmon pseudo rule drops the meta_info copy (all-variant matrix).
+run_mutation "salmon_pseudo_meta_copy_removed" "test/audit_sweep_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "cp {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json\n"
+assert old in t
+p.write_text(t.replace(old, "", 1))
+'
+
+echo "  mutation_test PASS (33 mutations caught)"

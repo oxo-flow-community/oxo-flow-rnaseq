@@ -628,8 +628,8 @@ mode=${STUB_KAL_MODE:-ok}
 run=${STUB_KAL_RUN:-1}
 if [ "$mode" = "fail" ]; then
     printf 'partial\n' > "$out/abundance.tsv"
-    echo "kallisto fail run $run" >&2
-    exit 1
+    echo "kallisto failure diagnostic run $run" >&2
+    exit 3
 fi
 if [ "$mode" = "empty" ]; then
     echo "kallisto empty run $run" >&2
@@ -728,6 +728,9 @@ while IFS= read -r rule; do
         rc=$?
         set -e
         [ "$rc" -ne 0 ] || fail "kallisto failure injection succeeded"
+        [ "$rc" -eq 3 ] || fail "kallisto failure exit code not preserved (got $rc)"
+        grep -F -q 'kallisto failure diagnostic run 3' "$W/run3.log" \
+            || fail "kallisto tool diagnostic was not surfaced on failure"
         [ ! -e "$W/results/kallisto/S1" ] || fail "kallisto failure left target outputs/debris"
         [ -z "$(find "$TMP/kal_tmp_$idx" -mindepth 1 -print -quit)" ] \
             || fail "kallisto scratch leaked on failure"
@@ -740,6 +743,8 @@ while IFS= read -r rule; do
         set -e
         [ "$rc" -ne 0 ] || fail "kallisto empty output unexpectedly succeeded"
         grep -F -q 'abundance.tsv missing' "$W/run4.log" || fail "kallisto empty-output error missing"
+        grep -F -q 'kallisto empty run 4' "$W/run4.log" \
+            || fail "kallisto stderr diagnostic not surfaced on empty-output failure"
         [ ! -e "$W/results/kallisto/S1" ] || fail "kallisto empty-output left outputs"
     fi
     idx=$((idx + 1))

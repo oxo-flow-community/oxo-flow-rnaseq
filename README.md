@@ -185,7 +185,8 @@ Key points:
   so an explicit empty override (`gene_bed=`) selects the derive branch
   (empty-override support requires oxo-flow >= 0.18.2, #437).
 - **GENCODE references** (the dominant real-world annotation): set
-  `gencode=true` (it also implies `featurecounts_group_type=gene_type`).
+  `gencode=true` (featureCounts/biotype and transgenes use `gene_type` even
+  when `featurecounts_group_type` keeps its default).
   featureCounts/biotype grouping uses `-g gene_type`, `additional_fasta`
   transgenes use `gene_type`, the `transcript_fasta` derived from a GENCODE
   GTF gets its `|`-joined headers truncated automatically (upstream
@@ -199,9 +200,19 @@ Key points:
   `star_index=<dir>` at a directory containing `SAindex` — it is validated
   and symlinked in. `prepare_genome::star_index_path_guard` fails closed if
   the supplied path resolves to or overlaps the declared output directory, so
-  a supplied index (or a sentinel inside it) is never cleaned away. The same
-  applies to the other branch indexes (`hisat2_index`, `rsem_index`,
-  `salmon_index`, `bowtie2_index`, `kallisto_index`).
+  a supplied index (or a sentinel inside it) is never cleaned away.
+- **Every user-supplied staging path has an output-less preflight ownership
+  guard** (`*_path_guard`) that canonicalizes source/target and fails closed
+  before cleanup when the configured path is missing/wrong-typed, resolves to
+  the declared output path, or overlaps it (source inside target or target
+  inside source). This covers the other branch indexes (`hisat2_index`,
+  `bowtie2_index`, `rsem_index`, `salmon_index`, `kallisto_index`),
+  `bbsplit_index`, `sortmerna_index`, `gene_bed`, `chrom_sizes`, and
+  `transcript_fasta`. Directory/file staging whose source already resolves to
+  the valid declared target is left untouched (no self-symlink); archive
+  extraction or GENCODE in-place preprocessing of a source equal to the target
+  fails closed. Rule shells repeat the canonical containment/no-op checks as
+  defense in depth.
 - **Per-sample metadata** (e.g. `strandedness`) goes in a TSV referenced by
   `[workflow] metadata_file = "meta.tsv"` — first column = sample id,
   additional columns become `{meta.<column>}` values. This is a
