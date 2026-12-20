@@ -59,9 +59,9 @@ p.write_text(t.replace(old, new, 1))
 run_mutation "star_index_no_stale_cleanup" "test/star_index_test.sh" '
 p = root / "modules/prepare_genome.oxoflow"
 t = p.read_text()
-needle = "rm -rf {config.out_dir}/reference/star_index\nif [ -n"
+needle = "rm -rf \"$TARGET\"\nSCRATCH=$(mktemp"
 assert needle in t
-p.write_text(t.replace(needle, "if [ -n", 1))
+p.write_text(t.replace(needle, "SCRATCH=$(mktemp", 1))
 '
 
 # 4. STAR builder hardcodes the fixture genome instead of {input[0]}.
@@ -173,4 +173,201 @@ assert old in t
 p.write_text(t.replace(old, new, 1))
 '
 
-echo "  mutation_test PASS (13 mutations caught)"
+# 14. GENCODE featureCounts grouping reverted to featurecounts_group_type.
+run_mutation "gencode_featurecounts_group_reverted" "test/audit_fixes_test.sh" '
+p = root / "modules/bam_qc.oxoflow"
+t = p.read_text()
+old = "GROUP_TYPE=\"{config.featurecounts_group_type}\"\nif [ \"{config.gencode}\" = \"true\" ]; then\n    GROUP_TYPE=\"gene_type\"\nfi\n"
+new = "GROUP_TYPE=\"{config.featurecounts_group_type}\"\n"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 15. STAR rule returns to rm -rf before checking user-supplied source.
+run_mutation "star_index_rm_source_before_check" "test/audit_fixes_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+old = "mkdir -p {config.out_dir}/reference\nTARGET=\"{config.out_dir}/reference/star_index\""
+new = "mkdir -p {config.out_dir}/reference\nrm -rf \"{config.out_dir}/reference/star_index\"\nTARGET=\"{config.out_dir}/reference/star_index\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 16. MultiQC wrapper ignores per-sample metadata again.
+run_mutation "strandedness_ignore_per_sample" "test/audit_fixes_test.sh" '
+p = root / "scripts/multiqc_custom_content.py"
+t = p.read_text()
+old = "provided = resolve_strandedness(sample_strandedness.get(sid), args.strandedness)"
+new = "provided = resolve_strandedness(args.strandedness)"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 17. UMICollapse returns to hardcoded build _0 jar path.
+run_mutation "umi_hardcoded_jar_build" "test/audit_fixes_test.sh" '
+for rel in ("modules/alignment.oxoflow", "modules/quantification.oxoflow"):
+    p = root / rel
+    t = p.read_text()
+    old = "UMICOLLAPSE_JAR=$(find \"$UMICOLLAPSE_SHARE\" -maxdepth 2 -name umicollapse.jar -print -quit)"
+    new = "UMICOLLAPSE_JAR=$(dirname $(which umicollapse))/../share/umicollapse-1.1.0-0/umicollapse.jar"
+    assert old in t, rel
+    p.write_text(t.replace(old, new, 1))
+'
+
+# 18. UMICollapse accepts umitools-only unique/percentile with empty --algo.
+run_mutation "umi_accepts_unsupported_methods" "test/audit_fixes_test.sh" '
+for rel in ("modules/alignment.oxoflow", "modules/quantification.oxoflow"):
+    p = root / rel
+    t = p.read_text()
+    old = "    *) echo \"ERROR: umicollapse supports only umitools_grouping_method directional, adjacency or cluster (got: {config.umitools_grouping_method})\" >&2; exit 1 ;;"
+    new = "    unique|percentile) ALGO=\"\" ;;\n" + old
+    assert old in t, rel
+    p.write_text(t.replace(old, new, 1))
+'
+
+# 19. Salmon drops the *_meta_info.json copy in the alignment rule.
+run_mutation "salmon_meta_copy_removed" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "cp {config.out_dir}/{config.aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.aligner}/{sample}_meta_info.json\n"
+assert old in t
+p.write_text(t.replace(old, "", 1))
+'
+
+# 20. Kallisto stops clearing its per-sample output directory.
+run_mutation "kallisto_stale_clear_removed" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "rm -rf \"$OUTDIR\"\n"
+assert old in t
+p.write_text(t.replace(old, ":\n", 1))
+'
+
+# 21. Kallisto returns to asynchronous process-substitution log append.
+run_mutation "kallisto_async_log_reverted" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "2> \"$SCRATCH/kallisto_quant.log\""
+new = "2> >(tee -a \"$OUTDIR/kallisto_quant.log\" >&2)"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 22. StringTie ignores skip_alignment in its when gate.
+run_mutation "stringtie_skip_alignment_gate_removed" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "when = \"!config.skip_stringtie && !config.skip_alignment\""
+new = "when = \"!config.skip_stringtie\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 23. StringTie drops rule-scoped stale-output clearing.
+run_mutation "stringtie_stale_clear_removed" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "rm -f \"$OUTDIR/{sample}.transcripts.gtf\" \"$OUTDIR/{sample}.gene.abundance.txt\" \"$OUTDIR/{sample}.coverage.gtf\"\n"
+assert old in t
+p.write_text(t.replace(old, "# stale clearing removed\n", 1))
+'
+
+# 24. Staging rule removes target before self-path safety check (hisat2).
+run_mutation "staging_self_rm_hisat2" "test/audit_sweep_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+old = "    [ -d \"$SRC_CAN\" ] || { echo \"ERROR: config.hisat2_index is not a populated directory: {config.hisat2_index}\" >&2; exit 1; }\n    if [ \"$SRC_CAN\" = \"$TGT_CAN\" ]; then\n        exit 0\n    fi\n"
+new = old.replace("    if [ \"$SRC_CAN\" = \"$TGT_CAN\" ]; then", "    rm -rf \"$TARGET\"\n    if [ \"$SRC_CAN\" = \"$TGT_CAN\" ]; then", 1)
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 25. File staging rule removes target before self-path safety check (gene_bed).
+run_mutation "staging_file_rm_gene_bed" "test/audit_sweep_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+old = "    [ -f \"$SRC_CAN\" ] && [ -s \"$SRC_CAN\" ] || { echo \"ERROR: config.gene_bed missing or empty: {config.gene_bed}\" >&2; exit 1; }\n    if [ \"$SRC_CAN\" = \"$TGT_CAN\" ]; then\n        exit 0\n    fi\n"
+new = old.replace("    if [ \"$SRC_CAN\" = \"$TGT_CAN\" ]; then", "    rm -rf \"$TARGET\"\n    if [ \"$SRC_CAN\" = \"$TGT_CAN\" ]; then", 1)
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 26. Staging guard no longer rejects source/target overlap.
+run_mutation "staging_overlap_guard_bypassed" "test/audit_sweep_test.sh" '
+p = root / "scripts/check_staging_paths.py"
+t = p.read_text()
+old = "    if within(source, target) or within(target, source):"
+new = "    if False:"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 27. Kallisto failure diagnostics are no longer surfaced before scratch cleanup.
+run_mutation "kallisto_diagnostics_suppressed" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "        cat \"$SCRATCH/kallisto_quant.log\" >&2\n"
+assert old in t
+p.write_text(t.replace(old, "        :\n"))
+'
+
+# 28. strandedness_meta accepts unsupported metadata values as unstranded.
+run_mutation "strandedness_meta_invalid_accepts" "test/audit_sweep_test.sh" '
+p = root / "main.oxoflow"
+t = p.read_text()
+old = "    *) echo \"ERROR: unsupported strandedness for {sample}: $STRANDEDNESS (expected forward, reverse, unstranded or auto)\" >&2; exit 1 ;;"
+new = "    *) STRANDEDNESS=\"unstranded\" ;;"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 29. MultiQC resolve_strandedness accepts unsupported values as unstranded.
+run_mutation "resolve_strandedness_invalid_accepts" "test/audit_sweep_test.sh" '
+p = root / "scripts/multiqc_custom_content.py"
+t = p.read_text()
+old = "    raise SystemExit(\n        \"ERROR: unsupported strandedness %r (expected forward, reverse, unstranded or auto)\"\n        % (value,)\n    )"
+new = "    return \"unstranded\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 30. salmon_index drops the GENCODE --gencode flag.
+run_mutation "salmon_index_gencode_flag_dropped" "test/audit_sweep_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "    GENCODE_FLAG=\"--gencode\""
+new = "    GENCODE_FLAG=\"\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 31. gtf_additional reverts to featurecounts_group_type even for gencode=true.
+run_mutation "gtf_additional_gencode_reverted" "test/audit_sweep_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+old = "if [ \"{config.gencode}\" = \"true\" ]; then\n    BIOTYPE=\"gene_type\"\nelse\n    BIOTYPE=\"{config.featurecounts_group_type}\"\nfi"
+new = "BIOTYPE=\"{config.featurecounts_group_type}\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 32. transcript_fasta GENCODE branch no longer truncates | headers.
+run_mutation "transcript_fasta_gencode_truncation_dropped" "test/audit_sweep_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+old = "            *) cat \"$SRC_CAN\" | cut -d \"|\" -f1 > \"$SCRATCH/transcript.fa\" ;;"
+new = "            *) cat \"$SRC_CAN\" > \"$SCRATCH/transcript.fa\" ;;"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 33. Salmon pseudo rule drops the meta_info copy (all-variant matrix).
+run_mutation "salmon_pseudo_meta_copy_removed" "test/audit_sweep_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "cp {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json\n"
+assert old in t
+p.write_text(t.replace(old, "", 1))
+'
+
+echo "  mutation_test PASS (33 mutations caught)"

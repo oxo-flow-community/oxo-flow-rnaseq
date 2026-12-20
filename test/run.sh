@@ -159,6 +159,12 @@ bash test/fastq_gate_test.sh "$OXO"
 echo "==> Branch/config sweep: UMI knobs, contaminant guard, HISAT2 strand, MultiQC custom content, fail-closed scripts"
 bash test/branch_checks_test.sh "$OXO"
 
+echo "==> G1 audit-fix executed tests (gencode, STAR guard, strandedness, UMI, Salmon, Kallisto, StringTie)"
+bash test/audit_fixes_test.sh "$OXO"
+
+echo "==> Round-2 audit sweep: staging ownership guards, invalid strandedness, GENCODE branches, all Salmon failure copies"
+bash test/audit_sweep_test.sh "$OXO"
+
 echo "==> Mutation self-tests (each reintroduced defect must be caught)"
 bash test/mutation_test.sh "$OXO"
 

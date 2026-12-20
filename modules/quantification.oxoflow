@@ -34,6 +34,8 @@ output = [
     "{config.out_dir}/{config.aligner}/{sample}/quant.sf",
     "{config.out_dir}/{config.aligner}/{sample}/quant.genes.sf",
     "{config.out_dir}/{config.aligner}/{sample}/logs/salmon_quant.log",
+    "{config.out_dir}/{config.aligner}/{sample}_meta_info.json",
+    "{config.out_dir}/{config.aligner}/{sample}_lib_format_counts.json",
 ]
 shell = """
 set -euo pipefail
@@ -55,6 +57,10 @@ salmon quant \\
     -t {input[2]} \\
     -a {input[0]} \\
     -o {config.out_dir}/{config.aligner}/{sample}
+[ -s {config.out_dir}/{config.aligner}/{sample}/aux_info/meta_info.json ] || { echo "ERROR: Salmon meta_info.json missing for {sample}" >&2; exit 1; }
+[ -s {config.out_dir}/{config.aligner}/{sample}/lib_format_counts.json ] || { echo "ERROR: Salmon lib_format_counts.json missing for {sample}" >&2; exit 1; }
+cp {config.out_dir}/{config.aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.aligner}/{sample}_meta_info.json
+cp {config.out_dir}/{config.aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.aligner}/{sample}_lib_format_counts.json
 """
 when = "config.aligner == 'star_salmon' && !config.skip_alignment && !config.with_umi"
 [rules.resources]
@@ -84,6 +90,8 @@ output = [
     "{config.out_dir}/{config.aligner}/{sample}/quant.sf",
     "{config.out_dir}/{config.aligner}/{sample}/quant.genes.sf",
     "{config.out_dir}/{config.aligner}/{sample}/logs/salmon_quant.log",
+    "{config.out_dir}/{config.aligner}/{sample}_meta_info.json",
+    "{config.out_dir}/{config.aligner}/{sample}_lib_format_counts.json",
 ]
 shell = """
 set -euo pipefail
@@ -105,6 +113,10 @@ salmon quant \\
     -t {input[2]} \\
     -a {input[0]} \\
     -o {config.out_dir}/{config.aligner}/{sample}
+[ -s {config.out_dir}/{config.aligner}/{sample}/aux_info/meta_info.json ] || { echo "ERROR: Salmon meta_info.json missing for {sample}" >&2; exit 1; }
+[ -s {config.out_dir}/{config.aligner}/{sample}/lib_format_counts.json ] || { echo "ERROR: Salmon lib_format_counts.json missing for {sample}" >&2; exit 1; }
+cp {config.out_dir}/{config.aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.aligner}/{sample}_meta_info.json
+cp {config.out_dir}/{config.aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.aligner}/{sample}_lib_format_counts.json
 """
 when = "config.aligner == 'bowtie2_salmon' && !config.skip_alignment && !config.with_umi"
 [rules.resources]
@@ -286,9 +298,17 @@ output = [
     "{config.out_dir}/{config.aligner}/stringtie/{sample}.gene.abundance.txt",
     "{config.out_dir}/{config.aligner}/stringtie/{sample}.coverage.gtf",
 ]
-when = "!config.skip_stringtie"
+when = "!config.skip_stringtie && !config.skip_alignment"
 shell = """
 set -euo pipefail
+OUTDIR={config.out_dir}/{config.aligner}/stringtie
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/stringtie.{sample}.XXXXXX")
+cleanup_stringtie() { rm -rf "$SCRATCH"; }
+trap cleanup_stringtie EXIT
+# Clear all rule-scoped outputs/ballgown before running so a failed or rerun
+# attempt can never reuse stale artifacts and no sample writes in shared cwd.
+rm -f "$OUTDIR/{sample}.transcripts.gtf" "$OUTDIR/{sample}.gene.abundance.txt" "$OUTDIR/{sample}.coverage.gtf"
+rm -rf "$OUTDIR/{sample}.ballgown"
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
@@ -297,19 +317,19 @@ case "$STRANDEDNESS" in
     *) STRAND= ;;
 esac
 stringtie {input[0]} $STRAND -G {input[1]} \\
-    -o {sample}.transcripts.gtf \\
-    -A {sample}.gene.abundance.txt \\
-    -C {sample}.coverage.gtf \\
-    -b {sample}.ballgown \\
+    -o "$SCRATCH/{sample}.transcripts.gtf" \\
+    -A "$SCRATCH/{sample}.gene.abundance.txt" \\
+    -C "$SCRATCH/{sample}.coverage.gtf" \\
+    -b "$SCRATCH/{sample}.ballgown" \\
     -p 6 \\
     -v -e
-mkdir -p {config.out_dir}/{config.aligner}/stringtie
-# fresh-dir semantics: the previous attempt's ballgown dir makes the
-# mv fail with 'Directory not empty' on a re-run (shared workdir)
-rm -rf {config.out_dir}/{config.aligner}/stringtie/{sample}.ballgown
-mv {sample}.transcripts.gtf {sample}.gene.abundance.txt {sample}.coverage.gtf \\
-    {config.out_dir}/{config.aligner}/stringtie/
-mv {sample}.ballgown {config.out_dir}/{config.aligner}/stringtie/
+[ -s "$SCRATCH/{sample}.transcripts.gtf" ] || { echo "ERROR: stringtie transcripts.gtf missing for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.gene.abundance.txt" ] || { echo "ERROR: stringtie gene.abundance.txt missing for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.coverage.gtf" ] || { echo "ERROR: stringtie coverage.gtf missing for {sample}" >&2; exit 1; }
+[ -d "$SCRATCH/{sample}.ballgown" ] || { echo "ERROR: stringtie ballgown dir missing for {sample}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+mv "$SCRATCH/{sample}.transcripts.gtf" "$SCRATCH/{sample}.gene.abundance.txt" "$SCRATCH/{sample}.coverage.gtf" "$OUTDIR/"
+mv "$SCRATCH/{sample}.ballgown" "$OUTDIR/"
 """
 [rules.resources]
 threads = 6
@@ -632,18 +652,19 @@ output = [
 ]
 shell = """
 set -euo pipefail
-# Getting the umicollapse jar file like this because `umicollapse` is a Python wrapper script generated
-# by conda that allows to set the heap size (Xmx), but not the stack size (Xss).
-# `which` allows us to get the directory that contains `umicollapse`, independent of whether we
-# are in a container or conda environment.
-UMICOLLAPSE_JAR=$(dirname $(which umicollapse))/../share/umicollapse-1.1.0-0/umicollapse.jar
+# Locate the jar dynamically beside the conda wrapper (upstream UMICOLLAPSE
+# find idiom), so a solver-selected build (_0/_1/_2/...) works without
+# hardcoding a single build directory.
+UMICOLLAPSE_BIN=$(command -v umicollapse) || { echo "ERROR: umicollapse not found on PATH" >&2; exit 1; }
+UMICOLLAPSE_SHARE=$(cd "$(dirname "$UMICOLLAPSE_BIN")/../share" 2>/dev/null && pwd -P) || { echo "ERROR: umicollapse share directory not found beside $UMICOLLAPSE_BIN" >&2; exit 1; }
+UMICOLLAPSE_JAR=$(find "$UMICOLLAPSE_SHARE" -maxdepth 2 -name umicollapse.jar -print -quit)
+[ -n "$UMICOLLAPSE_JAR" ] && [ -s "$UMICOLLAPSE_JAR" ] || { echo "ERROR: umicollapse.jar not found under $UMICOLLAPSE_SHARE" >&2; exit 1; }
 XMX=$(( {effective_memory_mb} * 9 / 10 ))
 case "{config.umitools_grouping_method}" in
     directional) ALGO=dir ;;
     adjacency) ALGO=adj ;;
     cluster) ALGO=cc ;;
-    unique|percentile) ALGO="" ;;
-    *) echo "ERROR: unsupported umitools_grouping_method: {config.umitools_grouping_method}" >&2; exit 1 ;;
+    *) echo "ERROR: umicollapse supports only umitools_grouping_method directional, adjacency or cluster (got: {config.umitools_grouping_method})" >&2; exit 1 ;;
 esac
 UMI_SEP_FLAG=""
 if [ -n "{config.umitools_umi_separator}" ]; then UMI_SEP_FLAG="--umi-sep={config.umitools_umi_separator}"; fi
@@ -767,6 +788,8 @@ output = [
     "{config.out_dir}/{config.aligner}/{sample}/quant.sf",
     "{config.out_dir}/{config.aligner}/{sample}/quant.genes.sf",
     "{config.out_dir}/{config.aligner}/{sample}/logs/salmon_quant.log",
+    "{config.out_dir}/{config.aligner}/{sample}_meta_info.json",
+    "{config.out_dir}/{config.aligner}/{sample}_lib_format_counts.json",
 ]
 shell = """
 set -euo pipefail
@@ -788,6 +811,10 @@ salmon quant \\
     -t {input[2]} \\
     -a {input[0]} \\
     -o {config.out_dir}/{config.aligner}/{sample}
+[ -s {config.out_dir}/{config.aligner}/{sample}/aux_info/meta_info.json ] || { echo "ERROR: Salmon meta_info.json missing for {sample}" >&2; exit 1; }
+[ -s {config.out_dir}/{config.aligner}/{sample}/lib_format_counts.json ] || { echo "ERROR: Salmon lib_format_counts.json missing for {sample}" >&2; exit 1; }
+cp {config.out_dir}/{config.aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.aligner}/{sample}_meta_info.json
+cp {config.out_dir}/{config.aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.aligner}/{sample}_lib_format_counts.json
 """
 when = "(config.aligner == 'star_salmon' || config.aligner == 'bowtie2_salmon') && !config.skip_alignment && config.with_umi"
 [rules.resources]
@@ -805,6 +832,20 @@ conda = "envs/salmon.yaml"
 # ---------------------------------------------------------------------------
 
 [[rules]]
+name = "rsem_index_path_guard"
+description = "Preflight ownership guard for config.rsem_index: fail before any cleanup if the supplied path is missing or resolves to/overlaps the declared output path"
+when = "config.aligner == 'star_rsem' && !config.skip_alignment && config.rsem_index != ''"
+shell = """
+set -euo pipefail
+python3 scripts/check_staging_paths.py --source "{config.rsem_index}" --target "{config.out_dir}/reference/rsem_index" --kind dir --label config.rsem_index
+"""
+[rules.resources]
+threads = 1
+memory = "6G"
+[rules.environment]
+conda = "envs/python.yaml"
+
+[[rules]]
 name = "rsem_index"
 description = "Build RSEM index with STAR-compatible transcriptome references (nf-core RSEM_PREPAREREFERENCE, or symlink a user-supplied index)"
 input = [
@@ -814,11 +855,25 @@ input = [
 output = ["{config.out_dir}/reference/rsem_index"]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
+TARGET="{config.out_dir}/reference/rsem_index"
 if [ -n "{config.rsem_index}" ]; then
-    rm -rf {config.out_dir}/reference/rsem_index
     mkdir -p {config.out_dir}/reference
-    RSEM_INDEX_ABS=$(cd "{config.rsem_index}" && pwd)
-    ln -s "$RSEM_INDEX_ABS" {config.out_dir}/reference/rsem_index
+    SRC_CAN=$(stage_canonical "{config.rsem_index}") || { echo "ERROR: could not resolve config.rsem_index: {config.rsem_index}" >&2; exit 1; }
+    SRC_LINK=$(stage_logical_abs "{config.rsem_index}") || { echo "ERROR: could not resolve {config.rsem_index}: {config.rsem_index}" >&2; exit 1; }
+    TGT_CAN=$(stage_canonical "$TARGET") || { echo "ERROR: could not resolve staged output path: $TARGET" >&2; exit 1; }
+    [ -d "$SRC_CAN" ] || { echo "ERROR: config.rsem_index is not a populated directory: {config.rsem_index}" >&2; exit 1; }
+    if [ "$SRC_CAN" = "$TGT_CAN" ]; then
+        exit 0
+    fi
+    case "$SRC_CAN" in
+        "$TGT_CAN"/*) echo "ERROR: config.rsem_index lies inside the declared output path; refusing to clean it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    case "$TGT_CAN" in
+        "$SRC_CAN"/*) echo "ERROR: config.rsem_index contains the declared output path; refusing to clean inside it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    rm -rf "$TARGET"
+    ln -s "$SRC_LINK" "$TARGET"
     exit 0
 fi
 rm -rf rsem {config.out_dir}/reference/rsem_index
@@ -827,6 +882,7 @@ rsem-prepare-reference --gtf {input[1]} --num-threads 12 {input[0]} rsem/genome
 mv rsem {output[0]}
 [ -d {output[0]} ] && [ -n "$(ls -A {output[0]})" ] || { echo "ERROR: rsem-prepare-reference produced no index files" >&2; exit 1; }
 """
+depends_on = ["rsem_index_path_guard"]
 when = "config.aligner == 'star_rsem' && !config.skip_alignment"
 [rules.resources]
 threads = 12
@@ -1220,6 +1276,20 @@ conda = "envs/deseq2.yaml"
 # ---------------------------------------------------------------------------
 
 [[rules]]
+name = "salmon_index_path_guard"
+description = "Preflight ownership guard for config.salmon_index: fail before any cleanup if the supplied path is missing or resolves to/overlaps the declared output path"
+when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.salmon_index != ''"
+shell = """
+set -euo pipefail
+python3 scripts/check_staging_paths.py --source "{config.salmon_index}" --target "{config.out_dir}/reference/salmon_index" --kind dir --label config.salmon_index
+"""
+[rules.resources]
+threads = 1
+memory = "6G"
+[rules.environment]
+conda = "envs/python.yaml"
+
+[[rules]]
 name = "salmon_index"
 description = "Build Salmon index with decoys from the genome FASTA (nf-core SALMON_INDEX, or symlink a user-supplied index)"
 input = [
@@ -1229,11 +1299,25 @@ input = [
 output = ["{config.out_dir}/reference/salmon_index"]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
+TARGET="{config.out_dir}/reference/salmon_index"
 if [ -n "{config.salmon_index}" ]; then
-    rm -rf {config.out_dir}/reference/salmon_index
     mkdir -p {config.out_dir}/reference
-    SALMON_INDEX_ABS=$(cd "{config.salmon_index}" && pwd)
-    ln -s "$SALMON_INDEX_ABS" {config.out_dir}/reference/salmon_index
+    SRC_CAN=$(stage_canonical "{config.salmon_index}") || { echo "ERROR: could not resolve config.salmon_index: {config.salmon_index}" >&2; exit 1; }
+    SRC_LINK=$(stage_logical_abs "{config.salmon_index}") || { echo "ERROR: could not resolve {config.salmon_index}: {config.salmon_index}" >&2; exit 1; }
+    TGT_CAN=$(stage_canonical "$TARGET") || { echo "ERROR: could not resolve staged output path: $TARGET" >&2; exit 1; }
+    [ -d "$SRC_CAN" ] || { echo "ERROR: config.salmon_index is not a populated directory: {config.salmon_index}" >&2; exit 1; }
+    if [ "$SRC_CAN" = "$TGT_CAN" ]; then
+        exit 0
+    fi
+    case "$SRC_CAN" in
+        "$TGT_CAN"/*) echo "ERROR: config.salmon_index lies inside the declared output path; refusing to clean it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    case "$TGT_CAN" in
+        "$SRC_CAN"/*) echo "ERROR: config.salmon_index contains the declared output path; refusing to clean inside it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    rm -rf "$TARGET"
+    ln -s "$SRC_LINK" "$TARGET"
     exit 0
 fi
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/salmon_index.XXXXXX")
@@ -1242,15 +1326,21 @@ mkdir -p {config.out_dir}/reference
 grep '^>' {input[1]} | cut -d ' ' -f 1 | cut -d $'\\t' -f 1 | sed 's/>//g' > "$SCRATCH/decoys.txt"
 [ -s "$SCRATCH/decoys.txt" ] || { echo "ERROR: no genome decoy sequences found in {input[1]}" >&2; exit 1; }
 cat {input[0]} {input[1]} > "$SCRATCH/gentrome.fa"
+GENCODE_FLAG=""
+if [ "{config.gencode}" = "true" ]; then
+    GENCODE_FLAG="--gencode"
+fi
 salmon index \\
     --threads 6 \\
     -t "$SCRATCH/gentrome.fa" \\
     -d "$SCRATCH/decoys.txt" \\
+    $GENCODE_FLAG \\
     -i "$SCRATCH/salmon"
 [ -n "$(ls -A "$SCRATCH/salmon")" ] || { echo "ERROR: salmon index produced no index files" >&2; exit 1; }
 rm -rf {config.out_dir}/reference/salmon_index
 mv "$SCRATCH/salmon" {output[0]}
 """
+depends_on = ["salmon_index_path_guard"]
 when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment"
 [rules.resources]
 threads = 6
@@ -1272,18 +1362,45 @@ conda = "envs/salmon.yaml"
 # ---------------------------------------------------------------------------
 
 [[rules]]
+name = "kallisto_index_path_guard"
+description = "Preflight ownership guard for config.kallisto_index: fail before any cleanup if the supplied path is missing or resolves to/overlaps the declared output path"
+when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.kallisto_index != ''"
+shell = """
+set -euo pipefail
+python3 scripts/check_staging_paths.py --source "{config.kallisto_index}" --target "{config.out_dir}/reference/kallisto" --kind file --label config.kallisto_index
+"""
+[rules.resources]
+threads = 1
+memory = "6G"
+[rules.environment]
+conda = "envs/python.yaml"
+
+[[rules]]
 name = "kallisto_index"
 description = "Build Kallisto index from the transcript FASTA (nf-core KALLISTO_INDEX, -k from pseudo_aligner_kmer_size, or symlink a user-supplied index)"
 input = ["{config.out_dir}/reference/transcripts.fa"]
 output = ["{config.out_dir}/reference/kallisto"]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
+mkdir -p {config.out_dir}/reference
+TARGET="{config.out_dir}/reference/kallisto"
 if [ -n "{config.kallisto_index}" ]; then
-    rm -rf {config.out_dir}/reference/kallisto
-    mkdir -p {config.out_dir}/reference
-    [ -s "{config.kallisto_index}" ] || { echo "ERROR: config.kallisto_index missing or empty: {config.kallisto_index}" >&2; exit 1; }
-    KALLISTO_INDEX_ABS=$(cd "$(dirname "{config.kallisto_index}")" && pwd)/$(basename "{config.kallisto_index}")
-    ln -s "$KALLISTO_INDEX_ABS" {config.out_dir}/reference/kallisto
+    SRC_CAN=$(stage_canonical "{config.kallisto_index}") || { echo "ERROR: could not resolve config.kallisto_index: {config.kallisto_index}" >&2; exit 1; }
+    SRC_LINK=$(stage_logical_abs "{config.kallisto_index}") || { echo "ERROR: could not resolve {config.kallisto_index}: {config.kallisto_index}" >&2; exit 1; }
+    TGT_CAN=$(stage_canonical "$TARGET") || { echo "ERROR: could not resolve staged output path: $TARGET" >&2; exit 1; }
+    [ -f "$SRC_CAN" ] && [ -s "$SRC_CAN" ] || { echo "ERROR: config.kallisto_index missing or empty: {config.kallisto_index}" >&2; exit 1; }
+    if [ "$SRC_CAN" = "$TGT_CAN" ]; then
+        exit 0
+    fi
+    case "$SRC_CAN" in
+        "$TGT_CAN"/*) echo "ERROR: config.kallisto_index lies inside the declared output path; refusing to clean it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    case "$TGT_CAN" in
+        "$SRC_CAN"/*) echo "ERROR: config.kallisto_index contains the declared output path; refusing to clean inside it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    rm -rf "$TARGET"
+    ln -s "$SRC_LINK" "$TARGET"
     exit 0
 fi
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/kallisto_index.XXXXXX")
@@ -1298,6 +1415,7 @@ kallisto \\
 rm -rf {config.out_dir}/reference/kallisto
 mv "$SCRATCH/kallisto" {output[0]}
 """
+depends_on = ["kallisto_index_path_guard"]
 when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment"
 [rules.resources]
 threads = 6
@@ -1327,14 +1445,34 @@ STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 if [ "$STRANDEDNESS" = "forward" ]; then STRANDED="--fr-stranded"; fi
 if [ "$STRANDEDNESS" = "reverse" ]; then STRANDED="--rf-stranded"; fi
-mkdir -p {config.out_dir}/{config.pseudo_aligner}/{sample}
-kallisto quant \\
-    --threads 12 \\
-    --index {input[2]} \\
-    --gtf {input[3]} \\
-    $STRANDED \\
-    -o {config.out_dir}/{config.pseudo_aligner}/{sample} \\
-    {input[0]} {input[1]} 2> >(tee -a {config.out_dir}/{config.pseudo_aligner}/{sample}/kallisto_quant.log >&2)
+OUTDIR={config.out_dir}/{config.pseudo_aligner}/{sample}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/kallisto_quant.{sample}.XXXXXX")
+cleanup_kallisto_quant() { rm -rf "$SCRATCH"; }
+trap cleanup_kallisto_quant EXIT
+fail_kallisto_quant() {
+    echo "ERROR: $1" >&2
+    if [ -s "$SCRATCH/kallisto_quant.log" ]; then
+        echo "--- kallisto stderr (preserved before scratch cleanup) ---" >&2
+        cat "$SCRATCH/kallisto_quant.log" >&2
+    fi
+    exit "${2:-1}"
+}
+# Clear rule-owned per-sample outputs/logs before running so a rerun never
+# reuses stale files and the log is written synchronously (no tee append race).
+rm -rf "$OUTDIR"
+mkdir -p "$SCRATCH/quant"
+set +e
+kallisto quant --threads 12 --index {input[2]} --gtf {input[3]} $STRANDED -o "$SCRATCH/quant" {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
+KALLISTO_RC=$?
+set -e
+[ "$KALLISTO_RC" -eq 0 ] || fail_kallisto_quant "kallisto quant failed for {sample} (exit $KALLISTO_RC)" "$KALLISTO_RC"
+[ -s "$SCRATCH/quant/abundance.tsv" ] || fail_kallisto_quant "kallisto abundance.tsv missing for {sample}"
+[ -s "$SCRATCH/quant/abundance.h5" ] || fail_kallisto_quant "kallisto abundance.h5 missing for {sample}"
+[ -s "$SCRATCH/quant/run_info.json" ] || fail_kallisto_quant "kallisto run_info.json missing for {sample}"
+[ -s "$SCRATCH/kallisto_quant.log" ] || fail_kallisto_quant "kallisto quant log empty for {sample}"
+mkdir -p "$OUTDIR"
+mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
+
 """
 when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.skip_bbsplit && !config.remove_ribo_rna"
 [rules.resources]
@@ -1365,14 +1503,34 @@ STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 if [ "$STRANDEDNESS" = "forward" ]; then STRANDED="--fr-stranded"; fi
 if [ "$STRANDEDNESS" = "reverse" ]; then STRANDED="--rf-stranded"; fi
-mkdir -p {config.out_dir}/{config.pseudo_aligner}/{sample}
-kallisto quant \\
-    --threads 12 \\
-    --index {input[2]} \\
-    --gtf {input[3]} \\
-    $STRANDED \\
-    -o {config.out_dir}/{config.pseudo_aligner}/{sample} \\
-    {input[0]} {input[1]} 2> >(tee -a {config.out_dir}/{config.pseudo_aligner}/{sample}/kallisto_quant.log >&2)
+OUTDIR={config.out_dir}/{config.pseudo_aligner}/{sample}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/kallisto_quant.{sample}.XXXXXX")
+cleanup_kallisto_quant() { rm -rf "$SCRATCH"; }
+trap cleanup_kallisto_quant EXIT
+fail_kallisto_quant() {
+    echo "ERROR: $1" >&2
+    if [ -s "$SCRATCH/kallisto_quant.log" ]; then
+        echo "--- kallisto stderr (preserved before scratch cleanup) ---" >&2
+        cat "$SCRATCH/kallisto_quant.log" >&2
+    fi
+    exit "${2:-1}"
+}
+# Clear rule-owned per-sample outputs/logs before running so a rerun never
+# reuses stale files and the log is written synchronously (no tee append race).
+rm -rf "$OUTDIR"
+mkdir -p "$SCRATCH/quant"
+set +e
+kallisto quant --threads 12 --index {input[2]} --gtf {input[3]} $STRANDED -o "$SCRATCH/quant" {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
+KALLISTO_RC=$?
+set -e
+[ "$KALLISTO_RC" -eq 0 ] || fail_kallisto_quant "kallisto quant failed for {sample} (exit $KALLISTO_RC)" "$KALLISTO_RC"
+[ -s "$SCRATCH/quant/abundance.tsv" ] || fail_kallisto_quant "kallisto abundance.tsv missing for {sample}"
+[ -s "$SCRATCH/quant/abundance.h5" ] || fail_kallisto_quant "kallisto abundance.h5 missing for {sample}"
+[ -s "$SCRATCH/quant/run_info.json" ] || fail_kallisto_quant "kallisto run_info.json missing for {sample}"
+[ -s "$SCRATCH/kallisto_quant.log" ] || fail_kallisto_quant "kallisto quant log empty for {sample}"
+mkdir -p "$OUTDIR"
+mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
+
 """
 when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && !config.skip_bbsplit && !config.remove_ribo_rna"
 [rules.resources]
@@ -1403,14 +1561,34 @@ STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 if [ "$STRANDEDNESS" = "forward" ]; then STRANDED="--fr-stranded"; fi
 if [ "$STRANDEDNESS" = "reverse" ]; then STRANDED="--rf-stranded"; fi
-mkdir -p {config.out_dir}/{config.pseudo_aligner}/{sample}
-kallisto quant \\
-    --threads 12 \\
-    --index {input[2]} \\
-    --gtf {input[3]} \\
-    $STRANDED \\
-    -o {config.out_dir}/{config.pseudo_aligner}/{sample} \\
-    {input[0]} {input[1]} 2> >(tee -a {config.out_dir}/{config.pseudo_aligner}/{sample}/kallisto_quant.log >&2)
+OUTDIR={config.out_dir}/{config.pseudo_aligner}/{sample}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/kallisto_quant.{sample}.XXXXXX")
+cleanup_kallisto_quant() { rm -rf "$SCRATCH"; }
+trap cleanup_kallisto_quant EXIT
+fail_kallisto_quant() {
+    echo "ERROR: $1" >&2
+    if [ -s "$SCRATCH/kallisto_quant.log" ]; then
+        echo "--- kallisto stderr (preserved before scratch cleanup) ---" >&2
+        cat "$SCRATCH/kallisto_quant.log" >&2
+    fi
+    exit "${2:-1}"
+}
+# Clear rule-owned per-sample outputs/logs before running so a rerun never
+# reuses stale files and the log is written synchronously (no tee append race).
+rm -rf "$OUTDIR"
+mkdir -p "$SCRATCH/quant"
+set +e
+kallisto quant --threads 12 --index {input[2]} --gtf {input[3]} $STRANDED -o "$SCRATCH/quant" {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
+KALLISTO_RC=$?
+set -e
+[ "$KALLISTO_RC" -eq 0 ] || fail_kallisto_quant "kallisto quant failed for {sample} (exit $KALLISTO_RC)" "$KALLISTO_RC"
+[ -s "$SCRATCH/quant/abundance.tsv" ] || fail_kallisto_quant "kallisto abundance.tsv missing for {sample}"
+[ -s "$SCRATCH/quant/abundance.h5" ] || fail_kallisto_quant "kallisto abundance.h5 missing for {sample}"
+[ -s "$SCRATCH/quant/run_info.json" ] || fail_kallisto_quant "kallisto run_info.json missing for {sample}"
+[ -s "$SCRATCH/kallisto_quant.log" ] || fail_kallisto_quant "kallisto quant log empty for {sample}"
+mkdir -p "$OUTDIR"
+mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
+
 """
 when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna'"
 [rules.resources]
@@ -1441,14 +1619,34 @@ STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 if [ "$STRANDEDNESS" = "forward" ]; then STRANDED="--fr-stranded"; fi
 if [ "$STRANDEDNESS" = "reverse" ]; then STRANDED="--rf-stranded"; fi
-mkdir -p {config.out_dir}/{config.pseudo_aligner}/{sample}
-kallisto quant \\
-    --threads 12 \\
-    --index {input[2]} \\
-    --gtf {input[3]} \\
-    $STRANDED \\
-    -o {config.out_dir}/{config.pseudo_aligner}/{sample} \\
-    {input[0]} {input[1]} 2> >(tee -a {config.out_dir}/{config.pseudo_aligner}/{sample}/kallisto_quant.log >&2)
+OUTDIR={config.out_dir}/{config.pseudo_aligner}/{sample}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/kallisto_quant.{sample}.XXXXXX")
+cleanup_kallisto_quant() { rm -rf "$SCRATCH"; }
+trap cleanup_kallisto_quant EXIT
+fail_kallisto_quant() {
+    echo "ERROR: $1" >&2
+    if [ -s "$SCRATCH/kallisto_quant.log" ]; then
+        echo "--- kallisto stderr (preserved before scratch cleanup) ---" >&2
+        cat "$SCRATCH/kallisto_quant.log" >&2
+    fi
+    exit "${2:-1}"
+}
+# Clear rule-owned per-sample outputs/logs before running so a rerun never
+# reuses stale files and the log is written synchronously (no tee append race).
+rm -rf "$OUTDIR"
+mkdir -p "$SCRATCH/quant"
+set +e
+kallisto quant --threads 12 --index {input[2]} --gtf {input[3]} $STRANDED -o "$SCRATCH/quant" {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
+KALLISTO_RC=$?
+set -e
+[ "$KALLISTO_RC" -eq 0 ] || fail_kallisto_quant "kallisto quant failed for {sample} (exit $KALLISTO_RC)" "$KALLISTO_RC"
+[ -s "$SCRATCH/quant/abundance.tsv" ] || fail_kallisto_quant "kallisto abundance.tsv missing for {sample}"
+[ -s "$SCRATCH/quant/abundance.h5" ] || fail_kallisto_quant "kallisto abundance.h5 missing for {sample}"
+[ -s "$SCRATCH/quant/run_info.json" ] || fail_kallisto_quant "kallisto run_info.json missing for {sample}"
+[ -s "$SCRATCH/kallisto_quant.log" ] || fail_kallisto_quant "kallisto quant log empty for {sample}"
+mkdir -p "$OUTDIR"
+mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
+
 """
 when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2'"
 [rules.resources]
@@ -1479,14 +1677,34 @@ STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 if [ "$STRANDEDNESS" = "forward" ]; then STRANDED="--fr-stranded"; fi
 if [ "$STRANDEDNESS" = "reverse" ]; then STRANDED="--rf-stranded"; fi
-mkdir -p {config.out_dir}/{config.pseudo_aligner}/{sample}
-kallisto quant \\
-    --threads 12 \\
-    --index {input[2]} \\
-    --gtf {input[3]} \\
-    $STRANDED \\
-    -o {config.out_dir}/{config.pseudo_aligner}/{sample} \\
-    {input[0]} {input[1]} 2> >(tee -a {config.out_dir}/{config.pseudo_aligner}/{sample}/kallisto_quant.log >&2)
+OUTDIR={config.out_dir}/{config.pseudo_aligner}/{sample}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/kallisto_quant.{sample}.XXXXXX")
+cleanup_kallisto_quant() { rm -rf "$SCRATCH"; }
+trap cleanup_kallisto_quant EXIT
+fail_kallisto_quant() {
+    echo "ERROR: $1" >&2
+    if [ -s "$SCRATCH/kallisto_quant.log" ]; then
+        echo "--- kallisto stderr (preserved before scratch cleanup) ---" >&2
+        cat "$SCRATCH/kallisto_quant.log" >&2
+    fi
+    exit "${2:-1}"
+}
+# Clear rule-owned per-sample outputs/logs before running so a rerun never
+# reuses stale files and the log is written synchronously (no tee append race).
+rm -rf "$OUTDIR"
+mkdir -p "$SCRATCH/quant"
+set +e
+kallisto quant --threads 12 --index {input[2]} --gtf {input[3]} $STRANDED -o "$SCRATCH/quant" {input[0]} {input[1]} 2> "$SCRATCH/kallisto_quant.log"
+KALLISTO_RC=$?
+set -e
+[ "$KALLISTO_RC" -eq 0 ] || fail_kallisto_quant "kallisto quant failed for {sample} (exit $KALLISTO_RC)" "$KALLISTO_RC"
+[ -s "$SCRATCH/quant/abundance.tsv" ] || fail_kallisto_quant "kallisto abundance.tsv missing for {sample}"
+[ -s "$SCRATCH/quant/abundance.h5" ] || fail_kallisto_quant "kallisto abundance.h5 missing for {sample}"
+[ -s "$SCRATCH/quant/run_info.json" ] || fail_kallisto_quant "kallisto run_info.json missing for {sample}"
+[ -s "$SCRATCH/kallisto_quant.log" ] || fail_kallisto_quant "kallisto quant log empty for {sample}"
+mkdir -p "$OUTDIR"
+mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
+
 """
 when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector'"
 [rules.resources]
@@ -1508,6 +1726,8 @@ output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.sf",
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.genes.sf",
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/logs/salmon_quant.log",
+    "{config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json",
+    "{config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json",
 ]
 shell = """
 set -euo pipefail
@@ -1529,6 +1749,10 @@ salmon quant \\
     --index {input[2]} \\
     -1 {input[0]} -2 {input[1]} \\
     -o {config.out_dir}/{config.pseudo_aligner}/{sample}
+[ -s {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json ] || { echo "ERROR: Salmon meta_info.json missing for {sample}" >&2; exit 1; }
+[ -s {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json ] || { echo "ERROR: Salmon lib_format_counts.json missing for {sample}" >&2; exit 1; }
+cp {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json
+cp {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json
 """
 when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.skip_bbsplit && !config.remove_ribo_rna"
 [rules.resources]
@@ -1550,6 +1774,8 @@ output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.sf",
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.genes.sf",
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/logs/salmon_quant.log",
+    "{config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json",
+    "{config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json",
 ]
 shell = """
 set -euo pipefail
@@ -1571,6 +1797,10 @@ salmon quant \\
     --index {input[2]} \\
     -1 {input[0]} -2 {input[1]} \\
     -o {config.out_dir}/{config.pseudo_aligner}/{sample}
+[ -s {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json ] || { echo "ERROR: Salmon meta_info.json missing for {sample}" >&2; exit 1; }
+[ -s {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json ] || { echo "ERROR: Salmon lib_format_counts.json missing for {sample}" >&2; exit 1; }
+cp {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json
+cp {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json
 """
 when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && !config.skip_bbsplit && !config.remove_ribo_rna"
 [rules.resources]
@@ -1592,6 +1822,8 @@ output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.sf",
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.genes.sf",
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/logs/salmon_quant.log",
+    "{config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json",
+    "{config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json",
 ]
 shell = """
 set -euo pipefail
@@ -1613,6 +1845,10 @@ salmon quant \\
     --index {input[2]} \\
     -1 {input[0]} -2 {input[1]} \\
     -o {config.out_dir}/{config.pseudo_aligner}/{sample}
+[ -s {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json ] || { echo "ERROR: Salmon meta_info.json missing for {sample}" >&2; exit 1; }
+[ -s {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json ] || { echo "ERROR: Salmon lib_format_counts.json missing for {sample}" >&2; exit 1; }
+cp {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json
+cp {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json
 """
 when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna'"
 [rules.resources]
@@ -1634,6 +1870,8 @@ output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.sf",
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.genes.sf",
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/logs/salmon_quant.log",
+    "{config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json",
+    "{config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json",
 ]
 shell = """
 set -euo pipefail
@@ -1655,6 +1893,10 @@ salmon quant \\
     --index {input[2]} \\
     -1 {input[0]} -2 {input[1]} \\
     -o {config.out_dir}/{config.pseudo_aligner}/{sample}
+[ -s {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json ] || { echo "ERROR: Salmon meta_info.json missing for {sample}" >&2; exit 1; }
+[ -s {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json ] || { echo "ERROR: Salmon lib_format_counts.json missing for {sample}" >&2; exit 1; }
+cp {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json
+cp {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json
 """
 when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2'"
 [rules.resources]
@@ -1676,6 +1918,8 @@ output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.sf",
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.genes.sf",
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/logs/salmon_quant.log",
+    "{config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json",
+    "{config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json",
 ]
 shell = """
 set -euo pipefail
@@ -1697,6 +1941,10 @@ salmon quant \\
     --index {input[2]} \\
     -1 {input[0]} -2 {input[1]} \\
     -o {config.out_dir}/{config.pseudo_aligner}/{sample}
+[ -s {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json ] || { echo "ERROR: Salmon meta_info.json missing for {sample}" >&2; exit 1; }
+[ -s {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json ] || { echo "ERROR: Salmon lib_format_counts.json missing for {sample}" >&2; exit 1; }
+cp {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json
+cp {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json
 """
 when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector'"
 [rules.resources]

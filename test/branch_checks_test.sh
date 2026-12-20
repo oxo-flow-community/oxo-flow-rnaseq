@@ -130,6 +130,8 @@ cat > "$TMP/bin/umicollapse" <<'STUB'
 exit 0
 STUB
 chmod +x "$TMP/bin/umicollapse"
+mkdir -p "$TMP/share/umicollapse-1.1.0-1"
+printf 'jar\n' > "$TMP/share/umicollapse-1.1.0-1/umicollapse.jar"
 cat > "$TMP/bin/java" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -318,13 +320,13 @@ echo "  tx2gene_rsem private scratch + stale cleanup + missing-input fail-closed
 printf 'kidx\n' > "$TMP/user_kallisto.idx"
 dry_json "$TMP/kidx.json" pseudo_aligner=kallisto kallisto_index="$TMP/user_kallisto.idx"
 cmd_for "$TMP/kidx.json" "quantification::kallisto_index" "$TMP/kidx.sh"
-W="$TMP/kidx_work"; mkdir -p "$W"
+W="$TMP/kidx_work"; mkdir -p "$W"; ln -sfn "$ROOT/scripts" "$W/scripts"
 ( cd "$W" && bash "$TMP/kidx.sh" ) > "$W/run.log" 2>&1 || { cat "$W/run.log" >&2; fail "kallisto_index user-file shell failed"; }
 [ "$(readlink "$W/results/reference/kallisto")" = "$TMP/user_kallisto.idx" ] || fail "kallisto user index not symlinked"
 mkdir -p "$TMP/user_salmon_idx" && printf 'sal\n' > "$TMP/user_salmon_idx/info.json"
 dry_json "$TMP/sidx.json" pseudo_aligner=salmon salmon_index="$TMP/user_salmon_idx"
 cmd_for "$TMP/sidx.json" "quantification::salmon_index" "$TMP/sidx.sh"
-W="$TMP/sidx_work"; mkdir -p "$W"
+W="$TMP/sidx_work"; mkdir -p "$W"; ln -sfn "$ROOT/scripts" "$W/scripts"
 ( cd "$W" && bash "$TMP/sidx.sh" ) > "$W/run.log" 2>&1 || { cat "$W/run.log" >&2; fail "salmon_index user-dir shell failed"; }
 [ "$(readlink "$W/results/reference/salmon_index")" = "$TMP/user_salmon_idx" ] || fail "salmon user index not symlinked"
 echo "  user-supplied kallisto file + salmon directory index staging PASS"

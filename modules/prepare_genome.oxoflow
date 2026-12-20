@@ -244,7 +244,22 @@ conda = "envs/python.yaml"
 # user changing config.fasta / config.gtf gets an index for THEIR reference
 # (including additional_fasta transgenes), not the shipped fixture index. A
 # non-empty config.star_index stages the user's pre-built directory (must
-# contain SAindex) instead of rebuilding.
+# contain SAindex) instead of rebuilding. An output-less preflight rule
+# rejects source/output collisions before star_index can clean its target.
+[[rules]]
+name = "star_index_path_guard"
+description = "Preflight STAR index source/output ownership guard: fail before star_index can clean a user-supplied source that resolves to or overlaps the declared output path"
+when = "(config.aligner == 'star_salmon' || config.aligner == 'star_rsem') && !config.skip_alignment && config.star_index != ''"
+shell = """
+set -euo pipefail
+python3 scripts/check_star_index_paths.py --source "{config.star_index}" --target "{config.out_dir}/reference/star_index"
+"""
+[rules.resources]
+threads = 1
+memory = "6G"
+[rules.environment]
+conda = "envs/python.yaml"
+
 [[rules]]
 name = "star_index"
 description = "Build the STAR index from the processed genome + GTF (nf-core STAR_GENOMEGENERATE, or stage a user-supplied index directory)"
@@ -253,17 +268,44 @@ input = [
     "{config.out_dir}/reference/gtf.processed.gtf",
 ]
 output = ["{config.out_dir}/reference/star_index"]
+depends_on = ["star_index_path_guard"]
 shell = """
 set -euo pipefail
 mkdir -p {config.out_dir}/reference
-rm -rf {config.out_dir}/reference/star_index
+TARGET="{config.out_dir}/reference/star_index"
 if [ -n "{config.star_index}" ]; then
-    [ -d "{config.star_index}" ] || { echo "ERROR: config.star_index is not a populated directory: {config.star_index}" >&2; exit 1; }
-    STAR_INDEX_ABS=$(cd "{config.star_index}" && pwd)
+    SRC="{config.star_index}"
+    [ -d "$SRC" ] || { echo "ERROR: config.star_index is not a populated directory: $SRC" >&2; exit 1; }
+    STAR_INDEX_ABS=$(cd "$SRC" && pwd -P)
+    if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
+        if [ -d "$TARGET" ]; then
+            TARGET_ABS=$(cd "$TARGET" && pwd -P)
+        else
+            TARGET_ABS=$(cd "$(dirname "$TARGET")" && pwd -P)/$(basename "$TARGET")
+        fi
+    else
+        TARGET_ABS=$(cd "$(dirname "$TARGET")" && pwd -P)/$(basename "$TARGET")
+    fi
+    if [ "$STAR_INDEX_ABS" = "$TARGET_ABS" ]; then
+        # The supplied index already lives at the declared output path: validate
+        # it and leave it untouched (never rm/relink the source as itself).
+        [ -s "$STAR_INDEX_ABS/SAindex" ] || { echo "ERROR: config.star_index lacks an SAindex file: $STAR_INDEX_ABS" >&2; exit 1; }
+        exit 0
+    fi
+    case "$STAR_INDEX_ABS" in
+        "$TARGET_ABS"/*) echo "ERROR: config.star_index lies inside the declared output path; refusing to clean it: $STAR_INDEX_ABS" >&2; exit 1 ;;
+    esac
+    case "$TARGET_ABS" in
+        "$STAR_INDEX_ABS"/*) echo "ERROR: config.star_index contains the declared output path; refusing to clean inside it: $STAR_INDEX_ABS" >&2; exit 1 ;;
+    esac
+    # External source validated as disjoint from the owned target path; only
+    # now may stale declared output be removed/staged.
+    rm -rf "$TARGET"
     [ -s "$STAR_INDEX_ABS/SAindex" ] || { echo "ERROR: config.star_index lacks an SAindex file: $STAR_INDEX_ABS" >&2; exit 1; }
-    ln -s "$STAR_INDEX_ABS" {config.out_dir}/reference/star_index
+    ln -s "$STAR_INDEX_ABS" "$TARGET"
     exit 0
 fi
+rm -rf "$TARGET"
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/star_index.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 STAR --runMode genomeGenerate --genomeDir "$SCRATCH" --genomeFastaFiles {input[0]} --sjdbGTFfile {input[1]} --runThreadN {effective_threads}
@@ -283,25 +325,51 @@ conda = "envs/star.yaml"
 # 12-column BED carries transcript ids; runs on any non-prokaryotic GTF
 # (prokaryotic CDS-only annotations are excluded, see README).
 [[rules]]
+name = "gene_bed_path_guard"
+description = "Preflight ownership guard for config.gene_bed: fail before any cleanup if the supplied path is missing or resolves to/overlaps the declared output path"
+when = "!config.skip_qc && config.gene_bed != ''"
+shell = """
+set -euo pipefail
+python3 scripts/check_staging_paths.py --source "{config.gene_bed}" --target "{config.out_dir}/reference/gene.bed" --kind file --label config.gene_bed
+"""
+[rules.resources]
+threads = 1
+memory = "6G"
+[rules.environment]
+conda = "envs/python.yaml"
+
+[[rules]]
 name = "gene_bed"
 description = "Derive the 12-column gene BED from the GTF with ea-utils gtf2bed (nf-core EAUTILS_GTF2BED, or symlink a user-supplied gene_bed)"
 input = ["{config.out_dir}/reference/gtf.processed.gtf"]
 output = ["{config.out_dir}/reference/gene.bed"]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
 mkdir -p {config.out_dir}/reference
+TARGET="{config.out_dir}/reference/gene.bed"
 if [ -n "{config.gene_bed}" ]; then
-    GENE_BED=$(cd "$(dirname {config.gene_bed})" && pwd)/$(basename {config.gene_bed})
-    [ -s "$GENE_BED" ] || { echo "ERROR: config.gene_bed missing or empty: $GENE_BED" >&2; exit 1; }
-    # ln -sfn: tolerate a stale symlink from an earlier run era (a bare
-    # ln -s fails with "File exists" when the engine re-runs this rule
-    # over a dirty results/ tree)
-    ln -sfn "$GENE_BED" {config.out_dir}/reference/gene.bed
+    SRC_CAN=$(stage_canonical "{config.gene_bed}") || { echo "ERROR: could not resolve config.gene_bed: {config.gene_bed}" >&2; exit 1; }
+    SRC_LINK=$(stage_logical_abs "{config.gene_bed}") || { echo "ERROR: could not resolve {config.gene_bed}: {config.gene_bed}" >&2; exit 1; }
+    TGT_CAN=$(stage_canonical "$TARGET") || { echo "ERROR: could not resolve staged output path: $TARGET" >&2; exit 1; }
+    [ -f "$SRC_CAN" ] && [ -s "$SRC_CAN" ] || { echo "ERROR: config.gene_bed missing or empty: {config.gene_bed}" >&2; exit 1; }
+    if [ "$SRC_CAN" = "$TGT_CAN" ]; then
+        exit 0
+    fi
+    case "$SRC_CAN" in
+        "$TGT_CAN"/*) echo "ERROR: config.gene_bed lies inside the declared output path; refusing to clean it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    case "$TGT_CAN" in
+        "$SRC_CAN"/*) echo "ERROR: config.gene_bed contains the declared output path; refusing to clean inside it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    rm -rf "$TARGET"
+    ln -s "$SRC_LINK" "$TARGET"
     exit 0
 fi
 perl scripts/gtf2bed.pl {input[0]} {config.out_dir}/reference/gene
 [ -s {config.out_dir}/reference/gene.bed ] || { echo "ERROR: gtf2bed produced an empty gene.bed" >&2; exit 1; }
 """
+depends_on = ["gene_bed_path_guard"]
 when = "!config.skip_qc"
 [rules.resources]
 threads = 1
@@ -314,17 +382,45 @@ conda = "envs/gtf2bed.yaml"
 # staged into a scratch dir so the .fai sidecar never lands next to the
 # source file.
 [[rules]]
+name = "chrom_sizes_path_guard"
+description = "Preflight ownership guard for config.chrom_sizes: fail before any cleanup if the supplied path is missing or resolves to/overlaps the declared output path"
+when = "!config.skip_bigwig && config.chrom_sizes != ''"
+shell = """
+set -euo pipefail
+python3 scripts/check_staging_paths.py --source "{config.chrom_sizes}" --target "{config.out_dir}/reference/chrom_sizes.txt" --kind file --label config.chrom_sizes
+"""
+[rules.resources]
+threads = 1
+memory = "6G"
+[rules.environment]
+conda = "envs/python.yaml"
+
+[[rules]]
 name = "chrom_sizes"
 description = "Derive UCSC chrom.sizes from the genome FASTA with samtools faidx (nf-core SAMTOOLS_FAIDX, or symlink a user-supplied chrom_sizes)"
 input = ["{config.out_dir}/reference/genome.fa"]
 output = ["{config.out_dir}/reference/chrom_sizes.txt"]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
 mkdir -p {config.out_dir}/reference
+TARGET="{config.out_dir}/reference/chrom_sizes.txt"
 if [ -n "{config.chrom_sizes}" ]; then
-    CHROM_SIZES=$(cd "$(dirname {config.chrom_sizes})" && pwd)/$(basename {config.chrom_sizes})
-    [ -s "$CHROM_SIZES" ] || { echo "ERROR: config.chrom_sizes missing or empty: $CHROM_SIZES" >&2; exit 1; }
-    ln -sfn "$CHROM_SIZES" {config.out_dir}/reference/chrom_sizes.txt
+    SRC_CAN=$(stage_canonical "{config.chrom_sizes}") || { echo "ERROR: could not resolve config.chrom_sizes: {config.chrom_sizes}" >&2; exit 1; }
+    SRC_LINK=$(stage_logical_abs "{config.chrom_sizes}") || { echo "ERROR: could not resolve {config.chrom_sizes}: {config.chrom_sizes}" >&2; exit 1; }
+    TGT_CAN=$(stage_canonical "$TARGET") || { echo "ERROR: could not resolve staged output path: $TARGET" >&2; exit 1; }
+    [ -f "$SRC_CAN" ] && [ -s "$SRC_CAN" ] || { echo "ERROR: config.chrom_sizes missing or empty: {config.chrom_sizes}" >&2; exit 1; }
+    if [ "$SRC_CAN" = "$TGT_CAN" ]; then
+        exit 0
+    fi
+    case "$SRC_CAN" in
+        "$TGT_CAN"/*) echo "ERROR: config.chrom_sizes lies inside the declared output path; refusing to clean it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    case "$TGT_CAN" in
+        "$SRC_CAN"/*) echo "ERROR: config.chrom_sizes contains the declared output path; refusing to clean inside it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    rm -rf "$TARGET"
+    ln -s "$SRC_LINK" "$TARGET"
     exit 0
 fi
 # {input[0]} renders as declared (relative fixture paths are relative
@@ -338,6 +434,7 @@ ln -s "$FASTA_ABS" "$SCRATCH/genome.fa"
 samtools faidx "$SCRATCH/genome.fa"
 cut -f 1,2 "$SCRATCH/genome.fa.fai" > {config.out_dir}/reference/chrom_sizes.txt
 """
+depends_on = ["chrom_sizes_path_guard"]
 when = "!config.skip_bigwig"
 [rules.resources]
 threads = 1
@@ -353,6 +450,22 @@ conda = "envs/samtools.yaml"
 # union of those consumer branches (star_rsem uses the RSEM index, whose
 # transcriptome is built by the rsem_index rule instead).
 [[rules]]
+name = "transcript_fasta_path_guard"
+description = "Preflight ownership guard for config.transcript_fasta: fail before any cleanup if the supplied path is missing or resolves to/overlaps the declared output path"
+when = "(((config.aligner == 'star_salmon' || config.aligner == 'bowtie2_salmon') && !config.skip_alignment) || ((config.pseudo_aligner == 'salmon' || config.pseudo_aligner == 'kallisto') && !config.skip_pseudo_alignment)) && config.transcript_fasta != ''"
+shell = """
+set -euo pipefail
+EXTRA_FLAG=""
+if [ "{config.gencode}" = "true" ]; then EXTRA_FLAG="--deny-same-path"; fi
+python3 scripts/check_staging_paths.py --source "{config.transcript_fasta}" --target "{config.out_dir}/reference/transcripts.fa" --kind file --label config.transcript_fasta $EXTRA_FLAG
+"""
+[rules.resources]
+threads = 1
+memory = "6G"
+[rules.environment]
+conda = "envs/python.yaml"
+
+[[rules]]
 name = "transcript_fasta"
 description = "Derive the transcript FASTA from the genome + GTF with RSEM (nf-core RSEM_PREPAREREFERENCE transcript_fasta emit, or symlink a user-supplied transcript_fasta)"
 input = [
@@ -362,22 +475,42 @@ input = [
 output = ["{config.out_dir}/reference/transcripts.fa"]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
 mkdir -p {config.out_dir}/reference
+TARGET="{config.out_dir}/reference/transcripts.fa"
 if [ -n "{config.transcript_fasta}" ]; then
-    case "{config.transcript_fasta}" in
-        *.gz) CAT_CMD="zcat" ;;
-        *)    CAT_CMD="cat" ;;
+    SRC_CAN=$(stage_canonical "{config.transcript_fasta}") || { echo "ERROR: could not resolve config.transcript_fasta: {config.transcript_fasta}" >&2; exit 1; }
+    SRC_LINK=$(stage_logical_abs "{config.transcript_fasta}") || { echo "ERROR: could not resolve {config.transcript_fasta}: {config.transcript_fasta}" >&2; exit 1; }
+    TGT_CAN=$(stage_canonical "$TARGET") || { echo "ERROR: could not resolve staged output path: $TARGET" >&2; exit 1; }
+    [ -f "$SRC_CAN" ] && [ -s "$SRC_CAN" ] || { echo "ERROR: config.transcript_fasta missing or empty: {config.transcript_fasta}" >&2; exit 1; }
+    if [ "$SRC_CAN" = "$TGT_CAN" ]; then
+        if [ "{config.gencode}" = "true" ]; then
+            echo "ERROR: config.transcript_fasta resolves to the declared output path and cannot be preprocessed in place: $SRC_CAN" >&2
+            exit 1
+        fi
+        exit 0
+    fi
+    case "$SRC_CAN" in
+        "$TGT_CAN"/*) echo "ERROR: config.transcript_fasta lies inside the declared output path; refusing to clean it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    case "$TGT_CAN" in
+        "$SRC_CAN"/*) echo "ERROR: config.transcript_fasta contains the declared output path; refusing to clean inside it: $SRC_CAN" >&2; exit 1 ;;
     esac
     if [ "{config.gencode}" = "true" ]; then
-        # Upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE: GENCODE headers
-        # carry '|'-separated identifiers; keep only the first field.
-        $CAT_CMD {config.transcript_fasta} | cut -d "|" -f1 > {config.out_dir}/reference/transcripts.fa
+        SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/transcript_fasta.XXXXXX")
+        trap 'rm -rf "$SCRATCH"' EXIT
+        case "{config.transcript_fasta}" in
+            *.gz) zcat "$SRC_CAN" | cut -d "|" -f1 > "$SCRATCH/transcript.fa" ;;
+            *) cat "$SRC_CAN" | cut -d "|" -f1 > "$SCRATCH/transcript.fa" ;;
+        esac
+        [ -s "$SCRATCH/transcript.fa" ] || { echo "ERROR: transcript_fasta staging produced an empty file" >&2; exit 1; }
+        rm -rf "$TARGET"
+        mv "$SCRATCH/transcript.fa" "$TARGET"
     else
-        TRANSCRIPT_FASTA=$(cd "$(dirname {config.transcript_fasta})" && pwd)/$(basename {config.transcript_fasta})
-        [ -s "$TRANSCRIPT_FASTA" ] || { echo "ERROR: config.transcript_fasta missing or empty: $TRANSCRIPT_FASTA" >&2; exit 1; }
-        ln -sfn "$TRANSCRIPT_FASTA" {config.out_dir}/reference/transcripts.fa
+        rm -rf "$TARGET"
+        ln -s "$SRC_LINK" "$TARGET"
     fi
-    [ -s {config.out_dir}/reference/transcripts.fa ] || { echo "ERROR: transcript_fasta staging produced an empty file" >&2; exit 1; }
+    [ -s "$TARGET" ] || { echo "ERROR: transcript_fasta staging produced an empty file" >&2; exit 1; }
     exit 0
 fi
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rsem_tf.XXXXXX")
@@ -386,6 +519,7 @@ rsem-prepare-reference --gtf {input[1]} --num-threads {effective_threads} {input
 cp "$SCRATCH/genome.transcripts.fa" {config.out_dir}/reference/transcripts.fa
 [ -s {config.out_dir}/reference/transcripts.fa ] || { echo "ERROR: rsem-prepare-reference produced no transcripts.fa" >&2; exit 1; }
 """
+depends_on = ["transcript_fasta_path_guard"]
 when = "((config.aligner == 'star_salmon' || config.aligner == 'bowtie2_salmon') && !config.skip_alignment) || ((config.pseudo_aligner == 'salmon' || config.pseudo_aligner == 'kallisto') && !config.skip_pseudo_alignment)"
 [rules.resources]
 threads = 4

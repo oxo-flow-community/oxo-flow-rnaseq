@@ -195,6 +195,43 @@ def parse_bool(text):
     return text == "true"
 
 
+def resolve_strandedness(value, fallback=None):
+    """Resolve the port's effective strandedness consistently with rule shells.
+
+    Explicit forward/reverse/unstranded pass through; empty/auto (or a missing
+    metadata cell) fall back to the config-level value; an unresolved auto/empty
+    is treated as unstranded, matching every rule's else-branch. Unsupported
+    values fail closed instead of being silently compared as unstranded.
+    """
+    candidate = value
+    if candidate is None or str(candidate).strip() in ("", "auto"):
+        candidate = fallback
+    candidate = "" if candidate is None else str(candidate).strip()
+    if candidate in ("", "auto"):
+        return "unstranded"
+    if candidate in ("forward", "reverse", "unstranded"):
+        return candidate
+    raise SystemExit(
+        "ERROR: unsupported strandedness %r (expected forward, reverse, unstranded or auto)"
+        % (value,)
+    )
+
+
+def load_sample_strandedness(directory, samples):
+    """Read per-sample raw strandedness values written by strandedness_meta."""
+    values = {}
+    if not directory:
+        return values
+    if not os.path.isdir(directory):
+        raise SystemExit("ERROR: strandedness directory does not exist: %s" % directory)
+    for sid in samples:
+        path = os.path.join(directory, "%s.strandedness.txt" % sid)
+        if os.path.exists(path):
+            with open(path) as handle:
+                values[sid] = handle.read().strip()
+    return values
+
+
 def groovy_to_string(value):
     """Render a value the way Groovy's GString interpolation would."""
     if isinstance(value, bool):
@@ -498,7 +535,8 @@ def main():
     parser.add_argument("--aligner", default="star_salmon", help="aligner subdir under out_dir (upstream: params.aligner)")
     parser.add_argument("--samples", required=True, help="comma-joined sample ids")
     parser.add_argument("--reads-dir", required=True)
-    parser.add_argument("--strandedness", required=True, choices=["forward", "reverse", "unstranded"])
+    parser.add_argument("--strandedness", required=True, help="pipeline-level strandedness (forward, reverse, unstranded or auto)")
+    parser.add_argument("--strandedness-dir", default=None, help="directory of per-sample <sample>.strandedness.txt effective values")
     parser.add_argument("--min-trimmed-reads", type=float, required=True)
     parser.add_argument("--min-mapped-reads", type=float, required=True)
     parser.add_argument("--stranded-threshold", type=float, required=True)
@@ -512,6 +550,9 @@ def main():
     args = parser.parse_args()
 
     samples = sorted(s for s in args.samples.split(",") if s)
+    # Validate the configured default even if every sample has a metadata value.
+    resolve_strandedness(args.strandedness)
+    sample_strandedness = load_sample_strandedness(args.strandedness_dir, samples)
     os.makedirs(args.out_dir, exist_ok=True)
 
     # -- workflow_summary_mqc.yaml -----------------------------------------
@@ -618,7 +659,7 @@ def main():
         rseqc = get_inferexperiment_strandedness(
             infer_file, args.stranded_threshold, args.unstranded_threshold
         )
-        provided = args.strandedness
+        provided = resolve_strandedness(sample_strandedness.get(sid), args.strandedness)
         status = "pass" if provided == rseqc["inferred_strandedness"] else "fail"
         rows.append((sid, provided, status, None, rseqc))
 

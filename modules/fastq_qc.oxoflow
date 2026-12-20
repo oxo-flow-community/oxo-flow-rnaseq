@@ -377,27 +377,64 @@ conda = "envs/fq.yaml"
 # bbsplit_index/ref paths fixed exactly like the upstream build-mode block so
 # the runtime index_writable dance below runs verbatim.
 [[rules]]
+name = "bbsplit_index_path_guard"
+description = "Preflight ownership guard for config.bbsplit_index: fail before any cleanup if the supplied path is missing or resolves to/overlaps the declared output path"
+when = "!config.skip_bbsplit && config.bbsplit_index != ''"
+shell = """
+set -euo pipefail
+python3 scripts/check_staging_paths.py --source "{config.bbsplit_index}" --target "{config.out_dir}/reference/bbsplit_index" --kind archive-or-dir --label config.bbsplit_index
+"""
+[rules.resources]
+threads = 1
+memory = "6G"
+[rules.environment]
+conda = "envs/python.yaml"
+
+[[rules]]
 name = "bbsplit_index"
 description = "Build the BBSplit index from the genome + bbsplit_fasta_list CSV (nf-core BBMAP_BBSPLIT build-only, canonical dir results/reference/bbsplit_index)"
 input = ["{config.out_dir}/reference/genome.fa"]
 output = ["{config.out_dir}/reference/bbsplit_index"]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
+mkdir -p {config.out_dir}/reference
+TARGET="{config.out_dir}/reference/bbsplit_index"
 if [ -n "{config.bbsplit_index}" ]; then
-    rm -rf {config.out_dir}/reference/bbsplit_index
-    mkdir -p {config.out_dir}/reference
+    SRC_CAN=$(stage_canonical "{config.bbsplit_index}") || { echo "ERROR: could not resolve config.bbsplit_index: {config.bbsplit_index}" >&2; exit 1; }
+    SRC_LINK=$(stage_logical_abs "{config.bbsplit_index}") || { echo "ERROR: could not resolve {config.bbsplit_index}: {config.bbsplit_index}" >&2; exit 1; }
+    TGT_CAN=$(stage_canonical "$TARGET") || { echo "ERROR: could not resolve staged output path: $TARGET" >&2; exit 1; }
+    IS_ARCHIVE=0
     case "{config.bbsplit_index}" in
-    *.tar.gz|*.tgz|*.tar)
-        mkdir -p {config.out_dir}/reference/bbsplit_index
-        tar -xzf "{config.bbsplit_index}" -C {config.out_dir}/reference/bbsplit_index 2>/dev/null \\
-            || tar -xf "{config.bbsplit_index}" -C {config.out_dir}/reference/bbsplit_index
-        ;;
-    *)
-        BBS_INDEX_ABS=$(cd "{config.bbsplit_index}" && pwd)
-        ln -s "$BBS_INDEX_ABS" {config.out_dir}/reference/bbsplit_index
-        ;;
+        *.tar.gz|*.tgz|*.tar) IS_ARCHIVE=1 ;;
     esac
-    [ -d {config.out_dir}/reference/bbsplit_index ] || { echo "ERROR: bbsplit_index staging failed" >&2; exit 1; }
+    if [ "$IS_ARCHIVE" -eq 1 ]; then
+        [ -f "$SRC_CAN" ] && [ -s "$SRC_CAN" ] || { echo "ERROR: config.bbsplit_index archive missing or empty: {config.bbsplit_index}" >&2; exit 1; }
+        if [ "$SRC_CAN" = "$TGT_CAN" ]; then
+            echo "ERROR: config.bbsplit_index archive resolves to the declared output path and cannot be extracted in place: $SRC_CAN" >&2
+            exit 1
+        fi
+    else
+        [ -d "$SRC_CAN" ] || { echo "ERROR: config.bbsplit_index is not a directory or archive: {config.bbsplit_index}" >&2; exit 1; }
+        if [ "$SRC_CAN" = "$TGT_CAN" ]; then
+            exit 0
+        fi
+    fi
+    case "$SRC_CAN" in
+        "$TGT_CAN"/*) echo "ERROR: config.bbsplit_index lies inside the declared output path; refusing to clean it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    case "$TGT_CAN" in
+        "$SRC_CAN"/*) echo "ERROR: config.bbsplit_index contains the declared output path; refusing to clean inside it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    rm -rf "$TARGET"
+    if [ "$IS_ARCHIVE" -eq 1 ]; then
+        mkdir -p "$TARGET"
+        tar -xzf "$SRC_LINK" -C "$TARGET" 2>/dev/null \
+            || tar -xf "$SRC_LINK" -C "$TARGET"
+    else
+        ln -s "$SRC_LINK" "$TARGET"
+    fi
+    [ -d "$TARGET" ] || { echo "ERROR: {config.out_dir}/reference/bbsplit_index staging failed" >&2; exit 1; }
     exit 0
 fi
 if [ -z "{config.bbsplit_fasta_list}" ] || [ ! -s "{config.bbsplit_fasta_list}" ]; then
@@ -428,6 +465,7 @@ mkdir -p {config.out_dir}/reference
 mv bbsplit_index {config.out_dir}/reference/bbsplit_index
 [ -d {config.out_dir}/reference/bbsplit_index ] || { echo "ERROR: bbsplit_index output missing" >&2; exit 1; }
 """
+depends_on = ["bbsplit_index_path_guard"]
 when = "!config.skip_bbsplit"
 [rules.resources]
 threads = 12
@@ -574,27 +612,64 @@ conda = "envs/sortmerna.yaml"
 # .tar.gz/.tar archive is untarred into the canonical dir (upstream
 # UNTAR_SORTMERNA_INDEX), a directory is symlinked as-is.
 [[rules]]
+name = "sortmerna_index_path_guard"
+description = "Preflight ownership guard for config.sortmerna_index: fail before any cleanup if the supplied path is missing or resolves to/overlaps the declared output path"
+when = "config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna' && config.sortmerna_index != ''"
+shell = """
+set -euo pipefail
+python3 scripts/check_staging_paths.py --source "{config.sortmerna_index}" --target "{config.out_dir}/reference/sortmerna_index" --kind archive-or-dir --label config.sortmerna_index
+"""
+[rules.resources]
+threads = 1
+memory = "6G"
+[rules.environment]
+conda = "envs/python.yaml"
+
+[[rules]]
 name = "sortmerna_index"
 description = "Build the SortMeRNA index from the rRNA FASTA references (nf-core SORTMERNA_INDEX, canonical dir results/reference/sortmerna_index)"
 input = ["{config.out_dir}/reference/rrna_fastas"]
 output = ["{config.out_dir}/reference/sortmerna_index"]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
+mkdir -p {config.out_dir}/reference
+TARGET="{config.out_dir}/reference/sortmerna_index"
 if [ -n "{config.sortmerna_index}" ]; then
-    rm -rf {config.out_dir}/reference/sortmerna_index
-    mkdir -p {config.out_dir}/reference
+    SRC_CAN=$(stage_canonical "{config.sortmerna_index}") || { echo "ERROR: could not resolve config.sortmerna_index: {config.sortmerna_index}" >&2; exit 1; }
+    SRC_LINK=$(stage_logical_abs "{config.sortmerna_index}") || { echo "ERROR: could not resolve {config.sortmerna_index}: {config.sortmerna_index}" >&2; exit 1; }
+    TGT_CAN=$(stage_canonical "$TARGET") || { echo "ERROR: could not resolve staged output path: $TARGET" >&2; exit 1; }
+    IS_ARCHIVE=0
     case "{config.sortmerna_index}" in
-    *.tar.gz|*.tgz|*.tar)
-        mkdir -p {config.out_dir}/reference/sortmerna_index
-        tar -xzf "{config.sortmerna_index}" -C {config.out_dir}/reference/sortmerna_index 2>/dev/null \\
-            || tar -xf "{config.sortmerna_index}" -C {config.out_dir}/reference/sortmerna_index
-        ;;
-    *)
-        SORTMERNA_INDEX_ABS=$(cd "{config.sortmerna_index}" && pwd)
-        ln -s "$SORTMERNA_INDEX_ABS" {config.out_dir}/reference/sortmerna_index
-        ;;
+        *.tar.gz|*.tgz|*.tar) IS_ARCHIVE=1 ;;
     esac
-    [ -d {config.out_dir}/reference/sortmerna_index ] || { echo "ERROR: sortmerna_index staging failed" >&2; exit 1; }
+    if [ "$IS_ARCHIVE" -eq 1 ]; then
+        [ -f "$SRC_CAN" ] && [ -s "$SRC_CAN" ] || { echo "ERROR: config.sortmerna_index archive missing or empty: {config.sortmerna_index}" >&2; exit 1; }
+        if [ "$SRC_CAN" = "$TGT_CAN" ]; then
+            echo "ERROR: config.sortmerna_index archive resolves to the declared output path and cannot be extracted in place: $SRC_CAN" >&2
+            exit 1
+        fi
+    else
+        [ -d "$SRC_CAN" ] || { echo "ERROR: config.sortmerna_index is not a directory or archive: {config.sortmerna_index}" >&2; exit 1; }
+        if [ "$SRC_CAN" = "$TGT_CAN" ]; then
+            exit 0
+        fi
+    fi
+    case "$SRC_CAN" in
+        "$TGT_CAN"/*) echo "ERROR: config.sortmerna_index lies inside the declared output path; refusing to clean it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    case "$TGT_CAN" in
+        "$SRC_CAN"/*) echo "ERROR: config.sortmerna_index contains the declared output path; refusing to clean inside it: $SRC_CAN" >&2; exit 1 ;;
+    esac
+    rm -rf "$TARGET"
+    if [ "$IS_ARCHIVE" -eq 1 ]; then
+        mkdir -p "$TARGET"
+        tar -xzf "$SRC_LINK" -C "$TARGET" 2>/dev/null \
+            || tar -xf "$SRC_LINK" -C "$TARGET"
+    else
+        ln -s "$SRC_LINK" "$TARGET"
+    fi
+    [ -d "$TARGET" ] || { echo "ERROR: {config.out_dir}/reference/sortmerna_index staging failed" >&2; exit 1; }
     exit 0
 fi
 REFS=()
@@ -612,6 +687,7 @@ rm -rf {config.out_dir}/reference/sortmerna_index
 mkdir -p {config.out_dir}/reference/sortmerna_index
 mv idx/* {config.out_dir}/reference/sortmerna_index/
 """
+depends_on = ["sortmerna_index_path_guard"]
 when = "config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna'"
 [rules.resources]
 threads = 12

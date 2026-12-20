@@ -65,7 +65,7 @@ transcript_fasta = "test/fixtures/reference/transcripts.fa"
 # upstream gate: alignment or pseudo-alignment enabled, or no
 # transcript_fasta); additional_fasta (optionally .gz) is concatenated onto
 # the genome and its sequences appended to the GTF as transgenes with
-# biotype featurecounts_group_type. Canonical artifacts under
+# biotype featurecounts_group_type (or gene_type when gencode=true). Canonical artifacts under
 # results/reference/ (gtf.processed.gtf, genome.fa) feed every downstream
 # rule. Note: gtf_extra_attributes / gtf_group_features are tximport /
 # featureCounts-only upstream -- they do not gate the filter.
@@ -73,18 +73,23 @@ gff = ""
 additional_fasta = ""
 skip_gtf_filter = false
 skip_gtf_transcript_filter = false
-# gencode: GENCODE reference genomes use gene_type as the group feature and
-# preprocess a provided transcript_fasta by stripping '|'-joined identifiers
-# (upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE: cut -d "|" -f1).
+# gencode: GENCODE reference genomes use gene_type as the group feature in
+# featureCounts/biotype grouping (and additional_fasta transgenes, transcript
+# FASTA header preprocessing, and the Salmon pseudo index) instead of
+# featurecounts_group_type. tx2gene/gene-level tximport keeps
+# gtf_group_features (gene_id) as upstream does.
 gencode = false
 # Library strandedness. Upstream reads this per-sample from the samplesheet
-# ('auto' supported); the port falls back to this pipeline-level value. Three
-# explicit values are supported; 'auto' behaves like the fallback (resolved
-# per rule). For per-sample strandedness, add a TSV with a 'strandedness'
-# column ('forward' / 'reverse' / 'unstranded' / 'auto' / empty: each rule
-# resolves the metadata value first and falls back to this key when the column
-# is missing, empty or 'auto') and point [workflow] metadata_file at it
-# (engine 0.36.1 reads metadata_file from [workflow], not as a CLI override).
+# ('auto' supported); the port falls back to this pipeline-level value. Explicit
+# values are forward / reverse / unstranded; 'auto' behaves like the fallback
+# (resolved per rule; an unresolved global/auto value uses each rule's
+# unstranded else-branch). For per-sample strandedness, add a TSV with a
+# 'strandedness' column ('forward' / 'reverse' / 'unstranded' / 'auto' / empty:
+# each rule and the MultiQC strand check resolve the metadata value first and
+# fall back to this key when the column is missing, empty or 'auto') and point
+# [workflow] metadata_file at it (engine 0.36.1 reads metadata_file from
+# [workflow], not as a CLI override). The per-sample producer
+# strandedness_meta feeds those resolved values to multiqc_custom_content.
 # Consumers: featureCounts
 # (-s), Qualimap (-p), dupRadar, salmon/kallisto/RSEM/StringTie library-type,
 # HISAT2 --rna-strandness and the forward/reverse bigWig gates.
@@ -163,7 +168,11 @@ deseq2_vst = true
 # UMI handling (upstream: --with_umi / --skip_umi_extract / --umi_dedup_tool /
 # --umitools_* / --umi_discard_read / --save_umi_intermeds; same defaults).
 # umitools_grouping_method / umitools_umi_separator are passed through to
-# UMI-tools/UMICollapse dedup. umi_discard_read must stay 0: upstream 1/2
+# UMI-tools/UMICollapse dedup. umitools_grouping_method accepts
+# unique|percentile|cluster|adjacency|directional for umi_tools, but
+# umicollapse supports only directional/adjacency/cluster (others fail closed;
+# the jar is resolved dynamically from the installed umicollapse wrapper).
+# umi_discard_read must stay 0: upstream 1/2
 # discards R1/R2 after UMI extraction, and this paired-end port fails closed
 # for non-zero values instead of silently dropping a mate.
 with_umi = false
@@ -240,7 +249,10 @@ metadata = { umi1_pattern = "NNNNNN", umi2_pattern = "" }
 # The STAR index is built by prepare_genome::star_index from the processed
 # results/reference/genome.fa + gtf.processed.gtf when config.star_index is
 # empty; a user-supplied directory (config.star_index=...) is staged via
-# symlink and must contain SAindex (see modules/prepare_genome.oxoflow).
+# symlink and must contain SAindex. prepare_genome::star_index_path_guard
+# refuses a source that resolves to or overlaps the declared output path so
+# stale-output cleanup can never delete a supplied index (see
+# modules/prepare_genome.oxoflow and scripts/check_star_index_paths.py).
 
 
 [[include]]
@@ -272,6 +284,37 @@ path = "modules/contaminant_screening.oxoflow"
 namespace = "contaminant"
 
 # ---------------------------------------------------------------------------
+# Per-sample effective strandedness (metadata_file column with config
+# fallback, auto/empty -> config fallback, unresolved auto/empty -> unstranded)
+# consumed by multiqc_custom_content's strand check so declared values and
+# status are compared per sample rather than against one global value.
+# ---------------------------------------------------------------------------
+
+[[rules]]
+name = "strandedness_meta"
+description = "Resolve effective per-sample strandedness (metadata_file strandedness column, config fallback, auto/empty fallback) for MultiQC strand checks"
+output = ["{config.out_dir}/multiqc/strandedness/{sample}.strandedness.txt"]
+shell = """
+set -euo pipefail
+STRANDEDNESS="{meta.strandedness}"
+if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
+case "$STRANDEDNESS" in
+    forward|reverse|unstranded) ;;
+    auto|"") STRANDEDNESS="unstranded" ;;
+    *) echo "ERROR: unsupported strandedness for {sample}: $STRANDEDNESS (expected forward, reverse, unstranded or auto)" >&2; exit 1 ;;
+esac
+mkdir -p {config.out_dir}/multiqc/strandedness
+printf '%s\\n' "$STRANDEDNESS" > {output[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+
+[rules.environment]
+conda = "envs/python.yaml"
+
+# ---------------------------------------------------------------------------
 # Workflow-level MultiQC custom content (subworkflows/local/multiqc_rnaseq).
 # One rule generates: fail_trimmed_samples_mqc.tsv, fail_mapped_samples_mqc.tsv,
 # strand_check_summary_mqc.json + strand_check_composition_mqc.json,
@@ -289,6 +332,7 @@ expand_inputs = [
     # variable): DAG edges are exact-string matches, and {config.out_dir}
     # resolves at render time. A concrete "results/..." prefix would not match
     # producer outputs that still contain the literal {config.out_dir} wildcard.
+    { pattern = "{config.out_dir}/multiqc/strandedness/{sample}.strandedness.txt", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/trimgalore/{sample}_trimmed_1.fastq.gz_trimming_report.txt", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.Log.final.out", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.bowtie2.log", variables = { sample = "config.samples_list" } },
@@ -314,6 +358,7 @@ python scripts/multiqc_custom_content.py \\
     --samples {config.samples_list} \\
     --reads-dir {config.reads_dir} \\
     --strandedness {config.strandedness} \\
+    --strandedness-dir {config.out_dir}/multiqc/strandedness \\
     --min-trimmed-reads {config.min_trimmed_reads} \\
     --min-mapped-reads {config.min_mapped_reads} \\
     --stranded-threshold {config.stranded_threshold} \\
