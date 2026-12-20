@@ -130,6 +130,8 @@ cat > "$TMP/bin/umicollapse" <<'STUB'
 exit 0
 STUB
 chmod +x "$TMP/bin/umicollapse"
+mkdir -p "$TMP/share/umicollapse-1.1.0-1"
+printf 'jar\n' > "$TMP/share/umicollapse-1.1.0-1/umicollapse.jar"
 cat > "$TMP/bin/java" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail

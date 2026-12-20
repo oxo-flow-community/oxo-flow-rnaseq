@@ -45,7 +45,11 @@ case "$STRANDEDNESS" in
     reverse) S=2;;
     *) S=0;;
 esac
-featureCounts -B -C -g {config.featurecounts_group_type} -t {config.featurecounts_feature_type} -p -T 6 -a {input[1]} -s $S -o {output[0]} {input[0]}
+GROUP_TYPE="{config.featurecounts_group_type}"
+if [ "{config.gencode}" = "true" ]; then
+    GROUP_TYPE="gene_type"
+fi
+featureCounts -B -C -g "$GROUP_TYPE" -t {config.featurecounts_feature_type} -p -T 6 -a {input[1]} -s $S -o {output[0]} {input[0]}
 """
 when = "!config.skip_qc"
 [rules.resources]

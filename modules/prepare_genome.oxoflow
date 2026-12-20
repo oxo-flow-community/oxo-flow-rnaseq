@@ -244,7 +244,22 @@ conda = "envs/python.yaml"
 # user changing config.fasta / config.gtf gets an index for THEIR reference
 # (including additional_fasta transgenes), not the shipped fixture index. A
 # non-empty config.star_index stages the user's pre-built directory (must
-# contain SAindex) instead of rebuilding.
+# contain SAindex) instead of rebuilding. An output-less preflight rule
+# rejects source/output collisions before star_index can clean its target.
+[[rules]]
+name = "star_index_path_guard"
+description = "Preflight STAR index source/output ownership guard: fail before star_index can clean a user-supplied source that resolves to or overlaps the declared output path"
+when = "(config.aligner == 'star_salmon' || config.aligner == 'star_rsem') && !config.skip_alignment && config.star_index != ''"
+shell = """
+set -euo pipefail
+python3 scripts/check_star_index_paths.py --source "{config.star_index}" --target "{config.out_dir}/reference/star_index"
+"""
+[rules.resources]
+threads = 1
+memory = "6G"
+[rules.environment]
+conda = "envs/python.yaml"
+
 [[rules]]
 name = "star_index"
 description = "Build the STAR index from the processed genome + GTF (nf-core STAR_GENOMEGENERATE, or stage a user-supplied index directory)"
@@ -253,17 +268,44 @@ input = [
     "{config.out_dir}/reference/gtf.processed.gtf",
 ]
 output = ["{config.out_dir}/reference/star_index"]
+depends_on = ["star_index_path_guard"]
 shell = """
 set -euo pipefail
 mkdir -p {config.out_dir}/reference
-rm -rf {config.out_dir}/reference/star_index
+TARGET="{config.out_dir}/reference/star_index"
 if [ -n "{config.star_index}" ]; then
-    [ -d "{config.star_index}" ] || { echo "ERROR: config.star_index is not a populated directory: {config.star_index}" >&2; exit 1; }
-    STAR_INDEX_ABS=$(cd "{config.star_index}" && pwd)
+    SRC="{config.star_index}"
+    [ -d "$SRC" ] || { echo "ERROR: config.star_index is not a populated directory: $SRC" >&2; exit 1; }
+    STAR_INDEX_ABS=$(cd "$SRC" && pwd -P)
+    if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
+        if [ -d "$TARGET" ]; then
+            TARGET_ABS=$(cd "$TARGET" && pwd -P)
+        else
+            TARGET_ABS=$(cd "$(dirname "$TARGET")" && pwd -P)/$(basename "$TARGET")
+        fi
+    else
+        TARGET_ABS=$(cd "$(dirname "$TARGET")" && pwd -P)/$(basename "$TARGET")
+    fi
+    if [ "$STAR_INDEX_ABS" = "$TARGET_ABS" ]; then
+        # The supplied index already lives at the declared output path: validate
+        # it and leave it untouched (never rm/relink the source as itself).
+        [ -s "$STAR_INDEX_ABS/SAindex" ] || { echo "ERROR: config.star_index lacks an SAindex file: $STAR_INDEX_ABS" >&2; exit 1; }
+        exit 0
+    fi
+    case "$STAR_INDEX_ABS" in
+        "$TARGET_ABS"/*) echo "ERROR: config.star_index lies inside the declared output path; refusing to clean it: $STAR_INDEX_ABS" >&2; exit 1 ;;
+    esac
+    case "$TARGET_ABS" in
+        "$STAR_INDEX_ABS"/*) echo "ERROR: config.star_index contains the declared output path; refusing to clean inside it: $STAR_INDEX_ABS" >&2; exit 1 ;;
+    esac
+    # External source validated as disjoint from the owned target path; only
+    # now may stale declared output be removed/staged.
+    rm -rf "$TARGET"
     [ -s "$STAR_INDEX_ABS/SAindex" ] || { echo "ERROR: config.star_index lacks an SAindex file: $STAR_INDEX_ABS" >&2; exit 1; }
-    ln -s "$STAR_INDEX_ABS" {config.out_dir}/reference/star_index
+    ln -s "$STAR_INDEX_ABS" "$TARGET"
     exit 0
 fi
+rm -rf "$TARGET"
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/star_index.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 STAR --runMode genomeGenerate --genomeDir "$SCRATCH" --genomeFastaFiles {input[0]} --sjdbGTFfile {input[1]} --runThreadN {effective_threads}

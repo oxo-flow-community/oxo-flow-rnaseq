@@ -59,9 +59,9 @@ p.write_text(t.replace(old, new, 1))
 run_mutation "star_index_no_stale_cleanup" "test/star_index_test.sh" '
 p = root / "modules/prepare_genome.oxoflow"
 t = p.read_text()
-needle = "rm -rf {config.out_dir}/reference/star_index\nif [ -n"
+needle = "rm -rf \"$TARGET\"\nSCRATCH=$(mktemp"
 assert needle in t
-p.write_text(t.replace(needle, "if [ -n", 1))
+p.write_text(t.replace(needle, "SCRATCH=$(mktemp", 1))
 '
 
 # 4. STAR builder hardcodes the fixture genome instead of {input[0]}.
@@ -173,4 +173,103 @@ assert old in t
 p.write_text(t.replace(old, new, 1))
 '
 
-echo "  mutation_test PASS (13 mutations caught)"
+# 14. GENCODE featureCounts grouping reverted to featurecounts_group_type.
+run_mutation "gencode_featurecounts_group_reverted" "test/audit_fixes_test.sh" '
+p = root / "modules/bam_qc.oxoflow"
+t = p.read_text()
+old = "GROUP_TYPE=\"{config.featurecounts_group_type}\"\nif [ \"{config.gencode}\" = \"true\" ]; then\n    GROUP_TYPE=\"gene_type\"\nfi\n"
+new = "GROUP_TYPE=\"{config.featurecounts_group_type}\"\n"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 15. STAR rule returns to rm -rf before checking user-supplied source.
+run_mutation "star_index_rm_source_before_check" "test/audit_fixes_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+old = "mkdir -p {config.out_dir}/reference\nTARGET=\"{config.out_dir}/reference/star_index\""
+new = "mkdir -p {config.out_dir}/reference\nrm -rf \"{config.out_dir}/reference/star_index\"\nTARGET=\"{config.out_dir}/reference/star_index\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 16. MultiQC wrapper ignores per-sample metadata again.
+run_mutation "strandedness_ignore_per_sample" "test/audit_fixes_test.sh" '
+p = root / "scripts/multiqc_custom_content.py"
+t = p.read_text()
+old = "provided = resolve_strandedness(sample_strandedness.get(sid), args.strandedness)"
+new = "provided = resolve_strandedness(args.strandedness)"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 17. UMICollapse returns to hardcoded build _0 jar path.
+run_mutation "umi_hardcoded_jar_build" "test/audit_fixes_test.sh" '
+for rel in ("modules/alignment.oxoflow", "modules/quantification.oxoflow"):
+    p = root / rel
+    t = p.read_text()
+    old = "UMICOLLAPSE_JAR=$(find \"$UMICOLLAPSE_SHARE\" -maxdepth 2 -name umicollapse.jar -print -quit)"
+    new = "UMICOLLAPSE_JAR=$(dirname $(which umicollapse))/../share/umicollapse-1.1.0-0/umicollapse.jar"
+    assert old in t, rel
+    p.write_text(t.replace(old, new, 1))
+'
+
+# 18. UMICollapse accepts umitools-only unique/percentile with empty --algo.
+run_mutation "umi_accepts_unsupported_methods" "test/audit_fixes_test.sh" '
+for rel in ("modules/alignment.oxoflow", "modules/quantification.oxoflow"):
+    p = root / rel
+    t = p.read_text()
+    old = "    *) echo \"ERROR: umicollapse supports only umitools_grouping_method directional, adjacency or cluster (got: {config.umitools_grouping_method})\" >&2; exit 1 ;;"
+    new = "    unique|percentile) ALGO=\"\" ;;\n" + old
+    assert old in t, rel
+    p.write_text(t.replace(old, new, 1))
+'
+
+# 19. Salmon drops the *_meta_info.json copy in the alignment rule.
+run_mutation "salmon_meta_copy_removed" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "cp {config.out_dir}/{config.aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.aligner}/{sample}_meta_info.json\n"
+assert old in t
+p.write_text(t.replace(old, "", 1))
+'
+
+# 20. Kallisto stops clearing its per-sample output directory.
+run_mutation "kallisto_stale_clear_removed" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "rm -rf \"$OUTDIR\"\n"
+assert old in t
+p.write_text(t.replace(old, ":\n", 1))
+'
+
+# 21. Kallisto returns to asynchronous process-substitution log append.
+run_mutation "kallisto_async_log_reverted" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "2> \"$SCRATCH/kallisto_quant.log\""
+new = "2> >(tee -a \"$OUTDIR/kallisto_quant.log\" >&2)"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 22. StringTie ignores skip_alignment in its when gate.
+run_mutation "stringtie_skip_alignment_gate_removed" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "when = \"!config.skip_stringtie && !config.skip_alignment\""
+new = "when = \"!config.skip_stringtie\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 23. StringTie drops rule-scoped stale-output clearing.
+run_mutation "stringtie_stale_clear_removed" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "rm -f \"$OUTDIR/{sample}.transcripts.gtf\" \"$OUTDIR/{sample}.gene.abundance.txt\" \"$OUTDIR/{sample}.coverage.gtf\"\n"
+assert old in t
+p.write_text(t.replace(old, "# stale clearing removed\n", 1))
+'
+
+echo "  mutation_test PASS (23 mutations caught)"
