@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Branch-matrix + executed tests for the min_trimmed_reads fastqc_filtered
-# gates, skip_trimming/skip_markduplicates passthrough rewiring, and the
-# filtered-read FastQC symlink handling.
+# Branch-matrix + executed tests for the min_trimmed_reads marker-gated
+# fastqc_filtered rules, skip_trimming/skip_markduplicates passthrough
+# rewiring, and the filtered-read FastQC symlink handling.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -11,7 +11,7 @@ trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
-# 1. Gate structure + real-engine plan-time reads_count boundary + bypass
+# 1. Gate structure + real-engine marker-boundary checks + bypass
 # ---------------------------------------------------------------------------
 python3 - "$ROOT/modules/fastq_qc.oxoflow" "$TMP" "$OXO" <<'PY'
 import json, os, shutil, subprocess, sys, tomllib

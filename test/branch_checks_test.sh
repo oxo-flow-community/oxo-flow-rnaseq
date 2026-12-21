@@ -429,7 +429,7 @@ run_custom_mqc() {
         --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
         --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
         --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
-        --engine-version 0.36.1 --config aligner=hisat2 > "$out" 2>&1
+        --engine-version 0.38.0 --config aligner=hisat2 > "$out" 2>&1
 }
 run_custom_mqc 90 "$TMP/mqc_custom_90.log" || { cat "$TMP/mqc_custom_90.log" >&2; fail "custom content failed"; }
 grep -F -q $'Sample\tHISAT2 overall alignment rate (%)' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" \
@@ -451,7 +451,7 @@ python3 "$ROOT/scripts/multiqc_custom_content.py" \
     --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
     --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
     --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
-    --engine-version 0.36.1 --config aligner=bowtie2_salmon > "$W/run.log" 2>&1 \
+    --engine-version 0.38.0 --config aligner=bowtie2_salmon > "$W/run.log" 2>&1 \
     || { cat "$W/run.log" >&2; fail "custom content bowtie2 failed"; }
 grep -F -q $'Sample\tBowtie2 overall alignment rate (%)' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" \
     || fail "bowtie2_salmon fail_mapped header missing aligner display name"

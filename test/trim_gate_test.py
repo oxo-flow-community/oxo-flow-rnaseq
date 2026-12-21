@@ -244,21 +244,37 @@ elif tool == "Rscript":
         qdir = opt("--quants-dir")
         prefix = opt("--prefix")
         tx2gene = opt("--tx2gene")
+        qtype = opt("--quant-type", "salmon")
         genes = []
         for line in open(tx2gene):
             cols = line.rstrip("\n").split("\t")
-            if len(cols) >= 2:
+            if len(cols) >= 2 and cols[0] not in ("transcript_id", "tx_id"):
                 genes.append((cols[1], cols[2] if len(cols) > 2 else cols[1]))
-        samples = sorted(d for d in os.listdir(qdir) if os.path.isdir(os.path.join(qdir, d)))
         counts = {}
-        for s in samples:
-            n = 0
-            with open(os.path.join(qdir, s, "quant.sf")) as fh:
-                next(fh)
-                for line in fh:
-                    if line.strip():
-                        n += int(float(line.split("\t")[4]))
-            counts[s] = n
+        if qtype == "rsem":
+            samples = sorted(f[:-len(".isoforms.results")] for f in os.listdir(qdir)
+                             if f.endswith(".isoforms.results"))
+            for s in samples:
+                n = 0
+                with open(os.path.join(qdir, s + ".isoforms.results")) as fh:
+                    next(fh)
+                    for line in fh:
+                        if line.strip():
+                            n += int(float(line.split("\t")[4]))
+                counts[s] = n
+        else:
+            samples = sorted(d for d in os.listdir(qdir)
+                             if os.path.isdir(os.path.join(qdir, d)))
+            fname = "abundance.tsv" if qtype == "kallisto" else "quant.sf"
+            col = 3 if qtype == "kallisto" else 4
+            for s in samples:
+                n = 0
+                with open(os.path.join(qdir, s, fname)) as fh:
+                    next(fh)
+                    for line in fh:
+                        if line.strip():
+                            n += int(float(line.split("\t")[col]))
+                counts[s] = n
         for suffix in ("gene_counts.tsv", "gene_counts_scaled.tsv",
                        "gene_counts_length_scaled.tsv", "gene_lengths.tsv",
                        "gene_tpm.tsv", "transcript_counts.tsv",
@@ -445,6 +461,397 @@ def engine_run_checks(tmp):
         shutil.rmtree(pathlib.Path(tmp) / "repo", ignore_errors=True)
 
 
+def write_text_file(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def make_stub_bin(tmp, name):
+    bin_dir = pathlib.Path(tmp) / ("bin_" + name)
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    dispatcher = bin_dir / "_stub.py"
+    dispatcher.write_text(STUB)
+    py = sys.executable
+    for tool in ("trim_galore", "STAR", "salmon", "Rscript"):
+        wrapper = bin_dir / tool
+        wrapper.write_text('#!/bin/sh\nexec "%s" "%s" "%s" "$@"\n' % (py, dispatcher, tool))
+        wrapper.chmod(0o755)
+    (bin_dir / "python").write_text('#!/bin/sh\nexec "%s" "$@"\n' % py)
+    (bin_dir / "python").chmod(0o755)
+    return bin_dir
+
+
+def run_bash(command, work, bin_dir):
+    env = dict(os.environ)
+    env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+    env["TMPDIR"] = str(work)
+    return subprocess.run(["bash", "-c", command], cwd=work, env=env,
+                          capture_output=True, text=True, timeout=180)
+
+
+def engine_dry_commands(args, targets):
+    cmd = [OXO, "dry-run", "--json", "main.oxoflow", "--samples", "S1,S2"]
+    for target in targets:
+        cmd.extend(["--target", target])
+    cmd.extend(args)
+    p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        raise SystemExit("filter dry-run failed: %s" % p.stderr[-2000:])
+    return {x["name"]: x["command"] for x in json.loads(p.stdout)["plan"]}
+
+
+def custom_content_base(base, markers=True, marker_values=None):
+    """Build the 3-sample fixture for multiqc_custom_content.py drop paths."""
+    if base.exists():
+        shutil.rmtree(base)
+    write_text_file(base / "results/trimgalore/S1_trimmed_2.fastq.gz_trimming_report.txt",
+                    "1005 sequences processed in total\n"
+                    "5 sequences shorter than the length cutoff (20 bp): 5\n")
+    write_text_file(base / "results/trimgalore/S2_trimmed_2.fastq.gz_trimming_report.txt",
+                    "15 sequences processed in total\n"
+                    "10 sequences shorter than the length cutoff (20 bp): 10\n")
+    write_text_file(base / "results/trimgalore/S3_trimmed_2.fastq.gz_trimming_report.txt",
+                    "1500 sequences processed in total\n"
+                    "0 sequences shorter than the length cutoff (20 bp): 0\n")
+    for sid, pct in (("S1", 90.0), ("S2", 10.0), ("S3", 10.0)):
+        write_text_file(base / ("results/star_salmon/log/%s.Log.final.out" % sid),
+                        "Uniquely mapped reads %% | %.2f%%\n" % pct)
+        write_text_file(base / ("results/star_salmon/rseqc/infer_experiment/%s.infer_experiment.txt" % sid),
+                        'Fraction of reads failed to determine: 0.1000\n'
+                        'Fraction of reads explained by "++,--": 0.4500\n'
+                        'Fraction of reads explained by "+-,-+": 0.4500\n')
+        write_text_file(base / ("results/multiqc/strandedness/%s.strandedness.txt" % sid),
+                        "unstranded\n")
+        write_text_file(base / ("reads/%s_R1.fastq.gz" % sid), "r1\n")
+        write_text_file(base / ("reads/%s_R2.fastq.gz" % sid), "r2\n")
+    if markers:
+        values = marker_values or {"S1": "1", "S2": "0", "S3": "1"}
+        for sid, value in values.items():
+            write_text_file(base / ("logs/trim_gate/%s.pass" % sid), value + "\n")
+
+
+def run_custom_content(script, base, gate_dir="logs/trim_gate"):
+    args = [
+        sys.executable, str(script),
+        "--out-dir", "results/multiqc", "--aligner", "star_salmon",
+        "--samples", "S1,S2,S3", "--reads-dir", "reads",
+        "--strandedness", "unstranded",
+        "--strandedness-dir", "results/multiqc/strandedness",
+        "--min-trimmed-reads", "1000", "--gate-dir", gate_dir,
+        "--min-mapped-reads", "50",
+        "--stranded-threshold", "0.8", "--unstranded-threshold", "0.1",
+        "--status-header", str(ROOT / "assets/multiqc/sample_status_header.txt"),
+        "--summary-asset", str(ROOT / "assets/multiqc/strand_check_summary.yaml"),
+        "--composition-asset", str(ROOT / "assets/multiqc/strand_check_composition.yaml"),
+        "--engine-version", "0.38.0",
+    ]
+    return subprocess.run(args, cwd=base, capture_output=True, text=True, timeout=120)
+
+
+def custom_output_checks(base, expect_s2_dropped=True, check_fail_trimmed=True):
+    out = base / "results/multiqc"
+    trimmed = (out / "fail_trimmed_samples_mqc.tsv").read_text().splitlines()
+    if check_fail_trimmed:
+        check(trimmed == ["Sample\tReads after trimming", "S1\t1000", "S2\t5"],
+              "fail_trimmed rows wrong (n<=threshold listing quirk): %r" % trimmed)
+    mapped = (out / "fail_mapped_samples_mqc.tsv").read_text().splitlines()
+    check(any(line.startswith("S3\t") for line in mapped),
+          "fail_mapped should list S3 (10%% < 50%%): %r" % mapped)
+    summary = json.loads((out / "strand_check_summary_mqc.json").read_text())
+    comp = json.loads((out / "strand_check_composition_mqc.json").read_text())
+    if expect_s2_dropped:
+        check(not any(line.startswith("S2\t") for line in mapped),
+              "dropped S2 leaked into fail_mapped: %r" % mapped)
+        check(set(summary["data"]) == {"S1", "S3"},
+              "dropped S2 leaked into strand summary: %r" % sorted(summary["data"]))
+        check(set(comp["data"]) == {"S1", "S3"},
+              "dropped S2 leaked into strand composition: %r" % sorted(comp["data"]))
+    else:
+        check(any(line.startswith("S2\t") for line in mapped),
+              "non-dropped S2 should be in fail_mapped: %r" % mapped)
+        check(set(summary["data"]) == {"S1", "S2", "S3"},
+              "non-dropped S2 missing from strand summary: %r" % sorted(summary["data"]))
+    check(all(summary["data"][sid]["status"] == "pass" for sid in ("S1", "S3")),
+          "S1/S3 strand status should pass: %r" % summary["data"])
+
+
+def mutate_python_copy(script, dst, old, new):
+    text = pathlib.Path(script).read_text()
+    if old not in text:
+        raise SystemExit("mutation target missing in %s: %r" % (script, old[:80]))
+    pathlib.Path(dst).write_text(text.replace(old, new))
+
+
+def custom_content_drop_checks(tmp):
+    script = ROOT / "scripts/multiqc_custom_content.py"
+    base = pathlib.Path(tmp) / "custom_drop"
+    # Real marker files: S2 marker 0 drops it; S1 (exactly at threshold) stays
+    # listed in fail_trimmed by the upstream n <= threshold quirk; S3 fails
+    # mapping but must remain the only non-dropped fail_mapped row.
+    custom_content_base(base)
+    p = run_custom_content(script, base)
+    check(p.returncode == 0, "custom content marker fixture failed: %s" % p.stderr[-1500:])
+    if p.returncode == 0:
+        custom_output_checks(base, expect_s2_dropped=True)
+
+    # Missing marker falls back to the parsed trim report count (< threshold).
+    base_fb = pathlib.Path(tmp) / "custom_drop_fallback"
+    custom_content_base(base_fb, markers=False)
+    p = run_custom_content(script, base_fb, gate_dir="no_such_gate_dir")
+    check(p.returncode == 0, "custom content fallback fixture failed: %s" % p.stderr[-1500:])
+    if p.returncode == 0:
+        custom_output_checks(base_fb, expect_s2_dropped=True)
+
+    # Marker 1 wins over a low trim report: S2 is retained in alignment/strand rows.
+    base_m1 = pathlib.Path(tmp) / "custom_drop_marker1"
+    custom_content_base(base_m1, marker_values={"S1": "1", "S2": "1", "S3": "1"})
+    p = run_custom_content(script, base_m1)
+    check(p.returncode == 0, "custom content marker-1 fixture failed: %s" % p.stderr[-1500:])
+    if p.returncode == 0:
+        custom_output_checks(base_m1, expect_s2_dropped=False)
+
+    # Invalid marker value fails closed.
+    base_bad = pathlib.Path(tmp) / "custom_drop_invalid"
+    custom_content_base(base_bad, marker_values={"S1": "1", "S2": "maybe", "S3": "1"})
+    p = run_custom_content(script, base_bad)
+    check(p.returncode != 0 and "invalid trim_gate marker" in p.stderr,
+          "invalid trim_gate marker did not fail closed: %r" % p.stderr[-800:])
+
+    # Internal mutations prove the drop/fail_trimmed assertions are sensitive.
+    work = pathlib.Path(tmp) / "custom_mut"
+    work.mkdir()
+    mut_mapped = work / "mc_no_mapped_drop.py"
+    mutate_python_copy(script, mut_mapped,
+                       "    mapped_rows = []\n    for sid in samples:\n        if sid in dropped_samples:\n            continue\n",
+                       "    mapped_rows = []\n    for sid in samples:\n        if False:\n            continue\n")
+    base_mut = pathlib.Path(tmp) / "custom_drop_mut_mapped"
+    custom_content_base(base_mut)
+    p = run_custom_content(mut_mapped, base_mut)
+    mapped_text = (base_mut / "results/multiqc/fail_mapped_samples_mqc.tsv").read_text()
+    check(p.returncode == 0 and "S2\t" in mapped_text,
+          "fail_mapped drop-filter mutation was not observable (test would not catch removal)")
+
+    mut_strand = work / "mc_no_strand_drop.py"
+    mutate_python_copy(script, mut_strand,
+                       "    rows = []\n    for sid in samples:\n        if sid in dropped_samples:\n            continue\n",
+                       "    rows = []\n    for sid in samples:\n        if False:\n            continue\n")
+    base_mut2 = pathlib.Path(tmp) / "custom_drop_mut_strand"
+    custom_content_base(base_mut2)
+    p = run_custom_content(mut_strand, base_mut2)
+    summary2 = json.loads((base_mut2 / "results/multiqc/strand_check_summary_mqc.json").read_text())
+    check(p.returncode == 0 and "S2" in summary2["data"],
+          "strand drop-filter mutation was not observable (test would not catch removal)")
+
+    mut_fallback = work / "mc_no_fallback.py"
+    mutate_python_copy(script, mut_fallback,
+                       "        elif n is not None and n < args.min_trimmed_reads:\n            dropped_samples.add(sid)\n",
+                       "        elif False:\n            dropped_samples.add(sid)\n")
+    base_mut3 = pathlib.Path(tmp) / "custom_drop_mut_fallback"
+    custom_content_base(base_mut3, markers=False)
+    p = run_custom_content(mut_fallback, base_mut3, gate_dir="no_such_gate_dir")
+    summary3 = json.loads((base_mut3 / "results/multiqc/strand_check_summary_mqc.json").read_text())
+    check(p.returncode == 0 and "S2" in summary3["data"],
+          "marker-fallback mutation was not observable (test would not catch removal)")
+
+    mut_trim = work / "mc_trim_strict.py"
+    mutate_python_copy(script, mut_trim,
+                       "            if n <= args.min_trimmed_reads:\n                trimmed_rows.append(f\"{sid}\\t{n:g}\\n\")\n",
+                       "            if n < args.min_trimmed_reads:\n                trimmed_rows.append(f\"{sid}\\t{n:g}\\n\")\n")
+    base_mut4 = pathlib.Path(tmp) / "custom_drop_mut_trim"
+    custom_content_base(base_mut4)
+    p = run_custom_content(mut_trim, base_mut4)
+    trimmed4 = (base_mut4 / "results/multiqc/fail_trimmed_samples_mqc.tsv").read_text().splitlines()
+    check(p.returncode == 0 and "S1\t1000" not in trimmed4,
+          "fail_trimmed n<=threshold mutation was not observable")
+    print("  MultiQC custom content dropped-sample / fallback / fail_trimmed checks + mutations PASS")
+
+
+RSEM_GENES_HDR = "gene_id\ttranscript_id(s)\tlength\teffective_length\texpected_count\tTPM\tFPKM\n"
+RSEM_ISO_HDR = "transcript_id\tgene_id\tlength\teffective_length\texpected_count\tTPM\tFPKM\tIsoPct\n"
+
+
+def write_rsem_fixture(w, s2_file=True):
+    d = w / "results/star_rsem"
+    write_text_file(d / "S1.genes.results",
+                    RSEM_GENES_HDR + "G1\tT1\t100\t90\t1200\t100\t50\n")
+    write_text_file(d / "S1.isoforms.results",
+                    RSEM_ISO_HDR + "T1\tG1\t100\t90\t1200\t100\t50\t100\n")
+    if s2_file:
+        write_text_file(d / "S2.genes.results",
+                        RSEM_GENES_HDR + "G1\tT1\t100\t90\t5\t1\t1\n")
+        write_text_file(d / "S2.isoforms.results",
+                        RSEM_ISO_HDR + "T1\tG1\t100\t90\t5\t1\t1\t100\n")
+    write_text_file(d / "rsem.merged.tx2gene.tsv",
+                    "transcript_id\tgene_id\tgene_name\nT1\tG1\tGENE1\n")
+    write_text_file(w / "logs/trim_gate/S1.pass", "1\n")
+    write_text_file(w / "logs/trim_gate/S2.pass", "0\n")
+
+
+def write_pseudo_fixture(w, mode, s2_file=True):
+    base = w / "results" / mode
+    write_text_file(base / (mode + ".merged.tx2gene.tsv"),
+                    "transcript_id\tgene_id\tgene_name\nT1\tG1\tGENE1\n")
+    if mode == "salmon":
+        write_text_file(base / "S1/quant.sf",
+                        "Name\tLength\tEffectiveLength\tTPM\tNumReads\nT1\t100\t100\t1000\t1200\n")
+        if s2_file:
+            write_text_file(base / "S2/quant.sf",
+                            "Name\tLength\tEffectiveLength\tTPM\tNumReads\nT1\t100\t100\t1000\t5\n")
+    else:
+        write_text_file(base / "S1/abundance.tsv",
+                        "target_id\tlength\teff_length\test_counts\ttpm\nT1\t100\t100\t1200\t100\n")
+        if s2_file:
+            write_text_file(base / "S2/abundance.tsv",
+                            "target_id\tlength\teff_length\test_counts\ttpm\nT1\t100\t100\t5\t1\n")
+    write_text_file(w / "logs/trim_gate/S1.pass", "1\n")
+    write_text_file(w / "logs/trim_gate/S2.pass", "0\n")
+
+
+def filter_work(tmp, name):
+    w = pathlib.Path(tmp) / "filter_work" / name
+    w.mkdir(parents=True, exist_ok=True)
+    os.symlink(ROOT / "scripts", w / "scripts")
+    return w
+
+
+def header_and_rows(path):
+    lines = path.read_text().splitlines()
+    return lines[0].split("\t"), [line.split("\t") for line in lines[1:] if line.strip()]
+
+
+def marker_filter_checks(tmp):
+    bin_dir = make_stub_bin(tmp, "filters")
+    star_cmds = engine_dry_commands(
+        ["aligner=star_rsem"],
+        ["quantification::rsem_merge_counts", "quantification::tximport_rsem"])
+    salmon_cmds = engine_dry_commands(
+        ["pseudo_aligner=salmon"], ["quantification::tximport_pseudo"])
+    kallisto_cmds = engine_dry_commands(
+        ["pseudo_aligner=kallisto"], ["quantification::tximport_pseudo"])
+
+    skip_old = '[ "$(cat "$gate")" = "1" ] || continue'
+    skip_new = '[ "$(cat "$gate")" = "1" ] || true'
+
+    # --- rsem_merge_counts ---
+    cmd = star_cmds["quantification::rsem_merge_counts"]
+    w = filter_work(tmp, "rsem_merge")
+    write_rsem_fixture(w)
+    p = run_bash(cmd, w, bin_dir)
+    out = w / "results/star_rsem/rsem_merge_counts/all_samples.gene_counts.tsv"
+    check(p.returncode == 0 and out.is_file(),
+          "rsem_merge_counts valid run failed: %s" % p.stderr[-1200:])
+    if out.is_file():
+        hdr, rows = header_and_rows(out)
+        check(hdr == ["gene_id", "transcript_id(s)", "S1"],
+              "rsem_merge_counts dropped-marker columns wrong: %r" % hdr)
+        check(any(r[-1] == "1200" for r in rows),
+              "rsem_merge_counts S1 numeric count 1200 missing: %r" % rows)
+    w2 = filter_work(tmp, "rsem_merge_missing_marker")
+    write_rsem_fixture(w2)
+    (w2 / "logs/trim_gate/S2.pass").unlink()
+    p = run_bash(cmd, w2, bin_dir)
+    check(p.returncode != 0 and "rsem_merge_counts missing trim gate marker for S2" in p.stderr,
+          "rsem_merge_counts missing marker did not fail closed: %r" % p.stderr[-800:])
+    w3 = filter_work(tmp, "rsem_merge_missing_s1")
+    write_rsem_fixture(w3)
+    (w3 / "results/star_rsem/S1.genes.results").unlink()
+    p = run_bash(cmd, w3, bin_dir)
+    check(p.returncode != 0 and "rsem_merge_counts passing sample S1 has missing/empty results file" in p.stderr,
+          "rsem_merge_counts missing passing file did not fail closed: %r" % p.stderr[-800:])
+    w4 = filter_work(tmp, "rsem_merge_mutation")
+    write_rsem_fixture(w4)
+    p = run_bash(cmd.replace(skip_old, skip_new), w4, bin_dir)
+    mut_out = w4 / "results/star_rsem/rsem_merge_counts/all_samples.gene_counts.tsv"
+    if mut_out.is_file():
+        mut_hdr, _rows = header_and_rows(mut_out)
+        check(p.returncode == 0 and "S2" in mut_hdr,
+              "rsem_merge_counts marker-skip mutation not observable: %r" % mut_hdr)
+    else:
+        check(False, "rsem_merge_counts marker-skip mutation produced no output")
+
+    # --- tximport_rsem ---
+    cmd = star_cmds["quantification::tximport_rsem"]
+    w = filter_work(tmp, "tximport_rsem")
+    write_rsem_fixture(w)
+    p = run_bash(cmd, w, bin_dir)
+    out = w / "results/star_rsem/rsem.merged.gene_counts.tsv"
+    check(p.returncode == 0 and out.is_file(),
+          "tximport_rsem valid run failed: %s" % p.stderr[-1200:])
+    if out.is_file():
+        hdr, rows = header_and_rows(out)
+        check(hdr == ["gene_id", "gene_name", "S1"],
+              "tximport_rsem dropped-marker columns wrong: %r" % hdr)
+        check(any(r[-1] == "1200" for r in rows),
+              "tximport_rsem S1 numeric count 1200 missing: %r" % rows)
+    w2 = filter_work(tmp, "tximport_rsem_missing_marker")
+    write_rsem_fixture(w2)
+    (w2 / "logs/trim_gate/S2.pass").unlink()
+    p = run_bash(cmd, w2, bin_dir)
+    check(p.returncode != 0 and "tximport_rsem missing trim gate marker for S2" in p.stderr,
+          "tximport_rsem missing marker did not fail closed: %r" % p.stderr[-800:])
+    w3 = filter_work(tmp, "tximport_rsem_missing_s1")
+    write_rsem_fixture(w3)
+    (w3 / "results/star_rsem/S1.isoforms.results").unlink()
+    p = run_bash(cmd, w3, bin_dir)
+    check(p.returncode != 0 and "tximport_rsem passing sample S1 has missing/empty isoforms.results" in p.stderr,
+          "tximport_rsem missing passing file did not fail closed: %r" % p.stderr[-800:])
+    w4 = filter_work(tmp, "tximport_rsem_mutation")
+    write_rsem_fixture(w4)
+    p = run_bash(cmd.replace(skip_old, skip_new), w4, bin_dir)
+    mut_out = w4 / "results/star_rsem/rsem.merged.gene_counts.tsv"
+    if mut_out.is_file():
+        mut_hdr, _rows = header_and_rows(mut_out)
+        check(p.returncode == 0 and "S2" in mut_hdr,
+              "tximport_rsem marker-skip mutation not observable: %r" % mut_hdr)
+    else:
+        check(False, "tximport_rsem marker-skip mutation produced no output")
+
+    # --- tximport_pseudo (salmon quant.sf and kallisto abundance.tsv branches) ---
+    for mode, cmds in (("salmon", salmon_cmds), ("kallisto", kallisto_cmds)):
+        cmd = cmds["quantification::tximport_pseudo"]
+        w = filter_work(tmp, "tximport_pseudo_" + mode)
+        write_pseudo_fixture(w, mode)
+        p = run_bash(cmd, w, bin_dir)
+        out = w / ("results/%s/%s.merged.gene_counts.tsv" % (mode, mode))
+        check(p.returncode == 0 and out.is_file(),
+              "tximport_pseudo %s valid run failed: %s" % (mode, p.stderr[-1200:]))
+        if out.is_file():
+            hdr, rows = header_and_rows(out)
+            check(hdr == ["gene_id", "gene_name", "S1"],
+                  "tximport_pseudo %s dropped-marker columns wrong: %r" % (mode, hdr))
+            check(any(r[-1] == "1200" for r in rows),
+                  "tximport_pseudo %s S1 numeric count 1200 missing: %r" % (mode, rows))
+        w2 = filter_work(tmp, "tximport_pseudo_%s_missing_marker" % mode)
+        write_pseudo_fixture(w2, mode)
+        (w2 / "logs/trim_gate/S2.pass").unlink()
+        p = run_bash(cmd, w2, bin_dir)
+        check(p.returncode != 0 and ("tximport_pseudo missing trim gate marker for S2" in p.stderr),
+              "tximport_pseudo %s missing marker did not fail closed: %r" % (mode, p.stderr[-800:]))
+        w3 = filter_work(tmp, "tximport_pseudo_%s_missing_s1" % mode)
+        write_pseudo_fixture(w3, mode)
+        if mode == "salmon":
+            (w3 / "results/salmon/S1/quant.sf").unlink()
+            expected_err = "tximport_pseudo passing sample S1 has missing/empty quant.sf"
+        else:
+            (w3 / "results/kallisto/S1/abundance.tsv").unlink()
+            expected_err = "tximport_pseudo passing sample S1 has missing/empty abundance.tsv"
+        p = run_bash(cmd, w3, bin_dir)
+        check(p.returncode != 0 and expected_err in p.stderr,
+              "tximport_pseudo %s missing passing file did not fail closed: %r" % (mode, p.stderr[-800:]))
+        w4 = filter_work(tmp, "tximport_pseudo_%s_mutation" % mode)
+        write_pseudo_fixture(w4, mode)
+        p = run_bash(cmd.replace(skip_old, skip_new), w4, bin_dir)
+        mut_out = w4 / ("results/%s/%s.merged.gene_counts.tsv" % (mode, mode))
+        if mut_out.is_file():
+            mut_hdr, _rows = header_and_rows(mut_out)
+            check(p.returncode == 0 and "S2" in mut_hdr,
+                  "tximport_pseudo %s marker-skip mutation not observable: %r" % (mode, mut_hdr))
+        else:
+            check(False, "tximport_pseudo %s marker-skip mutation produced no output")
+
+    print("  aggregation marker filters (rsem_merge_counts/tximport_rsem/tximport_pseudo both modes) executed + mutations PASS")
+
+
 def main():
     if not (os.path.isfile(OXO) or shutil.which(OXO)):
         raise SystemExit("oxo-flow binary not available (pass path or set OXO)")
@@ -453,8 +860,8 @@ def main():
     # unit boundary, or the executed engine run) so each mutation exercises
     # its targeted check without re-running unrelated engine closures.
     only = os.environ.get("TRIM_GATE_ONLY", "all")
-    if only not in ("all", "static", "unit", "engine"):
-        raise SystemExit("TRIM_GATE_ONLY must be all, static, unit or engine")
+    if only not in ("all", "static", "unit", "engine", "filters"):
+        raise SystemExit("TRIM_GATE_ONLY must be all, static, unit, engine or filters")
     if only in ("all", "static"):
         static_checks()
     with tempfile.TemporaryDirectory(prefix="rnaseq-trim-gate-") as tmp:
@@ -462,6 +869,9 @@ def main():
             script_unit_checks(tmp)
         if only in ("all", "engine"):
             engine_run_checks(tmp)
+        if only in ("all", "filters"):
+            custom_content_drop_checks(tmp)
+            marker_filter_checks(tmp)
     if failures:
         print("\n%d trim-gate FAILURE(S)" % len(failures))
         for f in failures:

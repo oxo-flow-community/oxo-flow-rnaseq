@@ -295,7 +295,7 @@ if [ "${AUDIT_FIXES_WRAPPER_ONLY:-}" = "strandedness" ]; then
         --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
         --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
         --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
-        --engine-version 0.36.1 > "$W/wrapper.log" 2>&1 \
+        --engine-version 0.38.0 > "$W/wrapper.log" 2>&1 \
         || { cat "$W/wrapper.log" >&2; fail "MultiQC wrapper failed on wrapper-only per-sample strandedness"; }
     python3 - "$W/results/multiqc/strand_check_summary_mqc.json" <<'PY'
 import json, sys
@@ -381,7 +381,7 @@ python3 "$ROOT/scripts/multiqc_custom_content.py" \
     --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
     --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
     --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
-    --engine-version 0.36.1 > "$WM/wrapper.log" 2>&1 \
+    --engine-version 0.38.0 > "$WM/wrapper.log" 2>&1 \
     || { cat "$WM/wrapper.log" >&2; fail "MultiQC wrapper failed on mixed metadata"; }
 python3 - "$WM/results/multiqc/strand_check_summary_mqc.json" <<'PY'
 import json, sys
@@ -423,7 +423,7 @@ python3 "$ROOT/scripts/multiqc_custom_content.py" \
     --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
     --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
     --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
-    --engine-version 0.36.1 > "$WA/wrapper.log" 2>&1 \
+    --engine-version 0.38.0 > "$WA/wrapper.log" 2>&1 \
     || { cat "$WA/wrapper.log" >&2; fail "MultiQC wrapper failed on auto-fallback metadata"; }
 python3 - "$WA/results/multiqc/strand_check_summary_mqc.json" <<'PY'
 import json, sys
@@ -461,7 +461,7 @@ python3 "$ROOT/scripts/multiqc_custom_content.py" \
     --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
     --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
     --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
-    --engine-version 0.36.1 > "$WG/wrapper.log" 2>&1 \
+    --engine-version 0.38.0 > "$WG/wrapper.log" 2>&1 \
     || { cat "$WG/wrapper.log" >&2; fail "MultiQC wrapper rejected global auto"; }
 python3 - "$WG/results/multiqc/strand_check_summary_mqc.json" <<'PY'
 import json, sys

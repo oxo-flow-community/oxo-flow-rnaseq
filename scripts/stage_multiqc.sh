@@ -60,6 +60,7 @@ done
 [ -n "$ALIGNER" ] || die "--aligner is required"
 
 SAMPLE_COUNT=0
+SAMPLE_ARR=()
 if [ -n "$SAMPLES" ]; then
     IFS=',' read -r -a SAMPLE_ARR <<< "$SAMPLES"
     for s in "${SAMPLE_ARR[@]}"; do
@@ -76,7 +77,9 @@ OUT_PREFIX="${OUT_DIR%/}/"
 # contributors still stage when present, while post-trim contributors are
 # skipped even if stale files linger from an earlier run.
 sample_dropped() {
-    local s="$1" marker="logs/trim_gate/$s.pass" value=""
+    local s="$1"
+    local marker="logs/trim_gate/$s.pass"
+    local value=""
     [ -f "$marker" ] || return 1
     IFS= read -r value < "$marker" || true
     [ "$value" = "0" ]
@@ -84,6 +87,9 @@ sample_dropped() {
 
 path_sample() {
     local rel="$1" base="${1##*/}" s best="" bestlen=0 match
+    # Empty SAMPLE_ARR cannot be expanded under `set -u` on bash 3.2; with no
+    # --samples there is no per-sample identity to match.
+    [ -n "$SAMPLES" ] || { printf '%s' "$best"; return 0; }
     for s in "${SAMPLE_ARR[@]}"; do
         [ -n "$s" ] || continue
         match=0

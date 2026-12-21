@@ -426,4 +426,139 @@ test ! -e "$FIX/mqc_stage/S1.markdup.sorted.bam.stats" || { echo "combined: mark
 test -s "$FIX/mqc_stage/S1.fq_lint.txt" || { echo "combined: raw fq_lint not staged"; exit 1; }
 echo "  combined skip_trimming + with_umi + skip_markduplicates staging PASS"
 
+# Optional --samples omitted: path_sample() must not expand an empty/unset
+# SAMPLE_ARR under `set -u` (regression: previously crashed with unbound
+# variable when --samples was omitted).
+setup_default_fixture
+(
+    cd "$FIX"
+    rm -rf mqc_stage
+    bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+        --aligner star_salmon -- "${stage_inputs[@]}"
+) >"$TMP/no_samples.out" 2>"$TMP/no_samples.err"
+grep -F -q 'staged ' "$TMP/no_samples.out"
+if grep -F -q 'unbound variable' "$TMP/no_samples.err"; then
+    cat "$TMP/no_samples.err" >&2
+    echo "omitting --samples crashed with unbound variable"
+    exit 1
+fi
+test -s "$FIX/mqc_stage/S1_raw_1_fastqc.html"
+echo "  omitting optional --samples stages contributors without unbound SAMPLE_ARR"
+
+# Dropped-sample staging: marker 0 skips post-trim contributors (including
+# required ones, even when missing) while retaining pre-trim raw/trim QC.
+setup_default_fixture
+mkdir -p "$FIX/logs/trim_gate" "$FIX/results/fastqc/trim"
+printf '1\n' > "$FIX/logs/trim_gate/S1.pass"
+printf '0\n' > "$FIX/logs/trim_gate/S2.pass"
+printf 'trim fastqc\n' > "$FIX/results/fastqc/trim/S2_trimmed_1_val_1_fastqc.html"
+dropped_inputs=("${stage_inputs[@]}" results/fastqc/trim/S2_trimmed_1_val_1_fastqc.html)
+
+run_dropped_stage() {
+    local script="$1" out="$2" err="$3"
+    rm -rf "$FIX/mqc_stage"
+    (
+        cd "$FIX"
+        bash "$script" --stage-dir mqc_stage --out-dir results \
+            --aligner star_salmon --pseudo-aligner "" \
+            --with-umi false --umi-dedup-tool umitools \
+            --skip-alignment false --skip-fastqc false --skip-trimming false \
+            --skip-linting false --skip-qc false --skip-deseq2-qc false \
+            --skip-quantification-merge false --skip-pseudo-alignment false \
+            --skip-markduplicates false --samples S1,S2 \
+            -- "${dropped_inputs[@]}"
+    ) >"$out" 2>"$err"
+}
+
+if ! run_dropped_stage "$STAGE" "$TMP/dropped.out" "$TMP/dropped.err"; then
+    cat "$TMP/dropped.err" >&2
+    echo "dropped-sample staging unexpectedly failed"
+    exit 1
+fi
+grep -F -q 'skipping contributor for sample S2 dropped by min_trimmed_reads: results/star_salmon/log/S2.Log.final.out' "$TMP/dropped.err" \
+    || { cat "$TMP/dropped.err" >&2; echo "missing dropped post-trim basename-match warning"; exit 1; }
+grep -F -q 'skipping contributor for sample S2 dropped by min_trimmed_reads: results/star_salmon/S2/quant.sf' "$TMP/dropped.err" \
+    || { cat "$TMP/dropped.err" >&2; echo "missing dropped post-trim directory-match warning"; exit 1; }
+test -s "$FIX/mqc_stage/S1.Log.final.out" || { ls -la "$FIX/mqc_stage" >&2; cat "$TMP/dropped.out" "$TMP/dropped.err" >&2; exit 1; }
+test -s "$FIX/mqc_stage/S1/quant.sf"
+test ! -e "$FIX/mqc_stage/S2.Log.final.out" || { echo "dropped S2 alignment log was staged"; exit 1; }
+test ! -e "$FIX/mqc_stage/S2/quant.sf" || { echo "dropped S2 quant.sf was staged"; exit 1; }
+test ! -e "$FIX/mqc_stage/S2/rnaseq_qc_results.txt" || { echo "dropped S2 qualimap result was staged"; exit 1; }
+test ! -e "$FIX/mqc_stage/S2.infer_experiment.txt" || { echo "dropped S2 rseqc file was staged"; exit 1; }
+test -s "$FIX/mqc_stage/S2_raw_1_fastqc.html" || { echo "pre-trim raw FastQC for dropped S2 was not staged"; exit 1; }
+test -s "$FIX/mqc_stage/S2_trimmed_1.fastq.gz_trimming_report.txt" || { echo "pre-trim trim report for dropped S2 was not staged"; exit 1; }
+test -s "$FIX/mqc_stage/S2.fq_lint.txt" || { echo "pre-trim raw fq_lint for dropped S2 was not staged"; exit 1; }
+test -s "$FIX/mqc_stage/S2_trimmed_1_val_1_fastqc.html" || { echo "pre-trim fastqc/trim for dropped S2 was not staged"; exit 1; }
+echo "  dropped-sample staging skips post-trim files and keeps pre-trim QC"
+
+# Drop check precedes required-file validation: a missing required S2 file is
+# skipped (not an error) when the sample marker is 0.
+rm "$FIX/results/star_salmon/log/S2.Log.final.out"
+run_dropped_stage "$STAGE" "$TMP/dropped_missing.out" "$TMP/dropped_missing.err"
+test -s "$FIX/mqc_stage/S1.Log.final.out"
+test ! -e "$FIX/mqc_stage/S2.Log.final.out"
+echo "  dropped sample skips missing required post-trim contributor before required check"
+
+# Mutation 1: disabling the dropped-sample skip lets S2 post-trim files stage,
+# which the assertions above would catch.
+setup_default_fixture
+mkdir -p "$FIX/logs/trim_gate" "$FIX/results/fastqc/trim"
+printf '1\n' > "$FIX/logs/trim_gate/S1.pass"
+printf '0\n' > "$FIX/logs/trim_gate/S2.pass"
+printf 'trim fastqc\n' > "$FIX/results/fastqc/trim/S2_trimmed_1_val_1_fastqc.html"
+dropped_inputs=("${stage_inputs[@]}" results/fastqc/trim/S2_trimmed_1_val_1_fastqc.html)
+python3 - "$STAGE" "$TMP/stage_no_drop.sh" <<'PY'
+import pathlib, sys
+t = pathlib.Path(sys.argv[1]).read_text()
+old = '    if [ -n "$sample_id" ] && sample_dropped "$sample_id" \\\n        && ! is_pretrim_contributor "$rel"; then'
+new = '    if false && [ -n "$sample_id" ] && sample_dropped "$sample_id" \\\n        && ! is_pretrim_contributor "$rel"; then'
+assert old in t
+pathlib.Path(sys.argv[2]).write_text(t.replace(old, new, 1))
+PY
+run_dropped_stage "$TMP/stage_no_drop.sh" "$TMP/mut_drop.out" "$TMP/mut_drop.err"
+test -s "$FIX/mqc_stage/S2.Log.final.out" \
+    || { echo "drop-filter mutation was not observable (mutated script did not stage S2)"; exit 1; }
+echo "  mutation: removing dropped-sample skip is caught by drop assertions"
+
+# Mutation 2: removing the pre-trim exemption drops S2 raw/trim QC, which the
+# pre-trim assertions above would catch.
+setup_default_fixture
+mkdir -p "$FIX/logs/trim_gate" "$FIX/results/fastqc/trim"
+printf '1\n' > "$FIX/logs/trim_gate/S1.pass"
+printf '0\n' > "$FIX/logs/trim_gate/S2.pass"
+printf 'trim fastqc\n' > "$FIX/results/fastqc/trim/S2_trimmed_1_val_1_fastqc.html"
+dropped_inputs=("${stage_inputs[@]}" results/fastqc/trim/S2_trimmed_1_val_1_fastqc.html)
+python3 - "$STAGE" "$TMP/stage_no_pretrim_exception.sh" <<'PY'
+import pathlib, sys
+t = pathlib.Path(sys.argv[1]).read_text()
+old = '        && ! is_pretrim_contributor "$rel"; then'
+new = '        && true; then'
+assert old in t
+pathlib.Path(sys.argv[2]).write_text(t.replace(old, new, 1))
+PY
+run_dropped_stage "$TMP/stage_no_pretrim_exception.sh" "$TMP/mut_pretrim.out" "$TMP/mut_pretrim.err"
+test ! -e "$FIX/mqc_stage/S2_raw_1_fastqc.html" \
+    || { echo "pre-trim exemption mutation was not observable (raw FastQC still staged)"; exit 1; }
+echo "  mutation: removing pre-trim exemption is caught by pre-trim assertions"
+
+# Mutation 3: path_sample returning no sample disables path-based drops.
+setup_default_fixture
+mkdir -p "$FIX/logs/trim_gate" "$FIX/results/fastqc/trim"
+printf '1\n' > "$FIX/logs/trim_gate/S1.pass"
+printf '0\n' > "$FIX/logs/trim_gate/S2.pass"
+printf 'trim fastqc\n' > "$FIX/results/fastqc/trim/S2_trimmed_1_val_1_fastqc.html"
+dropped_inputs=("${stage_inputs[@]}" results/fastqc/trim/S2_trimmed_1_val_1_fastqc.html)
+python3 - "$STAGE" "$TMP/stage_no_path_sample.sh" <<'PY'
+import pathlib, sys
+t = pathlib.Path(sys.argv[1]).read_text()
+old = "    printf '%s' \"$best\"\n}\n"
+new = "    printf '%s' \"\"\n}\n"
+assert old in t
+pathlib.Path(sys.argv[2]).write_text(t.replace(old, new, 1))
+PY
+run_dropped_stage "$TMP/stage_no_path_sample.sh" "$TMP/mut_path.out" "$TMP/mut_path.err"
+test -s "$FIX/mqc_stage/S2.Log.final.out" \
+    || { echo "path_sample mutation was not observable (S2 was still dropped)"; exit 1; }
+echo "  mutation: path_sample removal is caught by dropped-path assertions"
+
 echo "  stage_multiqc tests PASS"

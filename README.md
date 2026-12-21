@@ -25,8 +25,9 @@ and per-sample QC.
 
 ### 1. Install oxo-flow
 
-This workflow requires **oxo-flow >= 0.36.1** (validated and CI-pinned on
-v0.38.0 with a verified release-asset SHA-256). Release binary (recommended):
+This workflow requires **oxo-flow >= 0.38.0** (validated and CI-pinned on
+v0.38.0 with a verified release-asset SHA-256; the STAR-index URL/missing-source
+fail-closed tests rely on 0.38 behaviour). Release binary (recommended):
 
 ```bash
 curl -fL -o oxo-flow.tar.gz https://github.com/Traitome/oxo-flow/releases/latest/download/oxo-flow-latest-x86_64-unknown-linux-gnu.tar.gz
@@ -99,7 +100,7 @@ you need conda or mamba to create and activate these environments.
 ## Usage
 
 ```bash
-# Point OXO at your oxo-flow binary (>= 0.36.1; validated on 0.38.0)
+# Point OXO at your oxo-flow binary (>= 0.38.0; validated on 0.38.0)
 export OXO=oxo-flow
 
 # 1. Validate and lint the workflow
@@ -216,7 +217,7 @@ Key points:
 - **Per-sample metadata** (e.g. `strandedness`) goes in a TSV referenced by
   `[workflow] metadata_file = "meta.tsv"` — first column = sample id,
   additional columns become `{meta.<column>}` values. This is a
-  `[workflow]` table key (engine 0.36.1 does not accept it as a CLI
+  `[workflow]` table key (the engine does not accept it as a CLI
   `KEY=VALUE` override); add the line to the workflow if you need
   per-sample values (see "Per-sample strandedness" below).
 - **Sample names must match the FASTQ file names**:
@@ -340,7 +341,7 @@ S1        forward
 S2        unstranded
 ```
 
-Engine 0.36.1 only loads `metadata_file` from `[workflow]`; passing
+The engine loads `metadata_file` only from `[workflow]`; passing
 `metadata_file=...` as a CLI `KEY=VALUE` override is not honored.
 
 Every strandedness consumer (HISAT2 `--rna-strandness`, featureCounts `-s`,
@@ -531,20 +532,27 @@ regression checks) against the default fixture config, then the offline
 executed suites: environment-pin + container audit, DESeq2 degenerate-input
 and SummarizedExperiment assay-mapping tests (base R with deterministic stub
 packages), STAR index builder shell tests, skip_trimming / skip_markduplicates
-passthrough + gate-matrix tests (including real-engine plan-time
-`reads_count` threshold/bypass checks and rendered MultiQC-shell staging),
+passthrough + gate-matrix tests (including real-engine marker-boundary
+checks for the shared trim_gate gate and rendered MultiQC-shell staging),
 the chain-wide min_trimmed_reads gate (marker-rule/static contract, `trim_gate.py`
-unit boundary, and an executed target-scoped engine run with boundary stubs
-on a 1200-read S1 + 5-read S2 cohort asserting S2 is excluded from alignment,
+unit boundary, an executed target-scoped engine run with boundary stubs on a
+1200-read S1 + 5-read S2 cohort asserting S2 is excluded from alignment,
 Salmon, tximport counts and DESeq2 plus skip_trimming bypass and gate-removal
-mutations), MultiQC staging tests across skip flags, UMI/contaminant/paired
-Kraken2/tx2gene_rsem/HISAT2/MultiQC branch checks, fail-closed helper-script
-tests, and mutation self-tests; exits non-zero on any failure. CI pins
+mutations, executed MultiQC custom-content dropped-sample / fail_trimmed /
+fail_mapped / strand checks with mutation probes, and executed
+`rsem_merge_counts` / `tximport_rsem` / `tximport_pseudo` marker-filter
+shells with dropped-marker skip, missing-marker and missing-passing-file
+fail-closed cases and mutations), MultiQC staging tests across skip flags
+(including omitted `--samples` and dropped-sample pre/post-trim staging with
+mutation probes), UMI/contaminant/paired Kraken2/tx2gene_rsem/HISAT2/MultiQC
+branch checks, fail-closed helper-script tests, and mutation self-tests; exits
+non-zero on any failure. CI pins
 oxo-flow v0.38.0 (`x86_64-unknown-linux-gnu` release asset, SHA-256 verified)
 and installs base R for the offline stub-package tests. The offline suite
 needs `bash`, `python3` (>=3.11 for `tomllib`), `Rscript`/`R CMD INSTALL`,
-and `perl`; it downloads no tool environments (the trim-gate test runs one
-target-scoped `oxo-flow run` against deterministic boundary stubs on PATH).
+and `perl`; it downloads no tool environments (the trim-gate test runs
+target-scoped engine dry-runs plus one target-scoped `oxo-flow run` against
+deterministic boundary stubs on PATH).
 
 The full suite remains the default. For CI and local iteration, `test/run.sh`
 accepts named shards (`core`, `branches`, `audit-fixes`, `audit-sweep`,

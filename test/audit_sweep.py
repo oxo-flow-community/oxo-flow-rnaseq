@@ -394,7 +394,6 @@ def run_strandedness_invalid():
     # strandedness_meta invalid metadata value
     meta = "sample\tstrandedness\nS1\tbogus\n"
     work = make_custom_variant(metadata=meta)
-    plan = dry_json(work, "--samples", "S1") if False else None
     # dry_json always passes first:1; use S1 explicitly via samples
     p = subprocess.run(
         [OXO, "dry-run", "--json", "main.oxoflow", "--samples", "S1"],
@@ -434,7 +433,7 @@ def run_strandedness_invalid():
         "--status-header", str(ROOT / "assets/multiqc/sample_status_header.txt"),
         "--summary-asset", str(ROOT / "assets/multiqc/strand_check_summary.yaml"),
         "--composition-asset", str(ROOT / "assets/multiqc/strand_check_composition.yaml"),
-        "--engine-version", "0.36.1",
+        "--engine-version", "0.38.0",
     ]
     r = subprocess.run(args, cwd=w, capture_output=True, text=True, timeout=120)
     check(r.returncode != 0, "multiqc wrapper accepted invalid global strandedness")
@@ -457,7 +456,7 @@ def run_strandedness_invalid():
         "--status-header", str(ROOT / "assets/multiqc/sample_status_header.txt"),
         "--summary-asset", str(ROOT / "assets/multiqc/strand_check_summary.yaml"),
         "--composition-asset", str(ROOT / "assets/multiqc/strand_check_composition.yaml"),
-        "--engine-version", "0.36.1",
+        "--engine-version", "0.38.0",
     ]
     r = subprocess.run(args, cwd=w, capture_output=True, text=True, timeout=120)
     check(r.returncode != 0, "multiqc wrapper accepted invalid per-sample strandedness")

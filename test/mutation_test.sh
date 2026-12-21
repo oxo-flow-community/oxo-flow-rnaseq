@@ -494,8 +494,10 @@ assert old in t
 p.write_text(t.replace(old, "", 1))
 '
 
-# 34. Chain-wide min_trimmed_reads gate removed from the aligner: a low-read
-#     sample leaks into alignment and the executed drop test must catch it.
+# 34. Chain-wide min_trimmed_reads gate removed from the aligner: the static
+#     contract catches the missing aligner gate (the selector below runs only
+#     TRIM_GATE_ONLY=static; the executed low-read drop test is the separate
+#     chain-wide engine run in trim_gate_test.py).
 run_mutation "trim_gate_chain_wide_align_gate_removed" "test/trim_gate_test.sh" '
 p = root / "modules/alignment.oxoflow"
 t = p.read_text()
@@ -508,12 +510,23 @@ p.write_text(t.replace(old, new, 1))
 while [ "${#PIDS[@]}" -gt 0 ]; do
     wait_one
 done
-EXPECTED=0
-for ((i = 1; i <= CASE_INDEX; i++)); do
-    if [ "$SHARD_N" -eq 1 ] || [ $(( (i - 1) % SHARD_N )) -eq $((SHARD_K - 1)) ]; then
-        EXPECTED=$((EXPECTED + 1))
-    fi
-done
+# Fixed mutation-registry contract: deleting or disabling a run_mutation case
+# must fail CI rather than silently lowering the expected caught count.
+TOTAL_MUTATIONS=34
+MUTATION_SHARD_SIZE=17
+if [ "$CASE_INDEX" -ne "$TOTAL_MUTATIONS" ]; then
+    fail "mutation registry has $CASE_INDEX cases, expected $TOTAL_MUTATIONS"
+fi
+case "$SHARD_N" in
+    1) EXPECTED=$TOTAL_MUTATIONS ;;
+    2) EXPECTED=$MUTATION_SHARD_SIZE ;;
+    *) EXPECTED=0
+       for ((i = 1; i <= TOTAL_MUTATIONS; i++)); do
+           if [ $(( (i - 1) % SHARD_N )) -eq $((SHARD_K - 1)) ]; then
+               EXPECTED=$((EXPECTED + 1))
+           fi
+       done ;;
+esac
 if [ "$CAUGHT" -ne "$EXPECTED" ]; then
     fail "expected $EXPECTED mutations, caught $CAUGHT"
 fi
