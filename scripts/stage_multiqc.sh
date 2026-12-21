@@ -70,6 +70,42 @@ fi
 mkdir -p "$STAGE_DIR"
 OUT_PREFIX="${OUT_DIR%/}/"
 
+# Per-sample min_trimmed_reads drop markers (written by the trim_gate rule:
+# logs/trim_gate/<sample>.pass = 1 pass / 0 dropped). A dropped sample is
+# excluded from the downstream chain upstream 3.28-style; its raw/trim QC
+# contributors still stage when present, while post-trim contributors are
+# skipped even if stale files linger from an earlier run.
+sample_dropped() {
+    local s="$1" marker="logs/trim_gate/$s.pass" value=""
+    [ -f "$marker" ] || return 1
+    IFS= read -r value < "$marker" || true
+    [ "$value" = "0" ]
+}
+
+path_sample() {
+    local rel="$1" base="${1##*/}" s best="" bestlen=0 match
+    for s in "${SAMPLE_ARR[@]}"; do
+        [ -n "$s" ] || continue
+        match=0
+        case "/$rel/" in *"/$s/"*) match=1 ;; esac
+        case "$base" in
+            "$s"|"$s".*|"$s"_*) match=1 ;;
+        esac
+        if [ "$match" -eq 1 ] && [ "${#s}" -gt "$bestlen" ]; then
+            best="$s"
+            bestlen="${#s}"
+        fi
+    done
+    printf '%s' "$best"
+}
+
+is_pretrim_contributor() {
+    case "$1" in
+        fastqc/raw/*|fastqc/trim/*|trimgalore/*|fq_lint/raw/*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # DESeq2 QC writes a status marker next to its tables. `ok` is a computed
 # result; `skipped` marks the degenerate-input placeholders (<=1 sample or
 # <=1 gene) that keep the rule's declared outputs satisfiable but must not
@@ -304,6 +340,14 @@ for f in "$@"; do
     esac
 
     classify "$rel"
+
+    sample_id=$(path_sample "$rel")
+    if [ -n "$sample_id" ] && sample_dropped "$sample_id" \
+        && ! is_pretrim_contributor "$rel"; then
+        warn "skipping contributor for sample $sample_id dropped by min_trimmed_reads: $f"
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
 
     if [ "$REQUIRED" -ne 1 ]; then
         if [ -e "$f" ]; then

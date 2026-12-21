@@ -338,6 +338,7 @@ V="$TMP/hisat_variant"
 mkdir -p "$V"
 cp -R "$ROOT/modules" "$V/modules"; cp -R "$ROOT/scripts" "$V/scripts"
 cp -R "$ROOT/envs" "$V/envs"; cp -R "$ROOT/assets" "$V/assets"
+mkdir -p "$V/test"; cp -R "$ROOT/test/fixtures" "$V/test/fixtures"
 printf 'sample\tstrandedness\nS1\tforward\nS2\treverse\n' > "$V/meta.tsv"
 sed 's|^version = "1.0.0"$|version = "1.0.0"\nmetadata_file = "meta.tsv"|' "$ROOT/main.oxoflow" > "$V/main.oxoflow"
 ( cd "$V" && "$OXO" dry-run --json main.oxoflow --samples S1,S2 aligner=hisat2 > hisat.json 2>/dev/null ) \

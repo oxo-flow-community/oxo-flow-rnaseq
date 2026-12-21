@@ -337,6 +337,7 @@ expand_inputs = [
     { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.Log.final.out", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.bowtie2.log", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/rseqc/infer_experiment/{sample}.infer_experiment.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "logs/trim_gate/{sample}.pass", variables = { sample = "config.samples_list" } },
 ]
 output = [
     "{config.out_dir}/multiqc/fail_trimmed_samples_mqc.tsv",
@@ -360,6 +361,7 @@ python scripts/multiqc_custom_content.py \\
     --strandedness {config.strandedness} \\
     --strandedness-dir {config.out_dir}/multiqc/strandedness \\
     --min-trimmed-reads {config.min_trimmed_reads} \\
+    --gate-dir logs/trim_gate \\
     --min-mapped-reads {config.min_mapped_reads} \\
     --stranded-threshold {config.stranded_threshold} \\
     --unstranded-threshold {config.unstranded_threshold} \\

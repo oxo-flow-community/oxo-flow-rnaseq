@@ -49,9 +49,9 @@ p.write_text(t.replace(needle, needle + "    quit(save = \"no\", status = 0, run
 run_mutation "fastqc_gate_trimmed_path" "test/fastq_gate_test.sh" '
 p = root / "modules/fastq_qc.oxoflow"
 t = p.read_text()
-old = "reads_count(\x27{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz\x27)"
-new = "reads_count(\x27{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz\x27)"
-assert old in t
+old = "(!config.skip_fastqc && !config.skip_bbsplit && !config.remove_ribo_rna) && (regex_extract(\x27logs/trim_gate/{sample}.pass\x27, \x27([01])\x27, 1) == 1)"
+new = "(!config.skip_fastqc && !config.skip_bbsplit && !config.remove_ribo_rna) && (config.skip_trimming || reads_count(\x27{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz\x27) >= config.min_trimmed_reads)"
+assert old in t, "fastqc_filtered shared trim gate missing"
 p.write_text(t.replace(old, new, 1))
 '
 
@@ -144,11 +144,11 @@ p.write_text(t.replace(old, new, 1))
 '
 
 # 11. fastqc_filtered gate loses the skip_trimming bypass.
-run_mutation "fastqc_gate_bypass_removed" "test/fastq_gate_test.sh" '
-p = root / "modules/fastq_qc.oxoflow"
+run_mutation "trim_gate_skip_trimming_bypass_removed" "test/trim_gate_test.sh" '
+p = root / "scripts/trim_gate.py"
 t = p.read_text()
-old = "(config.skip_trimming || reads_count(\x27{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz\x27) >= config.min_trimmed_reads)"
-new = "(reads_count(\x27{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz\x27) >= config.min_trimmed_reads)"
+old = "    if args.skip_trimming == \"true\":\n        value = 1\n"
+new = "    if False:\n        value = 1\n"
 assert old in t
 p.write_text(t.replace(old, new, 1))
 '
@@ -257,8 +257,8 @@ p.write_text(t.replace(old, new, 1))
 run_mutation "stringtie_skip_alignment_gate_removed" "test/audit_fixes_test.sh" '
 p = root / "modules/quantification.oxoflow"
 t = p.read_text()
-old = "when = \"!config.skip_stringtie && !config.skip_alignment\""
-new = "when = \"!config.skip_stringtie\""
+old = "(!config.skip_stringtie && !config.skip_alignment) && (regex_extract(\x27logs/trim_gate/{sample}.pass\x27, \x27([01])\x27, 1) == 1)"
+new = "(!config.skip_stringtie) && (regex_extract(\x27logs/trim_gate/{sample}.pass\x27, \x27([01])\x27, 1) == 1)"
 assert old in t
 p.write_text(t.replace(old, new, 1))
 '
@@ -370,4 +370,15 @@ assert old in t
 p.write_text(t.replace(old, "", 1))
 '
 
-echo "  mutation_test PASS (33 mutations caught)"
+# 34. Chain-wide min_trimmed_reads gate removed from the aligner: a low-read
+#     sample leaks into alignment and the executed drop test must catch it.
+run_mutation "trim_gate_chain_wide_align_gate_removed" "test/trim_gate_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+old = "when = \"(config.aligner == \x27star_salmon\x27 && !config.skip_alignment && config.skip_bbsplit && !config.remove_ribo_rna) && (regex_extract(\x27logs/trim_gate/{sample}.pass\x27, \x27([01])\x27, 1) == 1)\""
+new = "when = \"(config.aligner == \x27star_salmon\x27 && !config.skip_alignment && config.skip_bbsplit && !config.remove_ribo_rna)\""
+assert old in t, "star_align gated when missing"
+p.write_text(t.replace(old, new, 1))
+'
+
+echo "  mutation_test PASS (34 mutations caught)"

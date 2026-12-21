@@ -54,6 +54,9 @@ def link_repo_dirs(dest, extra=()):
         dst = dest / name
         if not dst.exists():
             shutil.copytree(src, dst)
+    fixtures = dest / "test" / "fixtures"
+    if not fixtures.exists():
+        shutil.copytree(ROOT / "test" / "fixtures", fixtures)
 
 
 def dry_json(workdir, *args):

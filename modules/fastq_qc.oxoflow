@@ -345,6 +345,35 @@ memory = "1G"
 [rules.environment]
 conda = "envs/cat_fastq.yaml"
 
+# Per-sample min_trimmed_reads drop gate (upstream 3.28 filters
+# FASTQ_FASTQC_UMITOOLS_TRIMGALORE.out.reads by the trimmed read count before
+# any downstream step, then drops failing samples from every downstream
+# channel). The count is computed once here into a tiny per-sample marker;
+# every post-trim rule declares the marker input and gates on its value via
+# regex_extract(..., '([01])', 1) == 1. skip_trimming=true writes 1 (upstream
+# applies no trim-count drop filter when trimming is skipped).
+[[rules]]
+name = "trimmed_read_gate"
+description = "Per-sample min_trimmed_reads gate marker (nf-core/rnaseq trimmed-read drop filter, computed once)"
+input = ["{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz"]
+output = ["logs/trim_gate/{sample}.pass"]
+shell = """
+set -euo pipefail
+mkdir -p logs/trim_gate
+rm -f {output[0]}
+python scripts/trim_gate.py \\
+    --trimmed-fastq {input[0]} \\
+    --min-trimmed-reads {config.min_trimmed_reads} \\
+    --skip-trimming {config.skip_trimming} \\
+    --out {output[0]}
+[ -s {output[0]} ] || { echo "ERROR: trimmed_read_gate did not produce {output[0]}" >&2; exit 1; }
+"""
+[rules.resources]
+threads = 1
+memory = "2G"
+[rules.environment]
+conda = "envs/python.yaml"
+
 # FQ_LINT_AFTER_TRIMMING
 [[rules]]
 name = "fq_lint_trimmed"
@@ -352,12 +381,13 @@ description = "Lint trimmed FASTQs with fq (nf-core FQ_LINT_AFTER_TRIMMING)"
 input = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_1_val_1.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/fq_lint/trimmed/{sample}.fq_lint.txt"]
 shell = """
 fq lint {config.extra_fqlint_args} {input[0]} {input[1]} > {output[0]}
 """
-when = "!config.skip_linting && !config.skip_trimming"
+when = "(!config.skip_linting && !config.skip_trimming) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -485,6 +515,7 @@ input = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_1_val_1.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
     "{config.out_dir}/reference/bbsplit_index",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/bbsplit/{sample}_primary_1.fastq.gz",
@@ -541,7 +572,7 @@ mkdir -p "$OUT_DIR/log"
 mv {sample}_primary_1.fastq.gz {sample}_primary_2.fastq.gz {sample}.stats.txt "$OUT_DIR/"
 mv {sample}.log "$OUT_DIR/log/"
 """
-when = "!config.skip_bbsplit"
+when = "(!config.skip_bbsplit) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "72G"
@@ -555,12 +586,13 @@ description = "Lint BBSplit primary FASTQs with fq (nf-core FQ_LINT_AFTER_BBSPLI
 input = [
     "{config.out_dir}/bbsplit/{sample}_primary_1.fastq.gz",
     "{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/fq_lint/bbsplit/{sample}.fq_lint.txt"]
 shell = """
 fq lint {config.extra_fqlint_args} {input[0]} {input[1]} > {output[0]}
 """
-when = "!config.skip_linting && !config.skip_bbsplit"
+when = "(!config.skip_linting && !config.skip_bbsplit) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -706,6 +738,7 @@ input = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
     "{config.out_dir}/reference/sortmerna_index",
     "{config.out_dir}/reference/rrna_fastas",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/sortmerna/{sample}_1.non_rRNA.fastq.gz",
@@ -749,7 +782,7 @@ mv rRNA_reads.log {sample}.sortmerna.log
 [ -s {sample}_1.non_rRNA.fastq.gz ] && [ -s {sample}_2.non_rRNA.fastq.gz ] || { echo "ERROR: sortmerna produced no filtered reads for {sample}" >&2; exit 1; }
 mv {sample}_1.non_rRNA.fastq.gz {sample}_2.non_rRNA.fastq.gz {sample}.sortmerna.log "$OUT_DIR/"
 """
-when = "config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna' && config.skip_bbsplit"
+when = "(config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna' && config.skip_bbsplit) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "72G"
@@ -767,6 +800,7 @@ input = [
     "{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz",
     "{config.out_dir}/reference/sortmerna_index",
     "{config.out_dir}/reference/rrna_fastas",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/sortmerna/{sample}_1.non_rRNA.fastq.gz",
@@ -810,7 +844,7 @@ mv rRNA_reads.log {sample}.sortmerna.log
 [ -s {sample}_1.non_rRNA.fastq.gz ] && [ -s {sample}_2.non_rRNA.fastq.gz ] || { echo "ERROR: sortmerna produced no filtered reads for {sample}" >&2; exit 1; }
 mv {sample}_1.non_rRNA.fastq.gz {sample}_2.non_rRNA.fastq.gz {sample}.sortmerna.log "$OUT_DIR/"
 """
-when = "config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna' && !config.skip_bbsplit"
+when = "(config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna' && !config.skip_bbsplit) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "72G"
@@ -824,12 +858,13 @@ description = "Lint SortMeRNA-filtered FASTQs with fq (nf-core FQ_LINT_AFTER_RIB
 input = [
     "{config.out_dir}/sortmerna/{sample}_1.non_rRNA.fastq.gz",
     "{config.out_dir}/sortmerna/{sample}_2.non_rRNA.fastq.gz",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/fq_lint/sortmerna/{sample}.fq_lint.txt"]
 shell = """
 fq lint {config.extra_fqlint_args} {input[0]} {input[1]} > {output[0]}
 """
-when = "!config.skip_linting && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna'"
+when = "(!config.skip_linting && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -900,6 +935,7 @@ input = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_1_val_1.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
     "{config.out_dir}/reference/bowtie2_rrna_index",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_rrna.bam",
@@ -923,7 +959,7 @@ bowtie2 \\
 mkdir -p {config.out_dir}/bowtie2_rrna
 mv {sample}.bowtie2_rrna.bam {sample}.bowtie2_rrna.log {config.out_dir}/bowtie2_rrna/
 """
-when = "config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2' && config.skip_bbsplit"
+when = "(config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2' && config.skip_bbsplit) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "72G"
@@ -939,6 +975,7 @@ input = [
     "{config.out_dir}/bbsplit/{sample}_primary_1.fastq.gz",
     "{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz",
     "{config.out_dir}/reference/bowtie2_rrna_index",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_rrna.bam",
@@ -962,7 +999,7 @@ bowtie2 \\
 mkdir -p {config.out_dir}/bowtie2_rrna
 mv {sample}.bowtie2_rrna.bam {sample}.bowtie2_rrna.log {config.out_dir}/bowtie2_rrna/
 """
-when = "config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2' && !config.skip_bbsplit"
+when = "(config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2' && !config.skip_bbsplit) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "72G"
@@ -974,7 +1011,7 @@ conda = "envs/bowtie2.yaml"
 [[rules]]
 name = "samtools_view_rrna"
 description = "Keep read pairs where both mates are unmapped to rRNA (nf-core SAMTOOLS_VIEW_BOWTIE2, -f 12, prefix <id>.bowtie2_unmapped)"
-input = ["{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_rrna.bam"]
+input = ["{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_rrna.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_unmapped.bam"]
 shell = """
 set -euo pipefail
@@ -987,7 +1024,7 @@ samtools \\
 mkdir -p {config.out_dir}/bowtie2_rrna
 mv {sample}.bowtie2_unmapped.bam {config.out_dir}/bowtie2_rrna/
 """
-when = "config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2'"
+when = "(config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1000,7 +1037,7 @@ conda = "envs/samtools.yaml"
 [[rules]]
 name = "samtools_fastq_rrna"
 description = "Convert unmapped-pair BAM to FASTQ (nf-core SAMTOOLS_FASTQ_BOWTIE2, prefix <id>.bowtie2_filtered)"
-input = ["{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_unmapped.bam"]
+input = ["{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_unmapped.bam", "logs/trim_gate/{sample}.pass"]
 output = [
     "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_1.fastq.gz",
     "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_2.fastq.gz",
@@ -1018,7 +1055,7 @@ samtools \\
 mkdir -p {config.out_dir}/bowtie2_rrna
 mv {sample}.bowtie2_filtered_1.fastq.gz {sample}.bowtie2_filtered_2.fastq.gz {config.out_dir}/bowtie2_rrna/
 """
-when = "config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2'"
+when = "(config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1032,12 +1069,13 @@ description = "Lint Bowtie2-filtered FASTQs with fq (nf-core FQ_LINT_AFTER_RIBO_
 input = [
     "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_1.fastq.gz",
     "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_2.fastq.gz",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/fq_lint/bowtie2/{sample}.fq_lint.txt"]
 shell = """
 fq lint {config.extra_fqlint_args} {input[0]} {input[1]} > {output[0]}
 """
-when = "!config.skip_linting && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2'"
+when = "(!config.skip_linting && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1057,6 +1095,7 @@ description = "FastQC on BBSplit primary reads (nf-core FASTQC_FILTERED, prefix 
 input = [
     "{config.out_dir}/bbsplit/{sample}_primary_1.fastq.gz",
     "{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/fastqc/filtered/{sample}_filtered_1_fastqc.html",
@@ -1076,7 +1115,7 @@ fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_f
 mv {sample}_filtered_1_fastqc.html {sample}_filtered_1_fastqc.zip {config.out_dir}/fastqc/filtered/
 mv {sample}_filtered_2_fastqc.html {sample}_filtered_2_fastqc.zip {config.out_dir}/fastqc/filtered/
 """
-when = "!config.skip_fastqc && !config.skip_bbsplit && !config.remove_ribo_rna && (config.skip_trimming || reads_count('{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz') >= config.min_trimmed_reads)"
+when = "(!config.skip_fastqc && !config.skip_bbsplit && !config.remove_ribo_rna) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1089,6 +1128,7 @@ description = "FastQC on SortMeRNA-filtered reads (nf-core FASTQC_FILTERED, pref
 input = [
     "{config.out_dir}/sortmerna/{sample}_1.non_rRNA.fastq.gz",
     "{config.out_dir}/sortmerna/{sample}_2.non_rRNA.fastq.gz",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/fastqc/filtered/{sample}_filtered_1_fastqc.html",
@@ -1108,7 +1148,7 @@ fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_f
 mv {sample}_filtered_1_fastqc.html {sample}_filtered_1_fastqc.zip {config.out_dir}/fastqc/filtered/
 mv {sample}_filtered_2_fastqc.html {sample}_filtered_2_fastqc.zip {config.out_dir}/fastqc/filtered/
 """
-when = "!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna' && (config.skip_trimming || reads_count('{config.out_dir}/sortmerna/{sample}_2.non_rRNA.fastq.gz') >= config.min_trimmed_reads)"
+when = "(!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1121,6 +1161,7 @@ description = "FastQC on Bowtie2-filtered reads (nf-core FASTQC_FILTERED, prefix
 input = [
     "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_1.fastq.gz",
     "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_2.fastq.gz",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/fastqc/filtered/{sample}_filtered_1_fastqc.html",
@@ -1140,7 +1181,7 @@ fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_f
 mv {sample}_filtered_1_fastqc.html {sample}_filtered_1_fastqc.zip {config.out_dir}/fastqc/filtered/
 mv {sample}_filtered_2_fastqc.html {sample}_filtered_2_fastqc.zip {config.out_dir}/fastqc/filtered/
 """
-when = "!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2' && (config.skip_trimming || reads_count('{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_2.fastq.gz') >= config.min_trimmed_reads)"
+when = "(!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1156,12 +1197,13 @@ description = "Collect per-file read stats with seqkit (nf-core SEQKIT_STATS, --
 input = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_1_val_1.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/ribodetector/{sample}.seqkit_stats.tsv"]
 shell = """
 seqkit stats --tabular --threads 2 --all {input[0]} {input[1]} > {output[0]}
 """
-when = "config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector' && config.skip_bbsplit"
+when = "(config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector' && config.skip_bbsplit) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1177,12 +1219,13 @@ description = "Collect per-file read stats with seqkit on BBSplit primary reads 
 input = [
     "{config.out_dir}/bbsplit/{sample}_primary_1.fastq.gz",
     "{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/ribodetector/{sample}.seqkit_stats.tsv"]
 shell = """
 seqkit stats --tabular --threads 2 --all {input[0]} {input[1]} > {output[0]}
 """
-when = "config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector' && !config.skip_bbsplit"
+when = "(config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector' && !config.skip_bbsplit) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1205,6 +1248,7 @@ input = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_1_val_1.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
     "{config.out_dir}/ribodetector/{sample}.seqkit_stats.tsv",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/ribodetector/{sample}_1.non_rRNA.fastq.gz",
@@ -1233,7 +1277,7 @@ mv {sample}_1.nonrna.1.fastq.gz {config.out_dir}/ribodetector/{sample}_1.non_rRN
 mv {sample}_2.nonrna.2.fastq.gz {config.out_dir}/ribodetector/{sample}_2.non_rRNA.fastq.gz
 mv {sample}.log {config.out_dir}/ribodetector/{sample}.log
 """
-when = "config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector' && config.skip_bbsplit"
+when = "(config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector' && config.skip_bbsplit) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -1250,6 +1294,7 @@ input = [
     "{config.out_dir}/bbsplit/{sample}_primary_1.fastq.gz",
     "{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz",
     "{config.out_dir}/ribodetector/{sample}.seqkit_stats.tsv",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/ribodetector/{sample}_1.non_rRNA.fastq.gz",
@@ -1278,7 +1323,7 @@ mv {sample}_1.nonrna.1.fastq.gz {config.out_dir}/ribodetector/{sample}_1.non_rRN
 mv {sample}_2.nonrna.2.fastq.gz {config.out_dir}/ribodetector/{sample}_2.non_rRNA.fastq.gz
 mv {sample}.log {config.out_dir}/ribodetector/{sample}.log
 """
-when = "config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector' && !config.skip_bbsplit"
+when = "(config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector' && !config.skip_bbsplit) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -1292,12 +1337,13 @@ description = "Lint Ribodetector-filtered FASTQs with fq (nf-core FQ_LINT_AFTER_
 input = [
     "{config.out_dir}/ribodetector/{sample}_1.non_rRNA.fastq.gz",
     "{config.out_dir}/ribodetector/{sample}_2.non_rRNA.fastq.gz",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/fq_lint/ribodetector/{sample}.fq_lint.txt"]
 shell = """
 fq lint {config.extra_fqlint_args} {input[0]} {input[1]} > {output[0]}
 """
-when = "!config.skip_linting && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector'"
+when = "(!config.skip_linting && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1311,6 +1357,7 @@ description = "FastQC on Ribodetector-filtered reads (nf-core FASTQC_FILTERED, p
 input = [
     "{config.out_dir}/ribodetector/{sample}_1.non_rRNA.fastq.gz",
     "{config.out_dir}/ribodetector/{sample}_2.non_rRNA.fastq.gz",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/fastqc/filtered/{sample}_filtered_1_fastqc.html",
@@ -1330,7 +1377,7 @@ fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_f
 mv {sample}_filtered_1_fastqc.html {sample}_filtered_1_fastqc.zip {config.out_dir}/fastqc/filtered/
 mv {sample}_filtered_2_fastqc.html {sample}_filtered_2_fastqc.zip {config.out_dir}/fastqc/filtered/
 """
-when = "!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector' && (config.skip_trimming || reads_count('{config.out_dir}/ribodetector/{sample}_2.non_rRNA.fastq.gz') >= config.min_trimmed_reads)"
+when = "(!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"

@@ -117,6 +117,7 @@ make_variant() {
     cp -R "$ROOT/scripts" "$v/scripts"
     cp -R "$ROOT/envs" "$v/envs"
     cp -R "$ROOT/assets" "$v/assets"
+    mkdir -p "$v/test"; cp -R "$ROOT/test/fixtures" "$v/test/fixtures"
     cp "$ROOT/main.oxoflow" "$v/main.oxoflow"
 }
 
@@ -391,6 +392,7 @@ sed 's|^strandedness = "unstranded"$|strandedness = "auto"|' "$ROOT/main.oxoflow
 mkdir -p "$VG"
 mv "$VG.oxoflow.tmp" "$VG/main.oxoflow"
 cp -R "$ROOT/modules" "$ROOT/scripts" "$ROOT/envs" "$ROOT/assets" "$VG/"
+mkdir -p "$VG/test"; cp -R "$ROOT/test/fixtures" "$VG/test/fixtures"
 ( cd "$VG" && "$OXO" dry-run --json main.oxoflow --samples first:1 > plan.json 2>dry.err ) \
     || { cat "$VG/dry.err" >&2; fail "global auto strandedness dry-run failed"; }
 WG="$TMP/meta_global_auto_work"
