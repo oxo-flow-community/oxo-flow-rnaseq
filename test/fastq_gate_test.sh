@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Branch-matrix + executed tests for the min_trimmed_reads fastqc_filtered
-# gates, skip_trimming/skip_markduplicates passthrough rewiring, and the
-# filtered-read FastQC symlink handling.
+# Branch-matrix + executed tests for the min_trimmed_reads marker-gated
+# fastqc_filtered rules, skip_trimming/skip_markduplicates passthrough
+# rewiring, and the filtered-read FastQC symlink handling.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -11,28 +11,33 @@ trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
-# 1. Gate structure + real-engine plan-time reads_count boundary + bypass
+# 1. Gate structure + real-engine marker-boundary checks + bypass
 # ---------------------------------------------------------------------------
 python3 - "$ROOT/modules/fastq_qc.oxoflow" "$TMP" "$OXO" <<'PY'
-import gzip, json, os, re, shutil, subprocess, sys, tomllib
+import json, os, shutil, subprocess, sys, tomllib
 rules = tomllib.load(open(sys.argv[1], "rb"))["rules"]
 by_name = {r["name"]: r for r in rules}
+gate_expr = ("regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1")
 expected = {
     "fastqc_filtered_bbsplit": (
-        "{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz",
-        {"skip_bbsplit": False, "remove_ribo_rna": False},
+        "!config.skip_fastqc && !config.skip_bbsplit && !config.remove_ribo_rna",
+        {"skip_fastqc": False, "skip_bbsplit": False, "remove_ribo_rna": False,
+         "ribo_removal_tool": "sortmerna", "skip_trimming": False},
     ),
     "fastqc_filtered_sortmerna": (
-        "{config.out_dir}/sortmerna/{sample}_2.non_rRNA.fastq.gz",
-        {"skip_bbsplit": False, "remove_ribo_rna": True, "ribo_removal_tool": "sortmerna"},
+        "!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna'",
+        {"skip_fastqc": False, "skip_bbsplit": True, "remove_ribo_rna": True,
+         "ribo_removal_tool": "sortmerna", "skip_trimming": False},
     ),
     "fastqc_filtered_bowtie2": (
-        "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_2.fastq.gz",
-        {"skip_bbsplit": False, "remove_ribo_rna": True, "ribo_removal_tool": "bowtie2"},
+        "!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2'",
+        {"skip_fastqc": False, "skip_bbsplit": True, "remove_ribo_rna": True,
+         "ribo_removal_tool": "bowtie2", "skip_trimming": False},
     ),
     "fastqc_filtered_ribodetector": (
-        "{config.out_dir}/ribodetector/{sample}_2.non_rRNA.fastq.gz",
-        {"skip_bbsplit": False, "remove_ribo_rna": True, "ribo_removal_tool": "ribodetector"},
+        "!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector'",
+        {"skip_fastqc": False, "skip_bbsplit": True, "remove_ribo_rna": True,
+         "ribo_removal_tool": "ribodetector", "skip_trimming": False},
     ),
 }
 tmp = sys.argv[2]
@@ -42,21 +47,11 @@ if os.sep in oxo:
 else:
     oxo = shutil.which(oxo) or oxo
 
-def write_fq(path, n):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with gzip.open(path, "wt") as f:
-        for i in range(n):
-            f.write(f"@r{i}\nACGT\n+\nIIII\n")
-
 def engine_plan(work, when, cfg):
-    """Run the real engine dry-run on a one-rule workflow carrying the exact
-    gate expression; existing non-output files are evaluated at plan time by
-    oxo-flow 0.36.1, so this exercises the engine's reads_count parser rather
-    than reimplementing it. No workflow `run` is executed."""
     values = {
         "out_dir": "results",
         "skip_fastqc": False,
-        "skip_bbsplit": False,
+        "skip_bbsplit": True,
         "remove_ribo_rna": False,
         "ribo_removal_tool": "sortmerna",
         "skip_trimming": False,
@@ -65,7 +60,7 @@ def engine_plan(work, when, cfg):
     values.update(cfg)
     cfg_toml = "\n".join(f"{k} = {json.dumps(v)}" for k, v in values.items())
     text = f"""[workflow]
-name = "reads-count-gate"
+name = "trim-gate-marker"
 
 [config]
 {cfg_toml}
@@ -88,32 +83,27 @@ shell = "printf ok > gate.txt"
     assert "gate" in plan, f"gate missing from plan: {plan}"
     return plan["gate"]["status"]
 
-for i, (name, (path_tmpl, branch_cfg)) in enumerate(expected.items()):
+for i, (name, (preconditions, branch_cfg)) in enumerate(expected.items()):
     when = by_name[name]["when"]
-    assert "trimgalore" not in when, f"{name} gate still reads trimmed paths: {when}"
-    assert when.count(path_tmpl) == 1, f"{name} path must occur exactly once in gate: {when}"
-    tail = f"(config.skip_trimming || reads_count('{path_tmpl}') >= config.min_trimmed_reads)"
-    assert when.endswith(tail), f"{name} bypass/threshold clause mismatch: {when}"
-    assert when.count("skip_trimming") == 1, f"{name} extra skip_trimming reference: {when}"
+    assert when.count(gate_expr) == 1, f"{name}: shared trim gate missing/duplicated: {when}"
+    assert "reads_count(" not in when, f"{name}: stale branch reads_count gate remains: {when}"
+    assert preconditions in when, f"{name}: branch preconditions lost: {when}"
     work = os.path.join(tmp, f"gate_engine_{i}")
-    os.makedirs(work)
-    rendered = when.replace("{config.out_dir}", "results").replace("{sample}", "S1")
-    rel = "results/" + path_tmpl.replace("{config.out_dir}/", "").replace("{sample}", "S1")
-    p = os.path.join(work, rel)
-    cfg = dict(branch_cfg)
+    os.makedirs(os.path.join(work, "logs", "trim_gate"))
+    rendered = when.replace("{sample}", "S1")
+    marker = os.path.join(work, "logs", "trim_gate", "S1.pass")
     results = {}
-    for n in (9, 10, 11):
-        write_fq(p, n)
-        results[n] = engine_plan(work, rendered, cfg)
-    assert results == {9: "skip", 10: "run", 11: "run"}, (name, results)
-    # skip_trimming=true bypasses the threshold even with 9 reads or a missing
-    # filtered file; other gate preconditions still apply.
-    write_fq(p, 9)
-    assert engine_plan(work, rendered, dict(cfg, skip_trimming=True)) == "run", name
-    os.remove(p)
-    assert engine_plan(work, rendered, dict(cfg, skip_trimming=True)) == "run", name
-    assert engine_plan(work, rendered, dict(cfg, skip_trimming=True, skip_fastqc=True)) == "skip", name
-print("  fastqc_filtered gates: real-engine reads_count boundaries + skip_trimming bypass PASS")
+    for value in ("0", "1", "missing", "invalid"):
+        if value == "missing":
+            if os.path.exists(marker):
+                os.remove(marker)
+        elif value == "invalid":
+            open(marker, "w").write("yes\n")
+        else:
+            open(marker, "w").write(value + "\n")
+        results[value] = engine_plan(work, rendered, branch_cfg)
+    assert results == {"0": "skip", "1": "run", "missing": "run", "invalid": "skip"}, (name, results)
+print("  fastqc_filtered gates: shared trim-gate marker contract + engine marker boundary PASS")
 PY
 
 # ---------------------------------------------------------------------------
@@ -182,6 +172,7 @@ V="$TMP/umi_variant"
 mkdir -p "$V"
 cp -R "$ROOT/modules" "$V/modules"; cp -R "$ROOT/scripts" "$V/scripts"
 cp -R "$ROOT/envs" "$V/envs"; cp -R "$ROOT/assets" "$V/assets"
+mkdir -p "$V/test"; cp -R "$ROOT/test/fixtures" "$V/test/fixtures"
 sed -e 's|^skip_trimming = false$|skip_trimming = true|' \
     -e 's|^with_umi = false$|with_umi = true|' \
     "$ROOT/main.oxoflow" > "$V/main.oxoflow"
@@ -294,6 +285,7 @@ V="$TMP/mqc_skip_variant"
 mkdir -p "$V"
 cp -R "$ROOT/modules" "$V/modules"; cp -R "$ROOT/scripts" "$V/scripts"
 cp -R "$ROOT/envs" "$V/envs"; cp -R "$ROOT/assets" "$V/assets"
+mkdir -p "$V/test"; cp -R "$ROOT/test/fixtures" "$V/test/fixtures"
 sed 's|^skip_trimming = false$|skip_trimming = true|' "$ROOT/main.oxoflow" > "$V/main.oxoflow"
 extract_rule_shell "$V/main.oxoflow" "multiqc" "$TMP/mqc_skip.shell"
 grep -F -q -- '--skip-trimming "true"' "$TMP/mqc_skip.shell" || fail "rendered MultiQC shell missing skip-trimming true"
@@ -326,6 +318,7 @@ V2="$TMP/mqc_combined_variant"
 mkdir -p "$V2"
 cp -R "$ROOT/modules" "$V2/modules"; cp -R "$ROOT/scripts" "$V2/scripts"
 cp -R "$ROOT/envs" "$V2/envs"; cp -R "$ROOT/assets" "$V2/assets"
+mkdir -p "$V2/test"; cp -R "$ROOT/test/fixtures" "$V2/test/fixtures"
 sed -e 's|^skip_trimming = false$|skip_trimming = true|' \
     -e 's|^with_umi = false$|with_umi = true|' \
     -e 's|^skip_bbsplit = true$|skip_bbsplit = false|' \
@@ -364,6 +357,7 @@ V3="$TMP/mqc_pseudo_skip_variant"
 mkdir -p "$V3"
 cp -R "$ROOT/modules" "$V3/modules"; cp -R "$ROOT/scripts" "$V3/scripts"
 cp -R "$ROOT/envs" "$V3/envs"; cp -R "$ROOT/assets" "$V3/assets"
+mkdir -p "$V3/test"; cp -R "$ROOT/test/fixtures" "$V3/test/fixtures"
 sed -e 's|^skip_trimming = false$|skip_trimming = true|' \
     -e 's|^pseudo_aligner = ""$|pseudo_aligner = "salmon"|' \
     "$ROOT/main.oxoflow" > "$V3/main.oxoflow"
@@ -386,6 +380,7 @@ V="$TMP/skip_trim_variant"
 mkdir -p "$V"
 cp -R "$ROOT/modules" "$V/modules"; cp -R "$ROOT/scripts" "$V/scripts"
 cp -R "$ROOT/envs" "$V/envs"; cp -R "$ROOT/assets" "$V/assets"
+mkdir -p "$V/test"; cp -R "$ROOT/test/fixtures" "$V/test/fixtures"
 sed 's|^skip_trimming = false$|skip_trimming = true|' "$ROOT/main.oxoflow" > "$V/main.oxoflow"
 extract_rule_shell "$V/main.oxoflow" "fastq_qc::trim_skip_passthrough_samples_S1" "$TMP/pt.shell"
 W="$TMP/pt_work"
@@ -417,6 +412,7 @@ V="$TMP/md_variant"
 mkdir -p "$V"
 cp -R "$ROOT/modules" "$V/modules"; cp -R "$ROOT/scripts" "$V/scripts"
 cp -R "$ROOT/envs" "$V/envs"; cp -R "$ROOT/assets" "$V/assets"
+mkdir -p "$V/test"; cp -R "$ROOT/test/fixtures" "$V/test/fixtures"
 sed 's|^skip_markduplicates = false$|skip_markduplicates = true|' "$ROOT/main.oxoflow" > "$V/main.oxoflow"
 extract_rule_shell "$V/main.oxoflow" "alignment::markdup_skip_passthrough_samples_S1" "$TMP/md.shell"
 W="$TMP/md_work"
@@ -434,6 +430,7 @@ V="$TMP/fqc_variant"
 mkdir -p "$V"
 cp -R "$ROOT/modules" "$V/modules"; cp -R "$ROOT/scripts" "$V/scripts"
 cp -R "$ROOT/envs" "$V/envs"; cp -R "$ROOT/assets" "$V/assets"
+mkdir -p "$V/test"; cp -R "$ROOT/test/fixtures" "$V/test/fixtures"
 sed -e 's|^skip_bbsplit = true$|skip_bbsplit = false|' \
     -e 's|^bbsplit_fasta_list = ""$|bbsplit_fasta_list = "test/fixtures/reference/genome.fa"|' \
     "$ROOT/main.oxoflow" > "$V/main.oxoflow"
@@ -474,6 +471,7 @@ V="$TMP/cat_variant"
 mkdir -p "$V"
 cp -R "$ROOT/modules" "$V/modules"; cp -R "$ROOT/scripts" "$V/scripts"
 cp -R "$ROOT/envs" "$V/envs"; cp -R "$ROOT/assets" "$V/assets"
+mkdir -p "$V/test"; cp -R "$ROOT/test/fixtures" "$V/test/fixtures"
 mkdir -p "$V/test/fixtures"
 cp -R "$ROOT/test/fixtures/raw" "$V/test/fixtures/raw"
 sed 's|^samples = \["S1", "S2"\]$|samples = ["S1", "S7"]|' "$ROOT/main.oxoflow" > "$V/main.oxoflow"

@@ -24,11 +24,12 @@ description = "nf-core/rnaseq 3.28.0 contaminant screening branch (Kraken2/Brack
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "kraken2"
-when = "(config.contaminant_screening == 'kraken2' || config.contaminant_screening == 'kraken2_bracken') && !config.skip_qc"
+when = "((config.contaminant_screening == 'kraken2' || config.contaminant_screening == 'kraken2_bracken') && !config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 input = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_1_val_1.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
     "{config.kraken_db}",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/contaminant_screening/kraken2/{sample}.kraken2.report.txt",
@@ -83,10 +84,11 @@ conda = "envs/kraken2.yaml"
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "bracken"
-when = "config.contaminant_screening == 'kraken2_bracken' && !config.skip_qc"
+when = "(config.contaminant_screening == 'kraken2_bracken' && !config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 input = [
     "{config.out_dir}/contaminant_screening/kraken2/{sample}.kraken2.report.txt",
     "{config.kraken_db}",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/contaminant_screening/bracken/{sample}.tsv"]
 description = "BRACKEN: re-estimate abundace at the genus level from Kraken2 report (upstream BRACKEN; config.kraken_db)"
@@ -116,11 +118,12 @@ conda = "envs/bracken.yaml"
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "sylph_profile"
-when = "config.contaminant_screening == 'sylph' && !config.skip_qc"
+when = "(config.contaminant_screening == 'sylph' && !config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 input = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_1_val_1.fq.gz",
     "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
     "{config.sylph_db}",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/contaminant_screening/sylph/{sample}.tsv"]
 description = "SYLPH_PROFILE: profile metagenome composition against Sylph database (upstream SYLPH_PROFILE; config.sylph_db)"
@@ -156,10 +159,11 @@ conda = "envs/sylph.yaml"
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "sylphtax_taxprof"
-when = "config.contaminant_screening == 'sylph' && !config.skip_qc"
+when = "(config.contaminant_screening == 'sylph' && !config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 input = [
     "{config.out_dir}/contaminant_screening/sylph/{sample}.tsv",
     "{config.sylph_taxonomy}",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/contaminant_screening/sylph/{sample}.sylphmpa"]
 description = "SYLPHTAX_TAXPROF: taxonomic profiling from Sylph profile (upstream SYLPHTAX_TAXPROF; config.sylph_taxonomy = taxonomy config.json)"

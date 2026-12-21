@@ -25,8 +25,9 @@ and per-sample QC.
 
 ### 1. Install oxo-flow
 
-This workflow requires **oxo-flow >= 0.36.1** (CI pins v0.36.1 with a
-verified release-asset SHA-256). Release binary (recommended):
+This workflow requires **oxo-flow >= 0.38.0** (validated and CI-pinned on
+v0.38.0 with a verified release-asset SHA-256; the STAR-index URL/missing-source
+fail-closed tests rely on 0.38 behaviour). Release binary (recommended):
 
 ```bash
 curl -fL -o oxo-flow.tar.gz https://github.com/Traitome/oxo-flow/releases/latest/download/oxo-flow-latest-x86_64-unknown-linux-gnu.tar.gz
@@ -99,7 +100,7 @@ you need conda or mamba to create and activate these environments.
 ## Usage
 
 ```bash
-# Point OXO at your oxo-flow binary (>= 0.36.1)
+# Point OXO at your oxo-flow binary (>= 0.38.0; validated on 0.38.0)
 export OXO=oxo-flow
 
 # 1. Validate and lint the workflow
@@ -216,7 +217,7 @@ Key points:
 - **Per-sample metadata** (e.g. `strandedness`) goes in a TSV referenced by
   `[workflow] metadata_file = "meta.tsv"` — first column = sample id,
   additional columns become `{meta.<column>}` values. This is a
-  `[workflow]` table key (engine 0.36.1 does not accept it as a CLI
+  `[workflow]` table key (the engine does not accept it as a CLI
   `KEY=VALUE` override); add the line to the workflow if you need
   per-sample values (see "Per-sample strandedness" below).
 - **Sample names must match the FASTQ file names**:
@@ -294,7 +295,7 @@ the upstream defaults:
 | `skip_gtf_transcript_filter` | `--skip_gtf_transcript_filter` | `false` | keep GTF lines without a `transcript_id` (gtffilter.py `--skip_transcript_id_check`) |
 | `gencode` | (GENCODE genome config) | `false` | **Set for GENCODE/Ensembl annotations.** Switches featureCounts/biotype grouping to `-g gene_type` (instead of `featurecounts_group_type`), sets `additional_fasta` transgenes to `gene_type`, truncates `|`-joined transcript-FASTA headers (`cut -d '|' -f1`, upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE), and passes `--gencode` to the Salmon pseudo index. tx2gene/tximport keeps `gtf_group_features` (default `gene_id`) as upstream does |
 | `salmon_quant_libtype` | `--salmon_quant_libtype` | (empty) | empty = derive from `strandedness` (forward → ISF, reverse → ISR, else IU); set e.g. `A` for auto-detection |
-| `min_trimmed_reads` | `--min_trimmed_reads` | `10000` | per-sample drop filter: gates the `fastqc_filtered_*` QC rules on the R2 read count of that variant's active filtered-read source (`bbsplit` primary / `sortmerna` non_rRNA / `bowtie2_rrna` filtered / `ribodetector` non_rRNA) via `reads_count(...) >= config.min_trimmed_reads`; bypassed when `skip_trimming=true` (upstream runs no trim-count drop filter there); also drives the MultiQC fail_trimmed table (chain-wide drop of failing samples not ported — fidelity row 5) |
+| `min_trimmed_reads` | `--min_trimmed_reads` | `10000` | chain-wide per-sample drop filter: `fastq_qc::trimmed_read_gate` counts each sample's trimmed R2 FASTQ once (4-line records) into `logs/trim_gate/{sample}.pass` (`1` pass / `0` drop, threshold `reads >= min_trimmed_reads`); every post-trim per-sample rule declares the marker input and gates its `when` on it, aggregation rules filter quant inputs by the marker, and `stage_multiqc.sh`/`multiqc_custom_content.py` exclude dropped samples from downstream contributors; bypassed when `skip_trimming=true` (marker `1`, upstream runs no trim-count drop filter there); also drives the MultiQC fail_trimmed table (`n <= threshold` listing quirk preserved) |
 | `min_mapped_reads` | `--min_mapped_reads` | `5` | MultiQC fail_mapped table |
 | `stranded_threshold` | `--stranded_threshold` | `0.8` | RSeQC strand classification |
 | `unstranded_threshold` | `--unstranded_threshold` | `0.1` | RSeQC strand classification |
@@ -303,7 +304,7 @@ the upstream defaults:
 | `extra_fqlint_args` | `--extra_fqlint_args` | `--disable-validator P001` | |
 | `skip_fastqc` | `--skip_fastqc` | `false` | |
 | `skip_linting` | `--skip_linting` | `false` | |
-| `skip_trimming` | `--skip_trimming` | `false` | supported: `trim_skip_passthrough(_umi)` exposes raw/UMI-extracted reads at the canonical trimmed paths; trimmed FastQC/reports and the min_trimmed_reads drop filter are skipped like upstream |
+| `skip_trimming` | `--skip_trimming` | `false` | supported: `trim_skip_passthrough(_umi)` exposes raw/UMI-extracted reads at the canonical trimmed paths; trimmed FastQC/reports and the min_trimmed_reads drop filter are skipped like upstream (`trimmed_read_gate` writes `1`) |
 | `skip_markduplicates` | `--skip_markduplicates` | `false` | supported: `markdup_skip_passthrough` exposes the sorted BAM + index at the canonical markdup paths; Picard metrics/markdup stats are skipped like upstream |
 | `skip_qc` | `--skip_qc` | `false` | featureCounts / RSeQC / dupRadar / Qualimap / DESeq2 QC / contaminant screening |
 | `skip_bigwig` | `--skip_bigwig` | `false` | |
@@ -340,7 +341,7 @@ S1        forward
 S2        unstranded
 ```
 
-Engine 0.36.1 only loads `metadata_file` from `[workflow]`; passing
+The engine loads `metadata_file` only from `[workflow]`; passing
 `metadata_file=...` as a CLI `KEY=VALUE` override is not honored.
 
 Every strandedness consumer (HISAT2 `--rna-strandness`, featureCounts `-s`,
@@ -472,7 +473,7 @@ Known, documented deviations:
 | 2 | `PREPARE_GENOME` derives the reference artifacts (gene_bed via EAUTILS_GTF2BED, chrom_sizes via SAMTOOLS_FAIDX, transcript_fasta via RSEM_PREPAREREFERENCE) and builds the branch indexes (STAR / HISAT2 / RSEM / Salmon) | The artifact derivations are ported as `prepare_genome::gene_bed` / `chrom_sizes` / `transcript_fasta` builder rules (empty config key = derive from fasta + gtf like upstream; non-empty key = the user path is symlinked in); the index builders: STAR (`prepare_genome::star_index`) / HISAT2 / RSEM / Salmon / Bowtie2 / Kallisto all via when-gated builder rules consuming the configured reference artifacts | The GTF preprocessing chain is ported (CUSTOM_GTFFILTER with the upstream `filter_gtf_needed` gate, gffread GFF→GTF, additional_fasta transgenes, GENCODE preprocessing, `.gz` references — see `modules/prepare_genome.oxoflow`); fasta and gtf remain required inputs; user-supplied `bbsplit_index` / `sortmerna_index` paths are staged into the canonical dir like upstream `UNTAR_BBSPLIT_INDEX` / `UNTAR_SORTMERNA_INDEX` (`.tar.gz`/`.tgz`/`.tar` archives untarred, directories symlinked) |
 | 3 | Non-default branches: `star_rsem`, `hisat2`, `bowtie2_salmon`, `--with_umi`, `--pseudo_aligner salmon`, `--pseudo_aligner kallisto` | Ported — see rows 16-27 for their deviations | RSEM runs in `--alignments` mode in every RSEM path, exactly like upstream (the nf-core `as_quantification` mode never existed in the rnaseq pipeline) |
 | 4 | SALMON_QUANT (alignment mode) + CUSTOM_TX2GENE + TXIMETA_TXIMPORT + SUMMARIZEDEXPERIMENT_* — the default-path quantification chain | Ported as `quantification::salmon_quant` / `tx2gene` / `tximport` / `summarizedexperiment` | The upstream 4-process chain is mirrored as 4 rules; tx2gene runs on the first sample's quant dir (upstream `.first()`) and honors `gtf_group_features` / `gtf_extra_attributes`; the SE process runs twice (gene + transcript) inside one rule with the upstream `--assay_names` values and matching upstream matrix-file order (counts, counts_length_scaled, counts_scaled, lengths, tpm for genes; counts, lengths, tpm for transcripts), passing `tx2gene_augmented.tsv` to the transcript SE as upstream does and publishing both `*.R_sessionInfo.log` files; Salmon quant rules publish the `<id>_meta_info.json` / `<id>_lib_format_counts.json` copies declared by the upstream module |
-| 5 | `min_trimmed_reads` gate drops failing samples from the downstream chain | Each `fastqc_filtered_*` QC variant gates on the R2 read count of the filtered-read source it actually consumes (`bbsplit` primary / `sortmerna` non_rRNA / `bowtie2_rrna` filtered / `ribodetector` non_rRNA) via `reads_count(...) >= config.min_trimmed_reads`; the gate is bypassed when `skip_trimming=true` (upstream applies no trim-count drop filter on that branch); failing samples get their filtered-read QC skipped and the MultiQC fail_trimmed table is still produced | The port gates only the filtered-read QC steps — the upstream chain-wide per-sample drop (alignment, quantification and every other downstream step also excluded for failing samples) is data-dependent channel state and remains not ported; the fail_trimmed TSV keeps the upstream `n <= threshold` listing quirk (a sample exactly at the threshold passes the drop but is still listed) |
+| 5 | `min_trimmed_reads` gate drops failing samples from the downstream chain | Ported chain-wide: `fastq_qc::trimmed_read_gate` counts each sample's trimmed R2 FASTQ once into `logs/trim_gate/{sample}.pass` (4-line records; `1` when `reads >= config.min_trimmed_reads`, upstream's drop threshold; `skip_trimming=true` writes `1`). All 119 post-trim per-sample rules declare the marker input and gate `when` on `regex_extract(..., '([01])', 1) == 1` (including the `fastqc_filtered_*` variants, now at upstream's post-trim drop point instead of a second post-filter count); `tximport`/`tximport_rsem`/`tximport_pseudo`/`rsem_merge_counts` skip marker-0 quant inputs and fail closed on missing markers or missing passing-sample outputs; `stage_multiqc.sh` skips post-trim contributors for dropped samples (raw/trim QC and fail_trimmed table still included) and `multiqc_custom_content.py` excludes their alignment/strand rows | Faithful to upstream 3.28's `FASTQ_FASTQC_UMITOOLS_TRIMGALORE` `ch_trim_reads` filter: low-read samples are trimmed and listed in `fail_trimmed_samples_mqc.tsv` but excluded from filtration/alignment/quantification/counts/DESeq2; the fail_trimmed TSV keeps the upstream `n <= threshold` listing quirk (a sample exactly at the threshold passes the drop but is still listed). Executed two-sample low-read engine test + numeric matrix/DESeq2 assertions and mutations cover the drop and the skip_trimming bypass |
 | 6 | `skip_trimming` / `skip_markduplicates` rewire the downstream inputs (QC runs on raw / sorted BAM) | `trim_skip_passthrough(_umi)` links raw/UMI-extracted reads at the canonical trimmed-read paths and `markdup_skip_passthrough` links the sorted BAM + index at the canonical markdup paths (exclusive twins; no trim FastQC/reports, no Picard metrics/markdup stats, no trim-count filter) | Restores upstream skip semantics while keeping static downstream paths; downstream QC/MultiQC see the same artifacts as upstream (skip wiring covered by executed tests + mutations) |
 | 7 | `save_trimmed` / `save_align_intermeds` control publication; intermediates live in workdir | Trimmed FASTQs and intermediate BAMs are always kept at `results/` paths (they double as run checkpoints) | oxo-flow re-executes from declared outputs |
 | 8 | RSeQC PDFs are published upstream: `*.pdf` outputs of RSEQC_JUNCTIONANNOTATION (`splice_events.pdf`, `splice_junction.pdf`), RSEQC_JUNCTIONSATURATION (`junctionSaturation_plot.pdf`), read_duplication and inner_distance — plus two zero-byte touch placeholders (`junction.pdf`, `events.pdf`) | The same PDFs are kept under `junction_annotation/pdf/`, `junction_saturation/pdf/`, `read_duplication/pdf/`, `inner_distance/pdf/` with `<id>.`-prefixed tool-native names (e.g. `<id>.splice_events.pdf`); the zero-byte `junction.pdf` / `events.pdf` touch placeholders are not produced. `junction_annotation` also publishes `bed/<id>.junction.Interact.bed` (upstream `interact_bed` emit) | Layout only — the published artifact set is the same; the touch placeholders are upstream artifacts MultiQC ignores |
@@ -506,11 +507,6 @@ Known, documented deviations:
 
 ## Not ported (metadata `excluded`)
 
-The chain-wide per-sample `min_trimmed_reads` drop (alignment, quantification
-and all other downstream steps of failing samples remain scheduled; only the
-`fastqc_filtered_*` QC rules gate on the active filtered-read source's R2
-count via `reads_count(...) >= config.min_trimmed_reads`, bypassed under
-`skip_trimming=true`);
 `auto` strandedness inference without a `[workflow] metadata_file` column
 (with the column, `auto` / empty values fall back to `config.strandedness` —
 no Salmon `--libType A` inference run). `umi_discard_read` values 1/2
@@ -536,15 +532,37 @@ regression checks) against the default fixture config, then the offline
 executed suites: environment-pin + container audit, DESeq2 degenerate-input
 and SummarizedExperiment assay-mapping tests (base R with deterministic stub
 packages), STAR index builder shell tests, skip_trimming / skip_markduplicates
-passthrough + gate-matrix tests (including real-engine plan-time
-`reads_count` threshold/bypass checks and rendered MultiQC-shell staging),
-MultiQC staging tests across skip flags, UMI/contaminant/paired
-Kraken2/tx2gene_rsem/HISAT2/MultiQC branch checks, fail-closed helper-script
-tests, and mutation self-tests; exits non-zero on any failure. CI pins
-oxo-flow v0.36.1 (`x86_64-unknown-linux-gnu` release asset, SHA-256 verified)
+passthrough + gate-matrix tests (including real-engine marker-boundary
+checks for the shared trim_gate gate and rendered MultiQC-shell staging),
+the chain-wide min_trimmed_reads gate (marker-rule/static contract, `trim_gate.py`
+unit boundary, an executed target-scoped engine run with boundary stubs on a
+1200-read S1 + 5-read S2 cohort asserting S2 is excluded from alignment,
+Salmon, tximport counts and DESeq2 plus skip_trimming bypass and gate-removal
+mutations, executed MultiQC custom-content dropped-sample / fail_trimmed /
+fail_mapped / strand checks with mutation probes, and executed
+`rsem_merge_counts` / `tximport_rsem` / `tximport_pseudo` marker-filter
+shells with dropped-marker skip, missing-marker and missing-passing-file
+fail-closed cases and mutations), MultiQC staging tests across skip flags
+(including omitted `--samples` and dropped-sample pre/post-trim staging with
+mutation probes), UMI/contaminant/paired Kraken2/tx2gene_rsem/HISAT2/MultiQC
+branch checks, fail-closed helper-script tests, and mutation self-tests; exits
+non-zero on any failure. CI pins
+oxo-flow v0.38.0 (`x86_64-unknown-linux-gnu` release asset, SHA-256 verified)
 and installs base R for the offline stub-package tests. The offline suite
 needs `bash`, `python3` (>=3.11 for `tomllib`), `Rscript`/`R CMD INSTALL`,
-and `perl`; it never executes `oxo-flow run` or downloads tool environments.
+and `perl`; it downloads no tool environments (the trim-gate test runs
+target-scoped engine dry-runs plus one target-scoped `oxo-flow run` against
+deterministic boundary stubs on PATH).
+
+The full suite remains the default. For CI and local iteration, `test/run.sh`
+accepts named shards (`core`, `branches`, `audit-fixes`, `audit-sweep`,
+`mutation`, or `mutation-1` / `mutation-2`); `all` runs every shard in order.
+CI runs those shards as parallel `ubuntu-latest` jobs with a 45-minute per-job
+cap so the long staging sweep and mutation matrix do not time out the whole
+suite. `AUDIT_SWEEP_JOBS=N` sets the staging-sweep worker count, and
+`MUTATION_JOBS=N` (with `MUTATION_SHARD=K/N` for repeated-case sharding) runs
+mutation cases concurrently; each mutation still executes the targeted test
+section that owns its assertion.
 
 ## License
 

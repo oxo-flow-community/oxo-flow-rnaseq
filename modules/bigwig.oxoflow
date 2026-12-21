@@ -23,13 +23,13 @@ description = "bigWig coverage tracks: strand-specific and combined genome cover
 [[rules]]
 name = "genomecov_fw"
 description = "Forward-strand genome coverage (nf-core BEDTOOLS_GENOMECOV_FW, -split -du -strand + -bg)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.forward.bedGraph"]
 shell = """
 set -euo pipefail
 bedtools genomecov -ibam {input[0]} -split -du -strand + -bg | LC_ALL=C sort --parallel=1 --buffer-size=3G -k1,1 -k2,2n > {output[0]}
 """
-when = '!config.skip_bigwig && ({meta.strandedness} == "forward" || {meta.strandedness} == "reverse" || (({meta.strandedness} == "" || {meta.strandedness} == "auto") && (config.strandedness == "forward" || config.strandedness == "reverse")))'
+when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -39,13 +39,13 @@ conda = "envs/bedtools.yaml"
 [[rules]]
 name = "genomecov_rev"
 description = "Reverse-strand genome coverage (nf-core BEDTOOLS_GENOMECOV_REV, -split -du -strand - -bg)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.reverse.bedGraph"]
 shell = """
 set -euo pipefail
 bedtools genomecov -ibam {input[0]} -split -du -strand - -bg | LC_ALL=C sort --parallel=1 --buffer-size=3G -k1,1 -k2,2n > {output[0]}
 """
-when = '!config.skip_bigwig && ({meta.strandedness} == "forward" || {meta.strandedness} == "reverse" || (({meta.strandedness} == "" || {meta.strandedness} == "auto") && (config.strandedness == "forward" || config.strandedness == "reverse")))'
+when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -55,13 +55,13 @@ conda = "envs/bedtools.yaml"
 [[rules]]
 name = "genomecov_combined"
 description = "Combined genome coverage (nf-core BEDTOOLS_GENOMECOV_COMBINED, -split -bg)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.bedGraph"]
 shell = """
 set -euo pipefail
 bedtools genomecov -ibam {input[0]} -split -bg | LC_ALL=C sort --parallel=1 --buffer-size=3G -k1,1 -k2,2n > {output[0]}
 """
-when = "!config.skip_bigwig"
+when = "(!config.skip_bigwig) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -72,12 +72,12 @@ conda = "envs/bedtools.yaml"
 [[rules]]
 name = "bedclip_fw"
 description = "Clip forward bedGraph to chrom sizes (nf-core UCSC_BEDCLIP, prefix <id>.clip.forward)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.forward.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.forward.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.clip.forward.bedGraph"]
 shell = """
 bedClip {input[0]} {input[1]} {output[0]}
 """
-when = '!config.skip_bigwig && ({meta.strandedness} == "forward" || {meta.strandedness} == "reverse" || (({meta.strandedness} == "" || {meta.strandedness} == "auto") && (config.strandedness == "forward" || config.strandedness == "reverse")))'
+when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -87,12 +87,12 @@ conda = "envs/ucsc.yaml"
 [[rules]]
 name = "bedclip_rev"
 description = "Clip reverse bedGraph to chrom sizes (nf-core UCSC_BEDCLIP, prefix <id>.clip.reverse)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.reverse.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.reverse.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.clip.reverse.bedGraph"]
 shell = """
 bedClip {input[0]} {input[1]} {output[0]}
 """
-when = '!config.skip_bigwig && ({meta.strandedness} == "forward" || {meta.strandedness} == "reverse" || (({meta.strandedness} == "" || {meta.strandedness} == "auto") && (config.strandedness == "forward" || config.strandedness == "reverse")))'
+when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -102,12 +102,12 @@ conda = "envs/ucsc.yaml"
 [[rules]]
 name = "bedclip_combined"
 description = "Clip combined bedGraph to chrom sizes (nf-core UCSC_BEDCLIP, prefix <id>.clip)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.clip.bedGraph"]
 shell = """
 bedClip {input[0]} {input[1]} {output[0]}
 """
-when = "!config.skip_bigwig"
+when = "(!config.skip_bigwig) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -118,12 +118,12 @@ conda = "envs/ucsc.yaml"
 [[rules]]
 name = "bigwig_fw"
 description = "Forward-strand bigWig (nf-core UCSC_BEDGRAPHTOBIGWIG, prefix <id>.forward)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.clip.forward.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.clip.forward.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/bigwig/{sample}.forward.bigWig"]
 shell = """
 bedGraphToBigWig {input[0]} {input[1]} {output[0]}
 """
-when = '!config.skip_bigwig && ({meta.strandedness} == "forward" || {meta.strandedness} == "reverse" || (({meta.strandedness} == "" || {meta.strandedness} == "auto") && (config.strandedness == "forward" || config.strandedness == "reverse")))'
+when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -133,12 +133,12 @@ conda = "envs/ucsc.yaml"
 [[rules]]
 name = "bigwig_rev"
 description = "Reverse-strand bigWig (nf-core UCSC_BEDGRAPHTOBIGWIG, prefix <id>.reverse)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.clip.reverse.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.clip.reverse.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/bigwig/{sample}.reverse.bigWig"]
 shell = """
 bedGraphToBigWig {input[0]} {input[1]} {output[0]}
 """
-when = '!config.skip_bigwig && ({meta.strandedness} == "forward" || {meta.strandedness} == "reverse" || (({meta.strandedness} == "" || {meta.strandedness} == "auto") && (config.strandedness == "forward" || config.strandedness == "reverse")))'
+when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -148,12 +148,12 @@ conda = "envs/ucsc.yaml"
 [[rules]]
 name = "bigwig_combined"
 description = "Combined bigWig (nf-core UCSC_BEDGRAPHTOBIGWIG, prefix <id>)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.clip.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.clip.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/bigwig/{sample}.bigWig"]
 shell = """
 bedGraphToBigWig {input[0]} {input[1]} {output[0]}
 """
-when = "!config.skip_bigwig"
+when = "(!config.skip_bigwig) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"

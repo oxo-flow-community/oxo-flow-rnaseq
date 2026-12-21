@@ -17,18 +17,34 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 OXO = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("OXO", "oxo-flow")
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="rnaseq-audit-sweep-"))
 FAILURES = []
+FAIL_FAST = os.environ.get("AUDIT_SWEEP_FAIL_FAST") == "1"
+SWEEP_ONLY = {s for s in os.environ.get("AUDIT_SWEEP_ONLY", "").split(",") if s}
+if not SWEEP_ONLY:
+    SWEEP_ONLY = {"strandedness", "gencode", "salmon", "staging"}
+STAGING_RULES = {s for s in os.environ.get("AUDIT_SWEEP_STAGING_RULES", "").split(",") if s}
+
+
+class AuditFailure(Exception):
+    pass
+
+
+_FAIL_LOCK = threading.Lock()
 
 
 def check(cond, msg):
     if not cond:
-        FAILURES.append(msg)
-        print("FAIL:", msg, file=sys.stderr)
+        with _FAIL_LOCK:
+            FAILURES.append(msg)
+            print("FAIL:", msg, file=sys.stderr)
+        if FAIL_FAST:
+            raise AuditFailure(msg)
 
 
 def fail_exit(msg):
@@ -54,6 +70,9 @@ def link_repo_dirs(dest, extra=()):
         dst = dest / name
         if not dst.exists():
             shutil.copytree(src, dst)
+    fixtures = dest / "test" / "fixtures"
+    if not fixtures.exists():
+        shutil.copytree(ROOT / "test" / "fixtures", fixtures)
 
 
 def dry_json(workdir, *args):
@@ -157,9 +176,13 @@ def render_staging_case(spec, source_value, extra_settings=None, metadata=None):
                             'version = "1.0.0"\nmetadata_file = "meta.tsv"', 1)
         (work / "meta.tsv").write_text(metadata)
     (work / "main.oxoflow").write_text(text)
-    plan = dry_json(work)
     guard_name = "%s::%s_path_guard" % (spec["ns"], spec["rule"])
     rule_name = "%s::%s" % (spec["ns"], spec["rule"])
+    # Target only the guard + staging rule (+ their producer chain): the
+    # rendered commands are identical to the full workflow plan, but the
+    # engine avoids planning the rest of the 295-rule DAG for each of the
+    # ~47 staging scenarios (huge speedup, same assertions).
+    plan = dry_json(work, "--target", guard_name, "--target", rule_name)
     guard = {p["name"]: p for p in plan["plan"]}.get(guard_name)
     rule = {p["name"]: p for p in plan["plan"]}.get(rule_name)
     check(guard is not None, "guard %s missing from plan for %s" % (guard_name, spec["rule"]))
@@ -172,8 +195,7 @@ def render_staging_case(spec, source_value, extra_settings=None, metadata=None):
 
 
 def make_staging_work(spec):
-    work = TMP / ("work_%s_%d" % (spec["rule"], len(list(TMP.iterdir()))))
-    work.mkdir(parents=True)
+    work = pathlib.Path(tempfile.mkdtemp(prefix="work_%s_" % spec["rule"], dir=str(TMP)))
     link_repo_dirs(work)
     return work
 
@@ -201,137 +223,154 @@ def assert_sentinel(target, spec, label):
               "%s %s: target file sentinel lost/changed" % (spec["rule"], label))
 
 
-def sweep_staging_paths():
-    for spec in STAGING:
-        # (a) self source == declared target: guard and rule preserve sentinel.
-        rendered = render_staging_case(spec, spec["target"])
-        if rendered is None:
-            continue
-        _, guard_cmd, rule_cmd = rendered
-        w = make_staging_work(spec)
-        target = seed_target(w, spec)
-        g = run_shell(w, guard_cmd)
-        check(g.returncode == 0, "%s self: guard failed: %s" % (spec["rule"], g.stderr[-800:]))
-        if g.returncode == 0:
-            r = run_shell(w, rule_cmd)
-            check(r.returncode == 0, "%s self: rule failed: %s" % (spec["rule"], r.stderr[-800:]))
-        assert_sentinel(target, spec, "self")
-
-        # (b) symlink alias source -> target: guard and rule preserve sentinel.
-        alias = "alias_%s" % spec["rule"]
-        rendered = render_staging_case(spec, alias)
-        if rendered is None:
-            continue
-        _, guard_cmd, rule_cmd = rendered
-        w = make_staging_work(spec)
-        target = seed_target(w, spec)
-        os.symlink(spec["target"], w / alias)
-        g = run_shell(w, guard_cmd)
-        check(g.returncode == 0, "%s alias: guard failed: %s" % (spec["rule"], g.stderr[-800:]))
-        if g.returncode == 0:
-            r = run_shell(w, rule_cmd)
-            check(r.returncode == 0, "%s alias: rule failed: %s" % (spec["rule"], r.stderr[-800:]))
-        assert_sentinel(target, spec, "alias")
-        check((w / alias).is_symlink(), "%s alias: alias symlink removed" % spec["rule"])
-
-        # (c) parent-directory overlap (source contains target): guard and rule fail closed.
-        rendered = render_staging_case(spec, "results/reference")
-        if rendered is None:
-            continue
-        _, guard_cmd, rule_cmd = rendered
-        w = make_staging_work(spec)
-        target = seed_target(w, spec)
-        g = run_shell(w, guard_cmd)
-        check(g.returncode != 0, "%s parent-overlap: guard unexpectedly passed" % spec["rule"])
+def sweep_one_staging_spec(spec):
+    # (a) self source == declared target: guard and rule preserve sentinel.
+    rendered = render_staging_case(spec, spec["target"])
+    if rendered is None:
+        return
+    _, guard_cmd, rule_cmd = rendered
+    w = make_staging_work(spec)
+    target = seed_target(w, spec)
+    g = run_shell(w, guard_cmd)
+    check(g.returncode == 0, "%s self: guard failed: %s" % (spec["rule"], g.stderr[-800:]))
+    if g.returncode == 0:
         r = run_shell(w, rule_cmd)
-        check(r.returncode != 0, "%s parent-overlap: rule shell unexpectedly passed" % spec["rule"])
-        assert_sentinel(target, spec, "parent-overlap")
+        check(r.returncode == 0, "%s self: rule failed: %s" % (spec["rule"], r.stderr[-800:]))
+    assert_sentinel(target, spec, "self")
 
-        # (d) target contains source (directory kinds): guard and rule fail closed.
-        if spec["kind"] in ("dir", "archive-or-dir"):
-            nested = "%s/nested_supplied" % spec["target"]
-            rendered = render_staging_case(spec, nested)
-            if rendered is not None:
-                _, guard_cmd, rule_cmd = rendered
-                w = make_staging_work(spec)
-                target = seed_target(w, spec)
-                (w / nested).mkdir(parents=True, exist_ok=True)
-                (w / nested / "SOURCE_SENTINEL.txt").write_text("NESTED\n")
-                g = run_shell(w, guard_cmd)
-                check(g.returncode != 0, "%s child-overlap: guard unexpectedly passed" % spec["rule"])
-                r = run_shell(w, rule_cmd)
-                check(r.returncode != 0, "%s child-overlap: rule shell unexpectedly passed" % spec["rule"])
-                assert_sentinel(target, spec, "child-overlap")
-                check((w / nested / "SOURCE_SENTINEL.txt").is_file(),
-                      "%s child-overlap: nested source deleted" % spec["rule"])
+    # (b) symlink alias source -> target: guard and rule preserve sentinel.
+    alias = "alias_%s" % spec["rule"]
+    rendered = render_staging_case(spec, alias)
+    if rendered is None:
+        return
+    _, guard_cmd, rule_cmd = rendered
+    w = make_staging_work(spec)
+    target = seed_target(w, spec)
+    os.symlink(spec["target"], w / alias)
+    g = run_shell(w, guard_cmd)
+    check(g.returncode == 0, "%s alias: guard failed: %s" % (spec["rule"], g.stderr[-800:]))
+    if g.returncode == 0:
+        r = run_shell(w, rule_cmd)
+        check(r.returncode == 0, "%s alias: rule failed: %s" % (spec["rule"], r.stderr[-800:]))
+    assert_sentinel(target, spec, "alias")
+    check((w / alias).is_symlink(), "%s alias: alias symlink removed" % spec["rule"])
 
-        # (e) valid external staging still works and preserves the source sentinel.
-        ext = "supplied_%s" % spec["rule"]
-        if spec["kind"] == "file":
-            ext_path = TMP / ("ext_file_%s" % spec["rule"])
-            ext_path.parent.mkdir(parents=True, exist_ok=True)
-            ext_path.write_text("EXTERNAL-%s\n" % spec["rule"])
-            source_val = str(ext_path)
-        elif spec["rule"] == "sortmerna_index":
-            # exercise archive staging on one archive-or-dir rule
-            src_dir = TMP / ("ext_archive_src_%s" % spec["rule"])
-            src_dir.mkdir(parents=True, exist_ok=True)
-            (src_dir / "idx.marker").write_text("ARCHIVE-%s\n" % spec["rule"])
-            ext_path = TMP / ("ext_%s.tar.gz" % spec["rule"])
-            subprocess.run(["tar", "-czf", str(ext_path), "-C", str(src_dir), "idx.marker"],
-                           check=True, timeout=30)
-            source_val = str(ext_path)
-        else:
-            ext_path = TMP / ext
-            ext_path.mkdir(parents=True, exist_ok=True)
-            (ext_path / "SENTINEL.txt").write_text("EXTERNAL-%s\n" % spec["rule"])
-            source_val = str(ext_path)
-        rendered = render_staging_case(spec, source_val)
-        if rendered is None:
-            continue
-        _, guard_cmd, rule_cmd = rendered
-        w = make_staging_work(spec)
-        g = run_shell(w, guard_cmd)
-        check(g.returncode == 0, "%s external: guard failed: %s" % (spec["rule"], g.stderr[-800:]))
-        if g.returncode == 0:
+    # (c) parent-directory overlap (source contains target): guard and rule fail closed.
+    rendered = render_staging_case(spec, "results/reference")
+    if rendered is None:
+        return
+    _, guard_cmd, rule_cmd = rendered
+    w = make_staging_work(spec)
+    target = seed_target(w, spec)
+    g = run_shell(w, guard_cmd)
+    check(g.returncode != 0, "%s parent-overlap: guard unexpectedly passed" % spec["rule"])
+    r = run_shell(w, rule_cmd)
+    check(r.returncode != 0, "%s parent-overlap: rule shell unexpectedly passed" % spec["rule"])
+    assert_sentinel(target, spec, "parent-overlap")
+
+    # (d) target contains source (directory kinds): guard and rule fail closed.
+    if spec["kind"] in ("dir", "archive-or-dir"):
+        nested = "%s/nested_supplied" % spec["target"]
+        rendered = render_staging_case(spec, nested)
+        if rendered is not None:
+            _, guard_cmd, rule_cmd = rendered
+            w = make_staging_work(spec)
+            target = seed_target(w, spec)
+            (w / nested).mkdir(parents=True, exist_ok=True)
+            (w / nested / "SOURCE_SENTINEL.txt").write_text("NESTED\n")
+            g = run_shell(w, guard_cmd)
+            check(g.returncode != 0, "%s child-overlap: guard unexpectedly passed" % spec["rule"])
             r = run_shell(w, rule_cmd)
-            check(r.returncode == 0, "%s external: rule failed: %s" % (spec["rule"], r.stderr[-800:]))
-        target = w / spec["target"]
-        check(target.exists(), "%s external: target missing" % spec["rule"])
-        if spec["rule"] == "sortmerna_index":
-            check((target / "idx.marker").read_text() == "ARCHIVE-%s\n" % spec["rule"],
-                  "sortmerna archive staging content wrong")
-            check(ext_path.is_file(), "sortmerna archive source removed")
+            check(r.returncode != 0, "%s child-overlap: rule shell unexpectedly passed" % spec["rule"])
+            assert_sentinel(target, spec, "child-overlap")
+            check((w / nested / "SOURCE_SENTINEL.txt").is_file(),
+                  "%s child-overlap: nested source deleted" % spec["rule"])
+
+    # (e) valid external staging still works and preserves the source sentinel.
+    ext = "supplied_%s" % spec["rule"]
+    if spec["kind"] == "file":
+        ext_path = TMP / ("ext_file_%s" % spec["rule"])
+        ext_path.parent.mkdir(parents=True, exist_ok=True)
+        ext_path.write_text("EXTERNAL-%s\n" % spec["rule"])
+        source_val = str(ext_path)
+    elif spec["rule"] == "sortmerna_index":
+        # exercise archive staging on one archive-or-dir rule
+        src_dir = TMP / ("ext_archive_src_%s" % spec["rule"])
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (src_dir / "idx.marker").write_text("ARCHIVE-%s\n" % spec["rule"])
+        ext_path = TMP / ("ext_%s.tar.gz" % spec["rule"])
+        subprocess.run(["tar", "-czf", str(ext_path), "-C", str(src_dir), "idx.marker"],
+                       check=True, timeout=30)
+        source_val = str(ext_path)
+    else:
+        ext_path = TMP / ext
+        ext_path.mkdir(parents=True, exist_ok=True)
+        (ext_path / "SENTINEL.txt").write_text("EXTERNAL-%s\n" % spec["rule"])
+        source_val = str(ext_path)
+    rendered = render_staging_case(spec, source_val)
+    if rendered is None:
+        return
+    _, guard_cmd, rule_cmd = rendered
+    w = make_staging_work(spec)
+    g = run_shell(w, guard_cmd)
+    check(g.returncode == 0, "%s external: guard failed: %s" % (spec["rule"], g.stderr[-800:]))
+    if g.returncode == 0:
+        r = run_shell(w, rule_cmd)
+        check(r.returncode == 0, "%s external: rule failed: %s" % (spec["rule"], r.stderr[-800:]))
+    target = w / spec["target"]
+    check(target.exists(), "%s external: target missing" % spec["rule"])
+    if spec["rule"] == "sortmerna_index":
+        check((target / "idx.marker").read_text() == "ARCHIVE-%s\n" % spec["rule"],
+              "sortmerna archive staging content wrong")
+        check(ext_path.is_file(), "sortmerna archive source removed")
+    else:
+        if spec["kind"] == "file":
+            check(target.read_text() == "EXTERNAL-%s\n" % spec["rule"],
+                  "%s external: staged file content wrong" % spec["rule"])
+            check(target.is_symlink(), "%s external: staged file not symlink" % spec["rule"])
         else:
-            if spec["kind"] == "file":
-                check(target.read_text() == "EXTERNAL-%s\n" % spec["rule"],
-                      "%s external: staged file content wrong" % spec["rule"])
-                check(target.is_symlink(), "%s external: staged file not symlink" % spec["rule"])
-            else:
-                check((target / "SENTINEL.txt").read_text() == "EXTERNAL-%s\n" % spec["rule"],
-                      "%s external: staged dir content wrong" % spec["rule"])
-                check(target.is_symlink(), "%s external: staged dir not symlink" % spec["rule"])
-            check(ext_path.exists(), "%s external: source removed" % spec["rule"])
+            check((target / "SENTINEL.txt").read_text() == "EXTERNAL-%s\n" % spec["rule"],
+                  "%s external: staged dir content wrong" % spec["rule"])
+            check(target.is_symlink(), "%s external: staged dir not symlink" % spec["rule"])
+        check(ext_path.exists(), "%s external: source removed" % spec["rule"])
+
+
+def sweep_staging_paths():
+    specs = [s for s in STAGING if not STAGING_RULES or s["rule"] in STAGING_RULES]
+    assert specs, "AUDIT_SWEEP_STAGING_RULES matched no staging rule"
+    workers = int(os.environ.get("AUDIT_SWEEP_JOBS", "0") or 0)
+    if workers <= 0:
+        workers = min(4, os.cpu_count() or 1)
+    if workers <= 1 or len(specs) == 1:
+        for spec in specs:
+            sweep_one_staging_spec(spec)
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(sweep_one_staging_spec, spec) for spec in specs]
+            for future in futures:
+                future.result()
 
     # transcript_fasta gencode=true self-path/direct-shell: cannot preprocess in place.
-    tf = next(s for s in STAGING if s["rule"] == "transcript_fasta")
-    rendered = render_staging_case(tf, tf["target"], extra_settings={"gencode": "true"})
-    if rendered is not None:
-        _, guard_cmd, rule_cmd = rendered
-        w = make_staging_work(tf)
-        target = seed_target(w, tf)
-        g = run_shell(w, guard_cmd)
-        check(g.returncode != 0, "transcript_fasta gencode self: guard unexpectedly passed")
-        r = run_shell(w, rule_cmd)
-        check(r.returncode != 0, "transcript_fasta gencode self: rule shell unexpectedly passed")
-        assert_sentinel(target, tf, "gencode-self")
+    if "transcript_fasta" in {s["rule"] for s in specs}:
+        tf = next(s for s in STAGING if s["rule"] == "transcript_fasta")
+        rendered = render_staging_case(tf, tf["target"], extra_settings={"gencode": "true"})
+        if rendered is not None:
+            _, guard_cmd, rule_cmd = rendered
+            w = make_staging_work(tf)
+            target = seed_target(w, tf)
+            g = run_shell(w, guard_cmd)
+            check(g.returncode != 0, "transcript_fasta gencode self: guard unexpectedly passed")
+            r = run_shell(w, rule_cmd)
+            check(r.returncode != 0, "transcript_fasta gencode self: rule shell unexpectedly passed")
+            assert_sentinel(target, tf, "gencode-self")
 
-    print("  staging path-ownership sweep (10 rules, self/alias/overlap/external) PASS")
+    print("  staging path-ownership sweep (%d rule%s, self/alias/overlap/external) PASS" %
+          (len(specs), "" if len(specs) == 1 else "s"))
 
 
 def make_custom_variant(settings=None, metadata=None):
-    work = TMP / ("custom_%d" % len(list(TMP.iterdir())))
-    work.mkdir(parents=True, exist_ok=True)
+    work = pathlib.Path(tempfile.mkdtemp(prefix="custom_", dir=str(TMP)))
     link_repo_dirs(work)
     text = (ROOT / "main.oxoflow").read_text()
     for k, rhs in (settings or {}).items():
@@ -355,7 +394,6 @@ def run_strandedness_invalid():
     # strandedness_meta invalid metadata value
     meta = "sample\tstrandedness\nS1\tbogus\n"
     work = make_custom_variant(metadata=meta)
-    plan = dry_json(work, "--samples", "S1") if False else None
     # dry_json always passes first:1; use S1 explicitly via samples
     p = subprocess.run(
         [OXO, "dry-run", "--json", "main.oxoflow", "--samples", "S1"],
@@ -395,7 +433,7 @@ def run_strandedness_invalid():
         "--status-header", str(ROOT / "assets/multiqc/sample_status_header.txt"),
         "--summary-asset", str(ROOT / "assets/multiqc/strand_check_summary.yaml"),
         "--composition-asset", str(ROOT / "assets/multiqc/strand_check_composition.yaml"),
-        "--engine-version", "0.36.1",
+        "--engine-version", "0.38.0",
     ]
     r = subprocess.run(args, cwd=w, capture_output=True, text=True, timeout=120)
     check(r.returncode != 0, "multiqc wrapper accepted invalid global strandedness")
@@ -418,7 +456,7 @@ def run_strandedness_invalid():
         "--status-header", str(ROOT / "assets/multiqc/sample_status_header.txt"),
         "--summary-asset", str(ROOT / "assets/multiqc/strand_check_summary.yaml"),
         "--composition-asset", str(ROOT / "assets/multiqc/strand_check_composition.yaml"),
-        "--engine-version", "0.36.1",
+        "--engine-version", "0.38.0",
     ]
     r = subprocess.run(args, cwd=w, capture_output=True, text=True, timeout=120)
     check(r.returncode != 0, "multiqc wrapper accepted invalid per-sample strandedness")
@@ -580,10 +618,21 @@ def run_salmon_matrix():
 
 
 def main():
-    sweep_staging_paths()
-    run_strandedness_invalid()
-    run_gencode_branches()
-    run_salmon_matrix()
+    # Run the fast targeted sections before the broad staging sweep. Mutation
+    # self-tests set AUDIT_SWEEP_FAIL_FAST=1 so a targeted defect fails at the
+    # first assertion instead of paying for the full 47-case sweep; normal runs
+    # execute every section and assertion.
+    try:
+        if "strandedness" in SWEEP_ONLY:
+            run_strandedness_invalid()
+        if "gencode" in SWEEP_ONLY:
+            run_gencode_branches()
+        if "salmon" in SWEEP_ONLY:
+            run_salmon_matrix()
+        if "staging" in SWEEP_ONLY:
+            sweep_staging_paths()
+    except AuditFailure:
+        pass
     if FAILURES:
         print("\n%d AUDIT SWEEP FAILURE(S)" % len(FAILURES), file=sys.stderr)
         for f in FAILURES:

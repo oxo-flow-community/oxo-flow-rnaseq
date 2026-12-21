@@ -110,6 +110,7 @@ mkdir -p "$V"
 cp -R "$ROOT/modules" "$V/modules"
 cp -R "$ROOT/scripts" "$V/scripts"
 cp -R "$ROOT/envs" "$V/envs"
+mkdir -p "$V/test"; cp -R "$ROOT/test/fixtures" "$V/test/fixtures"
 sed 's|^star_index = ""$|star_index = "useridx"|' "$ROOT/main.oxoflow" > "$V/main.oxoflow"
 grep -q '^star_index = "useridx"$' "$V/main.oxoflow" || fail "variant override failed"
 extract_rule_shell "$V/main.oxoflow" "prepare_genome::star_index" "$TMP/user.shell"
@@ -144,6 +145,7 @@ cp -R "$ROOT/modules" "$V2/modules"
 cp -R "$ROOT/scripts" "$V2/scripts"
 cp -R "$ROOT/envs" "$V2/envs"
 cp -R "$ROOT/assets" "$V2/assets"
+mkdir -p "$V2/test"; cp -R "$ROOT/test/fixtures" "$V2/test/fixtures"
 printf '>altchr\nACGTACGT\n' > "$V2/refs/alt.fa"
 printf 'altchr\tsrc\texon\t1\t8\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\n' > "$V2/refs/alt.gtf"
 sed -e 's|^fasta = "test/fixtures/reference/genome.fa"$|fasta = "refs/alt.fa"|' \
@@ -171,13 +173,23 @@ order = {p["name"]: i for i, p in enumerate(j["plan"])}
 assert order["prepare_genome::star_index"] < order["alignment::star_align_samples_S1"], \
     "STAR index builder does not precede STAR alignment"
 PY
-# URL-like config values propagate verbatim into the configured reference input
-# commands (the engine does not download; this checks the builder is not wired
-# to the fixture constants).
+# URL-like config values propagate verbatim into the configured reference
+# inputs. The engine does not download them; oxo-flow >= 0.38 fails a dry-run
+# closed when a required source input does not exist, and the reported
+# missing-source blockers must name the exact configured URLs (proving the
+# builder is wired to the config, not to fixture constants). The plain
+# local-path override above already covers the runnable plan/command case.
+set +e
 ( cd "$V2" && "$OXO" dry-run --json main.oxoflow --samples first:1 \
-    fasta=https://example.invalid/alt.fa gtf=https://example.invalid/alt.gtf > url.json 2>url.err ) \
-    || { cat "$V2/url.err" >&2; fail "url-config dry-run failed"; }
-grep -F -q 'https://example.invalid/alt.fa' "$V2/url.json" || fail "URL-like fasta config did not propagate"
-grep -F -q 'https://example.invalid/alt.gtf' "$V2/url.json" || fail "URL-like gtf config did not propagate"
+    fasta=https://example.invalid/alt.fa gtf=https://example.invalid/alt.gtf > url.json 2>url.err )
+url_rc=$?
+set -e
+[ "$url_rc" -ne 0 ] || fail "nonexistent URL-like reference inputs unexpectedly passed dry-run"
+grep -F -q 'https://example.invalid/alt.fa' "$V2/url.err" \
+    || { cat "$V2/url.err" >&2; fail "URL-like fasta config did not propagate to missing-source blocker"; }
+grep -F -q 'https://example.invalid/alt.gtf' "$V2/url.err" \
+    || { cat "$V2/url.err" >&2; fail "URL-like gtf config did not propagate to missing-source blocker"; }
+grep -F -q 'fa_gunzip' "$V2/url.err" || fail "missing-source blocker does not name fa_gunzip"
+grep -F -q 'gtf_gunzip' "$V2/url.err" || fail "missing-source blocker does not name gtf_gunzip"
 echo "  STAR builder alternate config paths/URL-like values + no fixture leak PASS"
 echo "  star_index_test PASS"

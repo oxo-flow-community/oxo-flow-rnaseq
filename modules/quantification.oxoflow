@@ -29,6 +29,7 @@ input = [
     "{config.out_dir}/{config.aligner}/{sample}.Aligned.toTranscriptome.out.bam",
     "{config.out_dir}/reference/gtf.processed.gtf",
     "{config.out_dir}/reference/transcripts.fa",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.aligner}/{sample}/quant.sf",
@@ -62,7 +63,7 @@ salmon quant \\
 cp {config.out_dir}/{config.aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.aligner}/{sample}_meta_info.json
 cp {config.out_dir}/{config.aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.aligner}/{sample}_lib_format_counts.json
 """
-when = "config.aligner == 'star_salmon' && !config.skip_alignment && !config.with_umi"
+when = "(config.aligner == 'star_salmon' && !config.skip_alignment && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -85,6 +86,7 @@ input = [
     "{config.out_dir}/{config.aligner}/{sample}.bam",
     "{config.out_dir}/reference/gtf.processed.gtf",
     "{config.out_dir}/reference/transcripts.fa",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.aligner}/{sample}/quant.sf",
@@ -118,7 +120,7 @@ salmon quant \\
 cp {config.out_dir}/{config.aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.aligner}/{sample}_meta_info.json
 cp {config.out_dir}/{config.aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.aligner}/{sample}_lib_format_counts.json
 """
-when = "config.aligner == 'bowtie2_salmon' && !config.skip_alignment && !config.with_umi"
+when = "(config.aligner == 'bowtie2_salmon' && !config.skip_alignment && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -170,6 +172,7 @@ description = "Cross-sample tximport merge of Salmon quantifications (nf-core TX
 input = ["{config.out_dir}/{config.aligner}/salmon.merged.tx2gene.tsv"]
 expand_inputs = [
     { pattern = "{config.out_dir}/{config.aligner}/{sample}/quant.sf", variables = { sample = "config.samples_list" } },
+    { pattern = "logs/trim_gate/{sample}.pass", variables = { sample = "config.samples_list" } },
 ]
 output = [
     "{config.out_dir}/{config.aligner}/salmon.merged.gene_counts.tsv",
@@ -192,7 +195,12 @@ mkdir -p "$SCRATCH/quants"
 for q in {input}; do
     case "$q" in
         */quant.sf)
-            d="$SCRATCH/quants/$(basename "$(dirname "$q")")"
+            sname=$(basename "$(dirname "$q")")
+            gate="logs/trim_gate/${sname}.pass"
+            [ -s "$gate" ] || { echo "ERROR: tximport missing trim gate marker for $sname: $gate" >&2; exit 1; }
+            [ "$(cat "$gate")" = "1" ] || continue
+            [ -s "$q" ] || { echo "ERROR: tximport passing sample $sname has missing/empty quant.sf: $q" >&2; exit 1; }
+            d="$SCRATCH/quants/$sname"
             mkdir -p "$d"
             cp -L "$q" "$d/"
             ;;
@@ -292,13 +300,14 @@ description = "StringTie reference-guided transcript assembly and quantification
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam",
     "{config.out_dir}/reference/gtf.processed.gtf",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.aligner}/stringtie/{sample}.transcripts.gtf",
     "{config.out_dir}/{config.aligner}/stringtie/{sample}.gene.abundance.txt",
     "{config.out_dir}/{config.aligner}/stringtie/{sample}.coverage.gtf",
 ]
-when = "!config.skip_stringtie && !config.skip_alignment"
+when = "(!config.skip_stringtie && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 shell = """
 set -euo pipefail
 OUTDIR={config.out_dir}/{config.aligner}/stringtie
@@ -429,13 +438,13 @@ conda = "envs/deseq2.yaml"
 [[rules]]
 name = "bam_sort_transcriptome"
 description = "Coordinate sort of the STAR toTranscriptome BAM (nf-core BAM_SORT_STATS_SAMTOOLS:SAMTOOLS_SORT, prefix <id>.transcriptome.sorted)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.Aligned.toTranscriptome.out.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.Aligned.toTranscriptome.out.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.sorted.bam"]
 shell = """
 set -euo pipefail
 samtools cat {input[0]} | samtools sort -T {sample}.transcriptome.sorted --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
 """
-when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem')"
+when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem')) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -449,13 +458,13 @@ conda = "envs/samtools.yaml"
 [[rules]]
 name = "bam_sort_transcriptome_bowtie2"
 description = "Coordinate sort of the Bowtie2 query-grouped BAM (nf-core BAM_SORT_STATS_SAMTOOLS:SAMTOOLS_SORT, prefix <id>.transcriptome.sorted, bowtie2_salmon path)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.sorted.bam"]
 shell = """
 set -euo pipefail
 samtools cat {input[0]} | samtools sort -T {sample}.transcriptome.sorted --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
 """
-when = "config.with_umi && !config.skip_alignment && config.aligner == 'bowtie2_salmon'"
+when = "(config.with_umi && !config.skip_alignment && config.aligner == 'bowtie2_salmon') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -465,12 +474,12 @@ conda = "envs/samtools.yaml"
 [[rules]]
 name = "samtools_view_primary_transcriptome"
 description = "Filter transcriptome BAM to primary alignments before UMI-tools dedup (nf-core SAMTOOLS_VIEW_PRIMARY, prefix <id>.primary)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.sorted.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam"]
 shell = """
 samtools view --threads 1 -F 0x900 -b -o {output[0]} {input[0]}
 """
-when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only"
+when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 memory = "12G"
 [rules.environment]
@@ -479,12 +488,12 @@ conda = "envs/samtools.yaml"
 [[rules]]
 name = "samtools_index_primary_transcriptome"
 description = "Index primary-filtered transcriptome BAM (nf-core SAMTOOLS_INDEX_PRIMARY)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam.bai"]
 shell = """
 samtools index -@ 2 {input[0]}
 """
-when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only"
+when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 memory = "12G"
 [rules.environment]
@@ -493,7 +502,7 @@ conda = "envs/samtools.yaml"
 [[rules]]
 name = "bam_dedup_transcriptome_umitools"
 description = "UMI-tools dedup of the transcriptome BAM (nf-core UMITOOLS_DEDUP, prefix <id>.umi_dedup.transcriptome.sorted)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.sorted.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = [
     "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam",
     "{config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted.log",
@@ -518,7 +527,7 @@ mkdir -p {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log
 mv {sample}.umi_dedup.transcriptome.sorted.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.transcriptome.sorted.log {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/
 """
-when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umitools' && !config.umitools_dedup_primary_only && !config.umitools_dedup_stats"
+when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umitools' && !config.umitools_dedup_primary_only && !config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -531,6 +540,7 @@ description = "UMI-tools dedup of the primary-filtered transcriptome BAM (nf-cor
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam",
     "{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam.bai",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam",
@@ -555,7 +565,7 @@ mkdir -p {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log
 mv {sample}.umi_dedup.transcriptome.sorted.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.transcriptome.sorted.log {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/
 """
-when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only && !config.umitools_dedup_stats"
+when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only && !config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -565,7 +575,7 @@ conda = "envs/umitools.yaml"
 [[rules]]
 name = "bam_dedup_transcriptome_umitools_stats"
 description = "UMI-tools dedup of the transcriptome BAM with --output-stats TSVs (nf-core UMITOOLS_DEDUP + umitools_dedup_stats)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.sorted.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = [
     "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam",
     "{config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted.log",
@@ -594,7 +604,7 @@ mv {sample}.umi_dedup.transcriptome.sorted.bam {config.out_dir}/{config.aligner}
 mv {sample}.umi_dedup.transcriptome.sorted.log {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/
 mv {sample}.umi_dedup.transcriptome.sorted_edit_distance.tsv {sample}.umi_dedup.transcriptome.sorted_per_umi.tsv {sample}.umi_dedup.transcriptome.sorted_per_position.tsv {config.out_dir}/{config.aligner}/umitools/
 """
-when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umitools' && !config.umitools_dedup_primary_only && config.umitools_dedup_stats"
+when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umitools' && !config.umitools_dedup_primary_only && config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -607,6 +617,7 @@ description = "UMI-tools dedup of the primary-filtered transcriptome BAM with --
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam",
     "{config.out_dir}/{config.aligner}/{sample}.transcriptome.primary.bam.bai",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam",
@@ -635,7 +646,7 @@ mv {sample}.umi_dedup.transcriptome.sorted.bam {config.out_dir}/{config.aligner}
 mv {sample}.umi_dedup.transcriptome.sorted.log {config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/
 mv {sample}.umi_dedup.transcriptome.sorted_edit_distance.tsv {sample}.umi_dedup.transcriptome.sorted_per_umi.tsv {sample}.umi_dedup.transcriptome.sorted_per_position.tsv {config.out_dir}/{config.aligner}/umitools/
 """
-when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only && config.umitools_dedup_stats"
+when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only && config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -645,7 +656,7 @@ conda = "envs/umitools.yaml"
 [[rules]]
 name = "bam_dedup_transcriptome_umicollapse"
 description = "UMI dedup of the transcriptome BAM with umicollapse in bam mode (nf-core UMICOLLAPSE, prefix <id>.umi_dedup.transcriptome.sorted)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.sorted.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.transcriptome.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = [
     "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam",
     "{config.out_dir}/{config.aligner}/umicollapse/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted_UMICollapse.log",
@@ -673,7 +684,7 @@ mkdir -p {config.out_dir}/{config.aligner}/umicollapse/transcriptomic_dedup_log
 mv {sample}.umi_dedup.transcriptome.sorted.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.transcriptome.sorted_UMICollapse.log {config.out_dir}/{config.aligner}/umicollapse/transcriptomic_dedup_log/
 """
-when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umicollapse'"
+when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon') && config.umi_dedup_tool == 'umicollapse') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "200G"
@@ -683,12 +694,12 @@ conda = "envs/umicollapse.yaml"
 [[rules]]
 name = "samtools_stats_transcriptome_dedup"
 description = "samtools stats on UMI-deduped transcriptome BAM (nf-core SAMTOOLS_STATS, prefix <id>.umi_dedup.transcriptome.sorted.bam)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.umi_dedup.transcriptome.sorted.bam.stats"]
 shell = """
 samtools stats --threads 1 --reference {config.out_dir}/reference/genome.fa {input[0]} > {output[0]}
 """
-when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')"
+when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -698,12 +709,12 @@ conda = "envs/samtools.yaml"
 [[rules]]
 name = "samtools_flagstat_transcriptome_dedup"
 description = "samtools flagstat on UMI-deduped transcriptome BAM (nf-core SAMTOOLS_FLAGSTAT, prefix <id>.umi_dedup.transcriptome.sorted.bam)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.umi_dedup.transcriptome.sorted.bam.flagstat"]
 shell = """
 samtools flagstat --threads 1 {input[0]} > {output[0]}
 """
-when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')"
+when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -713,12 +724,12 @@ conda = "envs/samtools.yaml"
 [[rules]]
 name = "samtools_idxstats_transcriptome_dedup"
 description = "samtools idxstats on UMI-deduped transcriptome BAM (nf-core SAMTOOLS_IDXSTATS, prefix <id>.umi_dedup.transcriptome.sorted.bam)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.umi_dedup.transcriptome.sorted.bam.idxstats"]
 shell = """
 samtools idxstats {input[0]} > {output[0]}
 """
-when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')"
+when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -734,13 +745,13 @@ conda = "envs/samtools.yaml"
 [[rules]]
 name = "samtools_sort_name_transcriptome"
 description = "Name-sort the UMI-deduped transcriptome BAM (nf-core SAMTOOLS_SORT -n, prefix <id>.umi_dedup.transcriptome)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.bam"]
 shell = """
 set -euo pipefail
 samtools cat {input[0]} | samtools sort -n -T {sample}.umi_dedup.transcriptome --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
 """
-when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')"
+when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -750,7 +761,7 @@ conda = "envs/samtools.yaml"
 [[rules]]
 name = "umitools_prepareforrsem"
 description = "Prepare name-sorted transcriptome BAM for quantification (nf-core UMITOOLS_PREPAREFORRSEM, prefix <id>.umi_dedup.transcriptome.filtered)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.bam"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.bam", "logs/trim_gate/{sample}.pass"]
 output = [
     "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.filtered.bam",
     "{config.out_dir}/{config.aligner}/umitools/prepare_for_quantification_log/{sample}.umi_dedup.transcriptome.filtered.prepare_for_rsem.log",
@@ -762,7 +773,7 @@ mkdir -p {config.out_dir}/{config.aligner}/umitools/prepare_for_quantification_l
 mv {sample}.umi_dedup.transcriptome.filtered.bam {config.out_dir}/{config.aligner}/
 mv {sample}.umi_dedup.transcriptome.filtered.prepare_for_rsem.log {config.out_dir}/{config.aligner}/umitools/prepare_for_quantification_log/
 """
-when = "config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')"
+when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -783,6 +794,7 @@ input = [
     "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.filtered.bam",
     "{config.out_dir}/reference/gtf.processed.gtf",
     "{config.out_dir}/reference/transcripts.fa",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.aligner}/{sample}/quant.sf",
@@ -816,7 +828,7 @@ salmon quant \\
 cp {config.out_dir}/{config.aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.aligner}/{sample}_meta_info.json
 cp {config.out_dir}/{config.aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.aligner}/{sample}_lib_format_counts.json
 """
-when = "(config.aligner == 'star_salmon' || config.aligner == 'bowtie2_salmon') && !config.skip_alignment && config.with_umi"
+when = "((config.aligner == 'star_salmon' || config.aligner == 'bowtie2_salmon') && !config.skip_alignment && config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -896,6 +908,7 @@ description = "RSEM quantification in alignment mode on the toTranscriptome BAM 
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.Aligned.toTranscriptome.out.bam",
     "{config.out_dir}/reference/rsem_index",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.aligner}/{sample}.genes.results",
@@ -929,7 +942,7 @@ mkdir -p {config.out_dir}/{config.aligner}/log
 mv {sample}.genes.results {sample}.isoforms.results {sample}.stat {config.out_dir}/{config.aligner}/
 mv {sample}.log {config.out_dir}/{config.aligner}/log/
 """
-when = "config.aligner == 'star_rsem' && !config.skip_alignment && !config.with_umi"
+when = "(config.aligner == 'star_rsem' && !config.skip_alignment && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "72G"
@@ -942,6 +955,7 @@ description = "RSEM quantification in alignment mode on the UMI-deduped toTransc
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.filtered.bam",
     "{config.out_dir}/reference/rsem_index",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.aligner}/{sample}.genes.results",
@@ -975,7 +989,7 @@ mkdir -p {config.out_dir}/{config.aligner}/log
 mv {sample}.genes.results {sample}.isoforms.results {sample}.stat {config.out_dir}/{config.aligner}/
 mv {sample}.log {config.out_dir}/{config.aligner}/log/
 """
-when = "config.aligner == 'star_rsem' && !config.skip_alignment && config.with_umi"
+when = "(config.aligner == 'star_rsem' && !config.skip_alignment && config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "72G"
@@ -989,6 +1003,7 @@ input = []
 expand_inputs = [
     { pattern = "{config.out_dir}/{config.aligner}/{sample}.genes.results", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/{sample}.isoforms.results", variables = { sample = "config.samples_list" } },
+    { pattern = "logs/trim_gate/{sample}.pass", variables = { sample = "config.samples_list" } },
 ]
 output = [
     "{config.out_dir}/{config.aligner}/rsem_merge_counts/all_samples.gene_counts.tsv",
@@ -1005,8 +1020,17 @@ trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p "$SCRATCH/genes" "$SCRATCH/isoforms"
 for fileid in {input}; do
     case "$fileid" in
-        *.genes.results) cp -L "$fileid" "$SCRATCH/genes/" ;;
-        *.isoforms.results) cp -L "$fileid" "$SCRATCH/isoforms/" ;;
+        *.genes.results|*.isoforms.results)
+            sname=$(basename "$fileid" | sed -e 's/\\.genes\\.results$//' -e 's/\\.isoforms\\.results$//')
+            gate="logs/trim_gate/${sname}.pass"
+            [ -s "$gate" ] || { echo "ERROR: rsem_merge_counts missing trim gate marker for $sname: $gate" >&2; exit 1; }
+            [ "$(cat "$gate")" = "1" ] || continue
+            [ -s "$fileid" ] || { echo "ERROR: rsem_merge_counts passing sample $sname has missing/empty results file: $fileid" >&2; exit 1; }
+            case "$fileid" in
+                *.genes.results) cp -L "$fileid" "$SCRATCH/genes/" ;;
+                *) cp -L "$fileid" "$SCRATCH/isoforms/" ;;
+            esac
+            ;;
     esac
 done
 set -- "$SCRATCH"/genes/*
@@ -1100,6 +1124,7 @@ description = "Cross-sample tximport merge of RSEM quantifications (nf-core TXIM
 input = ["{config.out_dir}/{config.aligner}/rsem.merged.tx2gene.tsv"]
 expand_inputs = [
     { pattern = "{config.out_dir}/{config.aligner}/{sample}.isoforms.results", variables = { sample = "config.samples_list" } },
+    { pattern = "logs/trim_gate/{sample}.pass", variables = { sample = "config.samples_list" } },
 ]
 output = [
     "{config.out_dir}/{config.aligner}/rsem.merged.gene_counts.tsv",
@@ -1122,6 +1147,11 @@ mkdir -p "$SCRATCH/quants"
 for q in {input}; do
     case "$q" in
         *.isoforms.results)
+            sname=$(basename "$q" | sed 's/\\.isoforms\\.results$//')
+            gate="logs/trim_gate/${sname}.pass"
+            [ -s "$gate" ] || { echo "ERROR: tximport_rsem missing trim gate marker for $sname: $gate" >&2; exit 1; }
+            [ "$(cat "$gate")" = "1" ] || continue
+            [ -s "$q" ] || { echo "ERROR: tximport_rsem passing sample $sname has missing/empty isoforms.results: $q" >&2; exit 1; }
             cp -L "$q" "$SCRATCH/quants/"
             ;;
     esac
@@ -1431,6 +1461,7 @@ input = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
     "{config.out_dir}/reference/kallisto",
     "{config.out_dir}/reference/gtf.processed.gtf",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/abundance.tsv",
@@ -1474,7 +1505,7 @@ mkdir -p "$OUTDIR"
 mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
 
 """
-when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.skip_bbsplit && !config.remove_ribo_rna"
+when = "(config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.skip_bbsplit && !config.remove_ribo_rna) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "72G"
@@ -1489,6 +1520,7 @@ input = [
     "{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz",
     "{config.out_dir}/reference/kallisto",
     "{config.out_dir}/reference/gtf.processed.gtf",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/abundance.tsv",
@@ -1532,7 +1564,7 @@ mkdir -p "$OUTDIR"
 mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
 
 """
-when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && !config.skip_bbsplit && !config.remove_ribo_rna"
+when = "(config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && !config.skip_bbsplit && !config.remove_ribo_rna) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "72G"
@@ -1547,6 +1579,7 @@ input = [
     "{config.out_dir}/sortmerna/{sample}_2.non_rRNA.fastq.gz",
     "{config.out_dir}/reference/kallisto",
     "{config.out_dir}/reference/gtf.processed.gtf",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/abundance.tsv",
@@ -1590,7 +1623,7 @@ mkdir -p "$OUTDIR"
 mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
 
 """
-when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna'"
+when = "(config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "72G"
@@ -1605,6 +1638,7 @@ input = [
     "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_2.fastq.gz",
     "{config.out_dir}/reference/kallisto",
     "{config.out_dir}/reference/gtf.processed.gtf",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/abundance.tsv",
@@ -1648,7 +1682,7 @@ mkdir -p "$OUTDIR"
 mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
 
 """
-when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2'"
+when = "(config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "72G"
@@ -1663,6 +1697,7 @@ input = [
     "{config.out_dir}/ribodetector/{sample}_2.non_rRNA.fastq.gz",
     "{config.out_dir}/reference/kallisto",
     "{config.out_dir}/reference/gtf.processed.gtf",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/abundance.tsv",
@@ -1706,7 +1741,7 @@ mkdir -p "$OUTDIR"
 mv "$SCRATCH/quant/abundance.tsv" "$SCRATCH/quant/abundance.h5" "$SCRATCH/quant/run_info.json" "$SCRATCH/kallisto_quant.log" "$OUTDIR/"
 
 """
-when = "config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector'"
+when = "(config.pseudo_aligner == 'kallisto' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "72G"
@@ -1721,6 +1756,7 @@ input = [
     "{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz",
     "{config.out_dir}/reference/salmon_index",
     "{config.out_dir}/reference/gtf.processed.gtf",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.sf",
@@ -1754,7 +1790,7 @@ salmon quant \\
 cp {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json
 cp {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json
 """
-when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.skip_bbsplit && !config.remove_ribo_rna"
+when = "(config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.skip_bbsplit && !config.remove_ribo_rna) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -1769,6 +1805,7 @@ input = [
     "{config.out_dir}/bbsplit/{sample}_primary_2.fastq.gz",
     "{config.out_dir}/reference/salmon_index",
     "{config.out_dir}/reference/gtf.processed.gtf",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.sf",
@@ -1802,7 +1839,7 @@ salmon quant \\
 cp {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json
 cp {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json
 """
-when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && !config.skip_bbsplit && !config.remove_ribo_rna"
+when = "(config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && !config.skip_bbsplit && !config.remove_ribo_rna) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -1817,6 +1854,7 @@ input = [
     "{config.out_dir}/sortmerna/{sample}_2.non_rRNA.fastq.gz",
     "{config.out_dir}/reference/salmon_index",
     "{config.out_dir}/reference/gtf.processed.gtf",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.sf",
@@ -1850,7 +1888,7 @@ salmon quant \\
 cp {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json
 cp {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json
 """
-when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna'"
+when = "(config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -1865,6 +1903,7 @@ input = [
     "{config.out_dir}/bowtie2_rrna/{sample}.bowtie2_filtered_2.fastq.gz",
     "{config.out_dir}/reference/salmon_index",
     "{config.out_dir}/reference/gtf.processed.gtf",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.sf",
@@ -1898,7 +1937,7 @@ salmon quant \\
 cp {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json
 cp {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json
 """
-when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2'"
+when = "(config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -1913,6 +1952,7 @@ input = [
     "{config.out_dir}/ribodetector/{sample}_2.non_rRNA.fastq.gz",
     "{config.out_dir}/reference/salmon_index",
     "{config.out_dir}/reference/gtf.processed.gtf",
+    "logs/trim_gate/{sample}.pass",
 ]
 output = [
     "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.sf",
@@ -1946,7 +1986,7 @@ salmon quant \\
 cp {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json
 cp {config.out_dir}/{config.pseudo_aligner}/{sample}/lib_format_counts.json {config.out_dir}/{config.pseudo_aligner}/{sample}_lib_format_counts.json
 """
-when = "config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector'"
+when = "(config.pseudo_aligner == 'salmon' && !config.skip_pseudo_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -1986,6 +2026,7 @@ input = ["{config.out_dir}/{config.pseudo_aligner}/{config.pseudo_aligner}.merge
 expand_inputs = [
     { pattern = "{config.out_dir}/{config.pseudo_aligner}/{sample}/quant.sf", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.pseudo_aligner}/{sample}/abundance.tsv", variables = { sample = "config.samples_list" } },
+    { pattern = "logs/trim_gate/{sample}.pass", variables = { sample = "config.samples_list" } },
 ]
 output = [
     "{config.out_dir}/{config.pseudo_aligner}/{config.pseudo_aligner}.merged.gene_counts.tsv",
@@ -2011,7 +2052,12 @@ for q in {input}; do
             if [ "{config.pseudo_aligner}" != "salmon" ]; then
                 continue
             fi
-            d="$SCRATCH/quants/$(basename "$(dirname "$q")")"
+            sname=$(basename "$(dirname "$q")")
+            gate="logs/trim_gate/${sname}.pass"
+            [ -s "$gate" ] || { echo "ERROR: tximport_pseudo missing trim gate marker for $sname: $gate" >&2; exit 1; }
+            [ "$(cat "$gate")" = "1" ] || continue
+            [ -s "$q" ] || { echo "ERROR: tximport_pseudo passing sample $sname has missing/empty quant.sf: $q" >&2; exit 1; }
+            d="$SCRATCH/quants/$sname"
             mkdir -p "$d"
             cp -L "$q" "$d/"
             ;;
@@ -2019,7 +2065,12 @@ for q in {input}; do
             if [ "{config.pseudo_aligner}" != "kallisto" ]; then
                 continue
             fi
-            d="$SCRATCH/quants/$(basename "$(dirname "$q")")"
+            sname=$(basename "$(dirname "$q")")
+            gate="logs/trim_gate/${sname}.pass"
+            [ -s "$gate" ] || { echo "ERROR: tximport_pseudo missing trim gate marker for $sname: $gate" >&2; exit 1; }
+            [ "$(cat "$gate")" = "1" ] || continue
+            [ -s "$q" ] || { echo "ERROR: tximport_pseudo passing sample $sname has missing/empty abundance.tsv: $q" >&2; exit 1; }
+            d="$SCRATCH/quants/$sname"
             mkdir -p "$d"
             cp -L "$q" "$d/"
             ;;

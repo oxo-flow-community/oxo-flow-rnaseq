@@ -19,12 +19,12 @@
 # - Read QC / alignment / BAM QC / bigWig rules live in modules/*.oxoflow and
 #   are pulled in below via [[include]] namespaces.
 #
-# Not ported (see README fidelity table): the chain-wide per-sample
-# min_trimmed_reads drop (the fastqc_filtered_* rules DO gate on the active
-# filtered-read source's R2 count via reads_count, bypassed under
-# skip_trimming) and umi_discard_read 1/2 (upstream R1/R2 read-discard option;
-# this paired-end port fails closed for non-zero values).
-# Ported: cat_fastq multi-pair read merging (fastq_qc::cat_reads via
+# Not ported (see README fidelity table): umi_discard_read 1/2 (upstream
+# R1/R2 read-discard option; this paired-end port fails closed for non-zero
+# values).
+# Ported: the chain-wide per-sample min_trimmed_reads drop
+# (fastq_qc::trimmed_read_gate marker + post-trim marker gates and aggregation
+# filters), cat_fastq multi-pair read merging (fastq_qc::cat_reads via
 # input_groups), per-sample strandedness ([workflow] metadata_file
 # 'strandedness' column with config fallback), skip_trimming /
 # skip_markduplicates passthrough rewiring, and the PREPARE_GENOME reference
@@ -87,7 +87,7 @@ gencode = false
 # 'strandedness' column ('forward' / 'reverse' / 'unstranded' / 'auto' / empty:
 # each rule and the MultiQC strand check resolve the metadata value first and
 # fall back to this key when the column is missing, empty or 'auto') and point
-# [workflow] metadata_file at it (engine 0.36.1 reads metadata_file from
+# [workflow] metadata_file at it (the engine reads metadata_file from
 # [workflow], not as a CLI override). The per-sample producer
 # strandedness_meta feeds those resolved values to multiqc_custom_content.
 # Consumers: featureCounts
@@ -337,6 +337,7 @@ expand_inputs = [
     { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.Log.final.out", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.bowtie2.log", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/rseqc/infer_experiment/{sample}.infer_experiment.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "logs/trim_gate/{sample}.pass", variables = { sample = "config.samples_list" } },
 ]
 output = [
     "{config.out_dir}/multiqc/fail_trimmed_samples_mqc.tsv",
@@ -360,6 +361,7 @@ python scripts/multiqc_custom_content.py \\
     --strandedness {config.strandedness} \\
     --strandedness-dir {config.out_dir}/multiqc/strandedness \\
     --min-trimmed-reads {config.min_trimmed_reads} \\
+    --gate-dir logs/trim_gate \\
     --min-mapped-reads {config.min_mapped_reads} \\
     --stranded-threshold {config.stranded_threshold} \\
     --unstranded-threshold {config.unstranded_threshold} \\

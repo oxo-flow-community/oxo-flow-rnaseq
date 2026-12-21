@@ -17,6 +17,24 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+# Full suite runs every section by default. Mutation self-tests set
+# BRANCH_CHECKS_ONLY=<n> to execute just the section that owns the mutated
+# assertion (same checks, no duplicated run of unrelated engine dry-runs).
+ONLY_SECTION=${BRANCH_CHECKS_ONLY:-all}
+want_section() { [ "$ONLY_SECTION" = all ] || [ "$ONLY_SECTION" = "$1" ]; }
+mkdir -p "$TMP/bin"
+# Shared samtools stub: section 5 executes the HISAT2 shell standalone, which
+# calls samtools; keep the stub at top level so every section selector works
+# in isolation (the full run still uses the same stub).
+cat > "$TMP/bin/samtools" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "index" ]; then exit 0; fi
+cat > /dev/null
+printf 'BAM\n'
+STUB
+chmod +x "$TMP/bin/samtools"
+
 # Static wiring checks: all 5 HISAT2 variants carry the strand block once;
 # all 3 SummarizedExperiment variants use upstream matrix order + augmented
 # transcript rowData.
@@ -54,7 +72,19 @@ dry_json() {
         || fail "dry-run failed: $*"
 }
 
+cmd_for() {
+    python3 - "$1" "$2" "$3" <<'PY'
+import json, sys
+plan = {p["name"]: p for p in json.load(open(sys.argv[1]))["plan"]}
+name = sys.argv[2]
+if name not in plan:
+    raise SystemExit(f"rule {name} missing from plan")
+open(sys.argv[3], "w").write(plan[name]["command"])
+PY
+}
+
 # ---------------------------------------------------------------------------
+if want_section 1; then
 # 1. MultiQC consumer remains planned when DESeq2 QC producers are skipped
 # ---------------------------------------------------------------------------
 for cfg in skip_deseq2_qc=true skip_qc=true skip_quantification_merge=true; do
@@ -97,8 +127,10 @@ assert plan["quantification::deseq2_qc"]["status"] == "run"
 assert plan["multiqc"]["status"] == "run"
 PY
 echo "  MultiQC planned across skip_deseq2/skip_qc/skip_quant_merge/pseudo/skip_trimming + one-sample PASS"
+fi
 
 # ---------------------------------------------------------------------------
+if want_section 2; then
 # 2. UMI config knobs: grouping method + separator (executed with stubs)
 # ---------------------------------------------------------------------------
 mkdir -p "$TMP/bin"
@@ -146,17 +178,6 @@ done
 STUB
 chmod +x "$TMP/bin/java"
 
-cmd_for() {
-    python3 - "$1" "$2" "$3" <<'PY'
-import json, sys
-plan = {p["name"]: p for p in json.load(open(sys.argv[1]))["plan"]}
-name = sys.argv[2]
-if name not in plan:
-    raise SystemExit(f"rule {name} missing from plan")
-open(sys.argv[3], "w").write(plan[name]["command"])
-PY
-}
-
 # umi_tools dedup: adjacency + ':' separator, genome and transcriptome.
 dry_json "$TMP/umi_tools.json" with_umi=true umi_dedup_tool=umitools \
     umitools_grouping_method=adjacency umitools_umi_separator=:
@@ -202,8 +223,10 @@ set -e
 [ "$rc" -ne 0 ] || fail "umi_discard_read=1 unexpectedly succeeded"
 grep -F -q 'umi_discard_read=1' "$W/run.log" || fail "umi_discard_read guard message missing"
 echo "  UMI grouping/separator knobs honored (umitools + umicollapse); umi_discard_read fail-closed PASS"
+fi
 
 # ---------------------------------------------------------------------------
+if want_section 3; then
 # 3. Contaminant screening: skip_qc gate + input-mode guard
 # ---------------------------------------------------------------------------
 dry_json "$TMP/contam_on.json" contaminant_screening=kraken2 kraken_db=test/fixtures/db
@@ -252,8 +275,10 @@ grep -Fxq -- '--paired' "$W/kraken2.args" || fail "kraken2 invocation missing --
 [ "$(tail -n 2 "$W/kraken2.args" | tail -n 1)" = "results/trimgalore/S1_trimmed_2_val_2.fq.gz" ] \
     || fail "kraken2 R2 input is not the trimmed paired read"
 echo "  contaminant skip_qc gate + input-mode guard + paired trimmed execution PASS"
+fi
 
 # ---------------------------------------------------------------------------
+if want_section 4; then
 # 4. gtf_group_features / gtf_extra_attributes reach tx2gene.py
 # ---------------------------------------------------------------------------
 dry_json "$TMP/gtfattrs.json" gtf_group_features=gene_name gtf_extra_attributes=gene_id
@@ -330,14 +355,17 @@ W="$TMP/sidx_work"; mkdir -p "$W"; ln -sfn "$ROOT/scripts" "$W/scripts"
 ( cd "$W" && bash "$TMP/sidx.sh" ) > "$W/run.log" 2>&1 || { cat "$W/run.log" >&2; fail "salmon_index user-dir shell failed"; }
 [ "$(readlink "$W/results/reference/salmon_index")" = "$TMP/user_salmon_idx" ] || fail "salmon user index not symlinked"
 echo "  user-supplied kallisto file + salmon directory index staging PASS"
+fi
 
 # ---------------------------------------------------------------------------
+if want_section 5; then
 # 5. HISAT2 strand block: no duplicate, FR/RF from [workflow] metadata_file
 # ---------------------------------------------------------------------------
 V="$TMP/hisat_variant"
 mkdir -p "$V"
 cp -R "$ROOT/modules" "$V/modules"; cp -R "$ROOT/scripts" "$V/scripts"
 cp -R "$ROOT/envs" "$V/envs"; cp -R "$ROOT/assets" "$V/assets"
+mkdir -p "$V/test"; cp -R "$ROOT/test/fixtures" "$V/test/fixtures"
 printf 'sample\tstrandedness\nS1\tforward\nS2\treverse\n' > "$V/meta.tsv"
 sed 's|^version = "1.0.0"$|version = "1.0.0"\nmetadata_file = "meta.tsv"|' "$ROOT/main.oxoflow" > "$V/main.oxoflow"
 ( cd "$V" && "$OXO" dry-run --json main.oxoflow --samples S1,S2 aligner=hisat2 > hisat.json 2>/dev/null ) \
@@ -382,8 +410,10 @@ if grep -F -q -- '--rna-strandness' "$TMP/hisat_S1.log" && grep -F -q -- ' RF' "
     fail "HISAT2 S1 received RF as well as FR"
 fi
 echo "  HISAT2 single strand block + executed FR/RF branches from metadata_file PASS"
+fi
 
 # ---------------------------------------------------------------------------
+if want_section 6; then
 # 6. MultiQC custom content parses HISAT2 fail_mapped rows
 # ---------------------------------------------------------------------------
 W="$TMP/mqc_custom"
@@ -399,7 +429,7 @@ run_custom_mqc() {
         --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
         --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
         --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
-        --engine-version 0.36.1 --config aligner=hisat2 > "$out" 2>&1
+        --engine-version 0.38.0 --config aligner=hisat2 > "$out" 2>&1
 }
 run_custom_mqc 90 "$TMP/mqc_custom_90.log" || { cat "$TMP/mqc_custom_90.log" >&2; fail "custom content failed"; }
 grep -F -q $'Sample\tHISAT2 overall alignment rate (%)' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" \
@@ -421,15 +451,17 @@ python3 "$ROOT/scripts/multiqc_custom_content.py" \
     --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
     --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
     --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
-    --engine-version 0.36.1 --config aligner=bowtie2_salmon > "$W/run.log" 2>&1 \
+    --engine-version 0.38.0 --config aligner=bowtie2_salmon > "$W/run.log" 2>&1 \
     || { cat "$W/run.log" >&2; fail "custom content bowtie2 failed"; }
 grep -F -q $'Sample\tBowtie2 overall alignment rate (%)' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" \
     || fail "bowtie2_salmon fail_mapped header missing aligner display name"
 grep -F -q $'S1\t80.0' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" \
     || fail "bowtie2_salmon fail_mapped row missing"
 echo "  MultiQC custom content HISAT2/Bowtie2 fail_mapped numeric threshold + headers PASS"
+fi
 
 # ---------------------------------------------------------------------------
+if want_section 7; then
 # 7. Fail-closed helper scripts
 # ---------------------------------------------------------------------------
 # mqc_features_stat.py: valid numeric rRNA percentage + nonzero on bad data.
@@ -495,5 +527,6 @@ python3 "$ROOT/scripts/fasta2gtf.py" "$W/add.fa" --biotype gene_biotype --out "$
     || fail "fasta2gtf valid run failed"
 grep -F -q $'ERCC1\ttransgene\texon\t1\t8\t' "$W/add.gtf" || fail "fasta2gtf line wrong"
 echo "  fail-closed helper scripts (biotype/gtffilter/gtf2bed/fasta2gtf) PASS"
+fi
 
 echo "  branch_checks_test PASS"

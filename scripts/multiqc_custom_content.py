@@ -538,6 +538,8 @@ def main():
     parser.add_argument("--strandedness", required=True, help="pipeline-level strandedness (forward, reverse, unstranded or auto)")
     parser.add_argument("--strandedness-dir", default=None, help="directory of per-sample <sample>.strandedness.txt effective values")
     parser.add_argument("--min-trimmed-reads", type=float, required=True)
+    parser.add_argument("--gate-dir", default="logs/trim_gate",
+                        help="per-sample min_trimmed_reads pass/fail marker directory")
     parser.add_argument("--min-mapped-reads", type=float, required=True)
     parser.add_argument("--stranded-threshold", type=float, required=True)
     parser.add_argument("--unstranded-threshold", type=float, required=True)
@@ -572,7 +574,14 @@ def main():
 
     # -- fail_trimmed_samples_mqc.tsv --------------------------------------
     # The R2 trimming report is parsed (upstream: trim_log[-1] for PE).
+    # Samples dropped from the downstream chain (trimmed read count <
+    # min_trimmed_reads) are identified by the trim_gate marker when present
+    # (falling back to the parsed report count); like upstream they still
+    # appear in the fail_trimmed table (which lists n <= threshold) but are
+    # excluded from the alignment/strand rows below, as well as from every
+    # downstream analysis rule.
     trimmed_rows = []
+    dropped_samples = set()
     for sid in samples:
         report = os.path.join(
             os.path.dirname(args.out_dir), "trimgalore", f"{sid}_trimmed_2.fastq.gz_trimming_report.txt"
@@ -581,11 +590,23 @@ def main():
             report = os.path.join(
                 os.path.dirname(args.out_dir), "trimgalore", f"{sid}_trimmed_1.fastq.gz_trimming_report.txt"
             )
-        if not os.path.exists(report):
-            continue
-        n = get_trimgalore_reads_after_filtering(report)
-        if n <= args.min_trimmed_reads:
-            trimmed_rows.append(f"{sid}\t{n:g}\n")
+        n = None
+        if os.path.exists(report):
+            n = get_trimgalore_reads_after_filtering(report)
+            if n <= args.min_trimmed_reads:
+                trimmed_rows.append(f"{sid}\t{n:g}\n")
+        marker = os.path.join(args.gate_dir, f"{sid}.pass")
+        if os.path.exists(marker):
+            with open(marker, encoding="utf-8") as fh:
+                value = fh.read().strip()
+            if value not in ("0", "1"):
+                raise SystemExit(
+                    f"invalid trim_gate marker for {sid}: {marker} contains {value!r}"
+                )
+            if value == "0":
+                dropped_samples.add(sid)
+        elif n is not None and n < args.min_trimmed_reads:
+            dropped_samples.add(sid)
     with open(os.path.join(args.out_dir, "fail_trimmed_samples_mqc.tsv"), "w") as f:
         f.write("Sample\tReads after trimming\n")
         for row in trimmed_rows:
@@ -596,6 +617,8 @@ def main():
     # row per failing sample (upstream: skip=status_header_lines on merge).
     mapped_rows = []
     for sid in samples:
+        if sid in dropped_samples:
+            continue
         log = os.path.join(os.path.dirname(args.out_dir), args.aligner, "log", f"{sid}.Log.final.out")
         star_log = os.path.exists(log)
         hisat2_log = os.path.join(os.path.dirname(args.out_dir), args.aligner, "log", f"{sid}.hisat2.summary.log")
@@ -651,6 +674,8 @@ def main():
 
     rows = []
     for sid in samples:
+        if sid in dropped_samples:
+            continue
         infer_file = os.path.join(
             os.path.dirname(args.out_dir), args.aligner, "rseqc", "infer_experiment", f"{sid}.infer_experiment.txt"
         )
