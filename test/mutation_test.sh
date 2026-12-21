@@ -1,13 +1,49 @@
 #!/usr/bin/env bash
 # Mutation self-tests: each mutation reintroduces an audited defect in a
 # throwaway copy of the repo; the targeted executed test MUST fail.
+#
+# Usage: ./test/mutation_test.sh [OXO] [SHARD]
+# Optional MUTATION_SHARD=K/N (or second argument K/N) runs every Nth case;
+# MUTATION_JOBS=N runs N cases concurrently (each case has its own repo copy
+# and temp workspace; audit_sweep mutation cases are pinned to one worker per
+# case when MUTATION_JOBS>1 to avoid nested oversubscription).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OXO=${1:-${OXO:-oxo-flow}}
+SHARD_SPEC=${2:-${MUTATION_SHARD:-}}
+MUTATION_JOBS=${MUTATION_JOBS:-1}
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap 'for p in $(jobs -p 2>/dev/null || true); do kill "$p" 2>/dev/null || true; done; rm -rf "$TMP"' EXIT
 fail() { echo "FAIL [mutation]: $*" >&2; exit 1; }
+
+# Fail once up front if the engine is missing: every mutation case is
+# expected to exit non-zero, so an unresolvable OXO would otherwise look
+# like 34 caught mutations.
+if ! command -v "$OXO" >/dev/null 2>&1 && [ ! -x "$OXO" ]; then
+    fail "oxo-flow binary not available: $OXO"
+fi
+
+SHARD_K=1
+SHARD_N=1
+if [ -n "$SHARD_SPEC" ]; then
+    case "$SHARD_SPEC" in
+        */*) ;;
+        *) fail "invalid MUTATION_SHARD '$SHARD_SPEC' (expected K/N)" ;;
+    esac
+    SHARD_K=${SHARD_SPEC%%/*}
+    SHARD_N=${SHARD_SPEC##*/}
+    case "$SHARD_K$SHARD_N" in
+        ''|*[!0-9]*) fail "invalid MUTATION_SHARD '$SHARD_SPEC' (expected positive integers K/N)" ;;
+    esac
+    [ "$SHARD_N" -ge 1 ] && [ "$SHARD_K" -ge 1 ] && [ "$SHARD_K" -le "$SHARD_N" ] \
+        || fail "invalid MUTATION_SHARD '$SHARD_SPEC' (need 1 <= K <= N)"
+fi
+[ "$MUTATION_JOBS" -ge 1 ] || fail "MUTATION_JOBS must be >= 1"
+CASE_INDEX=0
+CAUGHT=0
+PIDS=()
+NAMES=()
 
 copy_repo() {
     local dest="$1"
@@ -15,7 +51,7 @@ copy_repo() {
     rm -rf "$dest/.git" "$dest/results" "$dest/.oxo-flow" "$dest/logs"
 }
 
-run_mutation() {
+run_mutation_one() {
     local name="$1" test_script="$2" mutator="$3"
     local dir="$TMP/$name"
     mkdir -p "$dir"
@@ -25,15 +61,103 @@ import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 $mutator
 PY
+    # Mutations are expected to fail; audit_sweep uses fail-fast mode and one
+    # sweep worker per case so a targeted defect stops at its first assertion
+    # (and parallel mutation workers do not nest thread pools).
+    local sweep_jobs="${AUDIT_SWEEP_JOBS:-1}"
+    # Each mutation runs the test section that owns its targeted assertion
+    # (the full suite still executes every section when run normally). This
+    # keeps the 34-case mutation matrix practical on ubuntu-latest without
+    # dropping any assertion.
+    local case_env=""
+    case "$name" in
+        multiqc_deseq_hard_input) case_env="BRANCH_CHECKS_ONLY=1" ;;
+        tx2gene_rsem_fixed_qfirst) case_env="BRANCH_CHECKS_ONLY=4" ;;
+        kraken2_paired_dropped) case_env="BRANCH_CHECKS_ONLY=3" ;;
+        multiqc_custom_hisat2_bug) case_env="BRANCH_CHECKS_ONLY=6" ;;
+        gtffilter_oserror_swallowed) case_env="BRANCH_CHECKS_ONLY=7" ;;
+        gencode_featurecounts_group_reverted) case_env="AUDIT_FIXES_ONLY=1" ;;
+        star_index_rm_source_before_check) case_env="AUDIT_FIXES_ONLY=2" ;;
+        strandedness_ignore_per_sample)
+            case_env="AUDIT_FIXES_ONLY=3 AUDIT_FIXES_WRAPPER_ONLY=strandedness" ;;
+        umi_hardcoded_jar_build|umi_accepts_unsupported_methods) case_env="AUDIT_FIXES_ONLY=4" ;;
+        salmon_meta_copy_removed) case_env="AUDIT_FIXES_ONLY=5" ;;
+        kallisto_stale_clear_removed|kallisto_async_log_reverted|kallisto_diagnostics_suppressed)
+            case_env="AUDIT_FIXES_ONLY=6" ;;
+        stringtie_skip_alignment_gate_removed|stringtie_stale_clear_removed)
+            case_env="AUDIT_FIXES_ONLY=7" ;;
+        trim_gate_skip_trimming_bypass_removed)
+            case_env="TRIM_GATE_ONLY=unit" ;;
+        trim_gate_chain_wide_align_gate_removed)
+            case_env="TRIM_GATE_ONLY=static" ;;
+        staging_self_rm_hisat2|staging_overlap_guard_bypassed)
+            case_env="AUDIT_SWEEP_ONLY=staging AUDIT_SWEEP_STAGING_RULES=hisat2_index" ;;
+        staging_file_rm_gene_bed)
+            case_env="AUDIT_SWEEP_ONLY=staging AUDIT_SWEEP_STAGING_RULES=gene_bed" ;;
+        strandedness_meta_invalid_accepts|resolve_strandedness_invalid_accepts)
+            case_env="AUDIT_SWEEP_ONLY=strandedness" ;;
+        salmon_index_gencode_flag_dropped|gtf_additional_gencode_reverted|transcript_fasta_gencode_truncation_dropped)
+            case_env="AUDIT_SWEEP_ONLY=gencode" ;;
+        salmon_pseudo_meta_copy_removed)
+            case_env="AUDIT_SWEEP_ONLY=salmon" ;;
+    esac
     set +e
-    bash "$dir/$test_script" "$OXO" > "$dir/test.out" 2>&1
-    rc=$?
+    env $case_env AUDIT_SWEEP_JOBS="$sweep_jobs" AUDIT_SWEEP_FAIL_FAST=1 \
+        bash "$dir/$test_script" "$OXO" > "$dir/test.out" 2>&1
+    local rc=$?
     set -e
     if [ "$rc" -eq 0 ]; then
         cat "$dir/test.out" >&2
         fail "mutation '$name' was NOT caught by $test_script"
     fi
     echo "  mutation caught: $name ($test_script rc=$rc)"
+}
+
+wait_one() {
+    # Reap whichever worker finishes first (macOS ships bash 3.2, which has no
+    # `wait -n`): poll liveness with kill -0, then collect the job's status
+    # with wait. Waiting strictly on the oldest worker starved the pool behind
+    # slow R/dry-run cases, so every completed slot is refilled immediately.
+    local idx pid name rc p
+    while true; do
+        for idx in "${!PIDS[@]}"; do
+            pid="${PIDS[$idx]}"
+            if ! kill -0 "$pid" 2>/dev/null || [ -s "$TMP/${NAMES[$idx]}.result" ]; then
+                name="${NAMES[$idx]}"
+                rc=0
+                wait "$pid" || rc=$?
+                cat "$TMP/$name.result" 2>/dev/null || true
+                PIDS=("${PIDS[@]:0:$idx}" "${PIDS[@]:$((idx + 1))}")
+                NAMES=("${NAMES[@]:0:$idx}" "${NAMES[@]:$((idx + 1))}")
+                if [ "$rc" -ne 0 ]; then
+                    for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+                    fail "mutation '$name' failed (see output above)"
+                fi
+                CAUGHT=$((CAUGHT + 1))
+                return 0
+            fi
+        done
+        sleep 1
+    done
+}
+
+run_mutation() {
+    local name="$1" test_script="$2" mutator="$3"
+    CASE_INDEX=$((CASE_INDEX + 1))
+    if [ "$SHARD_N" -gt 1 ] && [ $(( (CASE_INDEX - 1) % SHARD_N )) -ne $((SHARD_K - 1)) ]; then
+        return 0
+    fi
+    if [ "$MUTATION_JOBS" -gt 1 ]; then
+        run_mutation_one "$name" "$test_script" "$mutator" > "$TMP/$name.result" 2>&1 &
+        PIDS+=("$!")
+        NAMES+=("$name")
+        if [ "${#PIDS[@]}" -ge "$MUTATION_JOBS" ]; then
+            wait_one
+        fi
+    else
+        run_mutation_one "$name" "$test_script" "$mutator"
+        CAUGHT=$((CAUGHT + 1))
+    fi
 }
 
 # 1. deseq2_qc.r: restore the upstream early quit before placeholder outputs.
@@ -381,4 +505,20 @@ assert old in t, "star_align gated when missing"
 p.write_text(t.replace(old, new, 1))
 '
 
-echo "  mutation_test PASS (34 mutations caught)"
+while [ "${#PIDS[@]}" -gt 0 ]; do
+    wait_one
+done
+EXPECTED=0
+for ((i = 1; i <= CASE_INDEX; i++)); do
+    if [ "$SHARD_N" -eq 1 ] || [ $(( (i - 1) % SHARD_N )) -eq $((SHARD_K - 1)) ]; then
+        EXPECTED=$((EXPECTED + 1))
+    fi
+done
+if [ "$CAUGHT" -ne "$EXPECTED" ]; then
+    fail "expected $EXPECTED mutations, caught $CAUGHT"
+fi
+if [ -n "$SHARD_SPEC" ]; then
+    echo "  mutation_test PASS ($CAUGHT mutations caught in shard $SHARD_SPEC)"
+else
+    echo "  mutation_test PASS ($CAUGHT mutations caught)"
+fi

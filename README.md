@@ -546,6 +546,16 @@ needs `bash`, `python3` (>=3.11 for `tomllib`), `Rscript`/`R CMD INSTALL`,
 and `perl`; it downloads no tool environments (the trim-gate test runs one
 target-scoped `oxo-flow run` against deterministic boundary stubs on PATH).
 
+The full suite remains the default. For CI and local iteration, `test/run.sh`
+accepts named shards (`core`, `branches`, `audit-fixes`, `audit-sweep`,
+`mutation`, or `mutation-1` / `mutation-2`); `all` runs every shard in order.
+CI runs those shards as parallel `ubuntu-latest` jobs with a 45-minute per-job
+cap so the long staging sweep and mutation matrix do not time out the whole
+suite. `AUDIT_SWEEP_JOBS=N` sets the staging-sweep worker count, and
+`MUTATION_JOBS=N` (with `MUTATION_SHARD=K/N` for repeated-case sharding) runs
+mutation cases concurrently; each mutation still executes the targeted test
+section that owns its assertion.
+
 ## License
 
 The port itself is Apache-2.0 (see `LICENSE`). The upstream nf-core/rnaseq

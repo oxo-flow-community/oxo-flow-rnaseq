@@ -7,7 +7,15 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # test/run.sh runs the full suite by default; CI runs the same named
+        # shards in parallel so the long audit sweep and mutation pass cannot
+        # starve or time out the rest of the coverage on a 2-core runner. The
+        # two mutation shards together cover all 34 mutation cases.
+        shard: [core, branches, audit-fixes, audit-sweep, mutation-1, mutation-2]
     steps:
       - uses: actions/checkout@v4
 
@@ -26,5 +34,7 @@ jobs:
           sudo mv oxo-flow /usr/local/bin/
           oxo-flow --version
 
-      - name: Validate, lint, dry-run
-        run: ./test/run.sh
+      - name: Validate, lint, dry-run and branch tests (${{ matrix.shard }})
+        env:
+          MUTATION_JOBS: "2"
+        run: ./test/run.sh "${{ matrix.shard }}"

@@ -15,6 +15,13 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL [audit_fixes]: $*" >&2; exit 1; }
 
+# Full suite runs every section by default. Mutation self-tests set
+# AUDIT_FIXES_ONLY=<n> to execute just the section that owns the mutated
+# assertion (same checks, avoiding unrelated engine dry-runs).
+ONLY_SECTION=${AUDIT_FIXES_ONLY:-all}
+want_section() { [ "$ONLY_SECTION" = all ] || [ "$ONLY_SECTION" = "$1" ]; }
+mkdir -p "$TMP/bin"
+
 dry_json() {
     local out="$1"; shift
     "$OXO" dry-run --json "$ROOT/main.oxoflow" --samples first:1 "$@" > "$out" 2>/dev/null \
@@ -31,7 +38,19 @@ open(sys.argv[3], "w").write(plan[sys.argv[2]]["command"])
 PY
 }
 
+make_variant() {
+    local v="$1"
+    mkdir -p "$v"
+    cp -R "$ROOT/modules" "$v/modules"
+    cp -R "$ROOT/scripts" "$v/scripts"
+    cp -R "$ROOT/envs" "$v/envs"
+    cp -R "$ROOT/assets" "$v/assets"
+    mkdir -p "$v/test"; cp -R "$ROOT/test/fixtures" "$v/test/fixtures"
+    cp "$ROOT/main.oxoflow" "$v/main.oxoflow"
+}
+
 # ---------------------------------------------------------------------------
+if want_section 1; then
 # 1. GENCODE featureCounts grouping (-g gene_type) + numeric count assertion
 # ---------------------------------------------------------------------------
 dry_json "$TMP/gencode.json" gencode=true
@@ -106,21 +125,12 @@ dry_json "$TMP/sidx_gencode.json" pseudo_aligner=salmon gencode=true
 cmd_for "$TMP/sidx_gencode.json" "quantification::salmon_index" "$TMP/sidx_gencode.sh"
 grep -F -q -- '--gencode' "$TMP/sidx_gencode.sh" || fail "gencode salmon_index missing --gencode"
 echo "  GENCODE featureCounts grouping + numeric counts + tx2gene preservation PASS"
+fi
 
 # ---------------------------------------------------------------------------
+if want_section 2; then
 # 2. STAR index source/output ownership guard + sentinel preservation
 # ---------------------------------------------------------------------------
-make_variant() {
-    local v="$1"
-    mkdir -p "$v"
-    cp -R "$ROOT/modules" "$v/modules"
-    cp -R "$ROOT/scripts" "$v/scripts"
-    cp -R "$ROOT/envs" "$v/envs"
-    cp -R "$ROOT/assets" "$v/assets"
-    mkdir -p "$v/test"; cp -R "$ROOT/test/fixtures" "$v/test/fixtures"
-    cp "$ROOT/main.oxoflow" "$v/main.oxoflow"
-}
-
 variant_star() {
     local v="$1" src="$2"
     make_variant "$v"
@@ -244,8 +254,10 @@ set -e
 grep -F -x -q 'SENTINEL-PARENT' "$W/results/reference/star_index/SENTINEL.txt" \
     || fail "star_index direct shell destroyed sentinel on overlap"
 echo "  STAR index source/output guard + sentinel preservation PASS"
+fi
 
 # ---------------------------------------------------------------------------
+if want_section 3; then
 # 3. Per-sample / auto strandedness: producer + MultiQC wrapper comparison
 # ---------------------------------------------------------------------------
 make_infer() {
@@ -261,6 +273,41 @@ make_infer() {
         *) fail "unknown infer kind $kind" ;;
     esac
 }
+
+# Fast targeted path for the mutation self-test that reverts the wrapper's
+# per-sample strandedness lookup (AUDIT_FIXES_ONLY=3 normally exercises the
+# full producer + wrapper matrix; this path runs the same wrapper assertion
+# without the two-sample engine dry-runs).
+if [ "${AUDIT_FIXES_WRAPPER_ONLY:-}" = "strandedness" ]; then
+    W="$TMP/wrapper_strandedness_only"
+    mkdir -p "$W/results/star_salmon/rseqc/infer_experiment" \
+        "$W/results/multiqc/strandedness" "$W/reads"
+    make_infer "$W/results/star_salmon/rseqc/infer_experiment/S1.infer_experiment.txt" forward
+    make_infer "$W/results/star_salmon/rseqc/infer_experiment/S2.infer_experiment.txt" reverse
+    printf 'forward\n' > "$W/results/multiqc/strandedness/S1.strandedness.txt"
+    printf 'reverse\n' > "$W/results/multiqc/strandedness/S2.strandedness.txt"
+    python3 "$ROOT/scripts/multiqc_custom_content.py" \
+        --out-dir "$W/results/multiqc" --aligner star_salmon --samples S1,S2 \
+        --reads-dir "$W/reads" --strandedness unstranded \
+        --strandedness-dir "$W/results/multiqc/strandedness" \
+        --min-trimmed-reads 0 --min-mapped-reads 0 \
+        --stranded-threshold 0.8 --unstranded-threshold 0.1 \
+        --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
+        --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
+        --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
+        --engine-version 0.36.1 > "$W/wrapper.log" 2>&1 \
+        || { cat "$W/wrapper.log" >&2; fail "MultiQC wrapper failed on wrapper-only per-sample strandedness"; }
+    python3 - "$W/results/multiqc/strand_check_summary_mqc.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))["data"]
+assert d["S1"]["provided"] == "forward", d["S1"]
+assert d["S1"]["status"] == "pass", d["S1"]
+assert d["S2"]["provided"] == "reverse", d["S2"]
+assert d["S2"]["status"] == "pass", d["S2"]
+PY
+    echo "  wrapper per-sample strandedness assertion PASS"
+    exit 0
+fi
 
 variant_meta() {
     local v="$1" meta="$2" global="$3"
@@ -423,8 +470,10 @@ assert d["S1"]["provided"] == "unstranded", d["S1"]
 assert d["S1"]["status"] == "pass", d["S1"]
 PY
 echo "  per-sample/auto strandedness producer + MultiQC comparison PASS"
+fi
 
 # ---------------------------------------------------------------------------
+if want_section 4; then
 # 4. UMICollapse: dynamic jar resolution + algorithm validation
 # ---------------------------------------------------------------------------
 cat > "$TMP/bin/java" <<'STUB'
@@ -525,8 +574,10 @@ cmd_for "$TMP/umi_tools_unique.json" "alignment::bam_dedup_genome_umitools_sampl
 grep -F -q -- '--method="$UMI_METHOD"' "$TMP/umi_tools_unique.sh" \
     || fail "umi_tools lost --method handling"
 echo "  UMICollapse dynamic jar + method validation + gated branch PASS"
+fi
 
 # ---------------------------------------------------------------------------
+if want_section 5; then
 # 5. Salmon publishes *_meta_info.json and *_lib_format_counts.json
 # ---------------------------------------------------------------------------
 cat > "$TMP/bin/salmon" <<'STUB'
@@ -567,6 +618,7 @@ for r in salmon:
     assert "lib_format_counts.json" in r["shell"], r["name"]
 PY
 
+[ -f "$TMP/default.json" ] || dry_json "$TMP/default.json"
 cmd_for "$TMP/default.json" "quantification::salmon_quant_samples_S1" "$TMP/salmon_align.sh"
 dry_json "$TMP/salmon_pseudo.json" pseudo_aligner=salmon
 cmd_for "$TMP/salmon_pseudo.json" "quantification::salmon_quant_pseudo_samples_S1" "$TMP/salmon_pseudo.sh"
@@ -610,8 +662,10 @@ for mode in no-meta no-fmt; do
     [ ! -e "$W/results/star_salmon/S1_lib_format_counts.json" ] || fail "salmon published lib_format despite $mode"
 done
 echo "  Salmon meta_info + lib_format_counts published and fail-closed PASS"
+fi
 
 # ---------------------------------------------------------------------------
+if want_section 6; then
 # 6. Kallisto: synchronous log, private scratch, stale clearing, rerun/failure
 # ---------------------------------------------------------------------------
 cat > "$TMP/bin/kallisto" <<'STUB'
@@ -752,8 +806,10 @@ while IFS= read -r rule; do
     idx=$((idx + 1))
 done < "$TMP/kallisto_rules.txt"
 echo "  Kallisto synchronous log + scratch + stale clearing + rerun/failure PASS"
+fi
 
 # ---------------------------------------------------------------------------
+if want_section 7; then
 # 7. StringTie: private scratch, stale clearing, by-value cleanup, skip_alignment
 # ---------------------------------------------------------------------------
 cat > "$TMP/bin/stringtie" <<'STUB'
@@ -796,6 +852,7 @@ assert "mktemp -d" in st["shell"]
 assert 'rm -f "$OUTDIR/{sample}.transcripts.gtf"' in st["shell"]
 PY
 
+[ -f "$TMP/default.json" ] || dry_json "$TMP/default.json"
 cmd_for "$TMP/default.json" "quantification::stringtie_samples_S1" "$TMP/stringtie.sh"
 st_inputs() {
     local w="$1"
@@ -858,5 +915,6 @@ st = plan.get("quantification::stringtie_samples_S1")
 assert st is None or st["status"] != "run", "stringtie ran under skip_alignment=true"
 PY
 echo "  StringTie private scratch + stale clearing + skip_alignment gate PASS"
+fi
 
 echo "  audit_fixes_test PASS"

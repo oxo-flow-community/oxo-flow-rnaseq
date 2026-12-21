@@ -448,16 +448,29 @@ def engine_run_checks(tmp):
 def main():
     if not (os.path.isfile(OXO) or shutil.which(OXO)):
         raise SystemExit("oxo-flow binary not available (pass path or set OXO)")
-    static_checks()
+    # Full runs execute every section. Mutation self-tests set TRIM_GATE_ONLY
+    # to the section that owns the mutated assertion (static contract, helper
+    # unit boundary, or the executed engine run) so each mutation exercises
+    # its targeted check without re-running unrelated engine closures.
+    only = os.environ.get("TRIM_GATE_ONLY", "all")
+    if only not in ("all", "static", "unit", "engine"):
+        raise SystemExit("TRIM_GATE_ONLY must be all, static, unit or engine")
+    if only in ("all", "static"):
+        static_checks()
     with tempfile.TemporaryDirectory(prefix="rnaseq-trim-gate-") as tmp:
-        script_unit_checks(tmp)
-        engine_run_checks(tmp)
+        if only in ("all", "unit"):
+            script_unit_checks(tmp)
+        if only in ("all", "engine"):
+            engine_run_checks(tmp)
     if failures:
         print("\n%d trim-gate FAILURE(S)" % len(failures))
         for f in failures:
             print(" -", f)
         return 1
-    print("trim_gate tests: all executed checks and mutations passed")
+    if only == "all":
+        print("trim_gate tests: all executed checks and mutations passed")
+    else:
+        print("trim_gate tests (%s): executed checks passed" % only)
     return 0
 
 
