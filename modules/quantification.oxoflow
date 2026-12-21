@@ -164,6 +164,11 @@ conda = "envs/tx2gene.yaml"
 # 'all_samples' -> prefix "salmon.merged"). Stage each sample's quant.sf into
 # a quants/<sample>/ layout first (upstream hands MultiQC-style per-sample
 # dirs to tximport, which reads quants/<sample>/quant.sf).
+# Marker-filtering aggregation rules (tximport, rsem_merge_counts,
+# tximport_rsem, tximport_pseudo) clear their declared outputs up front and
+# fail closed when zero samples pass the min_trimmed_reads gate, so an
+# all-dropped cohort never reaches R/paste with empty quants or leaves stale
+# or partial matrices behind.
 # ---------------------------------------------------------------------------
 
 [[rules]]
@@ -191,7 +196,10 @@ shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/tximport.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
+rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} \\
+    {output[5]} {output[6]} {output[7]} {output[8]} {output[9]}
 mkdir -p "$SCRATCH/quants"
+PASSING=0
 for q in {input}; do
     case "$q" in
         */quant.sf)
@@ -200,17 +208,23 @@ for q in {input}; do
             [ -s "$gate" ] || { echo "ERROR: tximport missing trim gate marker for $sname: $gate" >&2; exit 1; }
             [ "$(cat "$gate")" = "1" ] || continue
             [ -s "$q" ] || { echo "ERROR: tximport passing sample $sname has missing/empty quant.sf: $q" >&2; exit 1; }
+            PASSING=$((PASSING + 1))
             d="$SCRATCH/quants/$sname"
             mkdir -p "$d"
             cp -L "$q" "$d/"
             ;;
     esac
 done
+[ "$PASSING" -gt 0 ] || { echo "ERROR: tximport: all samples were dropped by the min_trimmed_reads gate (trim gate markers logs/trim_gate/<sample>.pass: 0 passing samples); refusing to invoke R with zero passing samples" >&2; exit 1; }
 Rscript scripts/tximport.r \\
     --quants-dir "$SCRATCH/quants" \\
     --tx2gene {input[0]} \\
     --quant-type salmon \\
     --prefix "$SCRATCH/salmon.merged"
+for f in gene_counts.tsv gene_tpm.tsv gene_lengths.tsv gene_counts_scaled.tsv gene_counts_length_scaled.tsv \\
+         transcript_counts.tsv transcript_tpm.tsv transcript_lengths.tsv tx2gene_augmented.tsv R_sessionInfo.log; do
+    [ -s "$SCRATCH/salmon.merged.$f" ] || { echo "ERROR: tximport missing or empty output: salmon.merged.$f" >&2; exit 1; }
+done
 mkdir -p {config.out_dir}/{config.aligner}
 mv "$SCRATCH"/salmon.merged.gene_counts.tsv "$SCRATCH"/salmon.merged.gene_tpm.tsv "$SCRATCH"/salmon.merged.gene_lengths.tsv \\
     "$SCRATCH"/salmon.merged.gene_counts_scaled.tsv "$SCRATCH"/salmon.merged.gene_counts_length_scaled.tsv \\
@@ -1017,7 +1031,9 @@ shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rsem_merge_counts.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
+rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]}
 mkdir -p "$SCRATCH/genes" "$SCRATCH/isoforms"
+PASSING=0
 for fileid in {input}; do
     case "$fileid" in
         *.genes.results|*.isoforms.results)
@@ -1027,46 +1043,56 @@ for fileid in {input}; do
             [ "$(cat "$gate")" = "1" ] || continue
             [ -s "$fileid" ] || { echo "ERROR: rsem_merge_counts passing sample $sname has missing/empty results file: $fileid" >&2; exit 1; }
             case "$fileid" in
-                *.genes.results) cp -L "$fileid" "$SCRATCH/genes/" ;;
+                *.genes.results)
+                    cp -L "$fileid" "$SCRATCH/genes/"
+                    PASSING=$((PASSING + 1))
+                    ;;
                 *) cp -L "$fileid" "$SCRATCH/isoforms/" ;;
             esac
             ;;
     esac
 done
-set -- "$SCRATCH"/genes/*
+[ "$PASSING" -gt 0 ] || { echo "ERROR: rsem_merge_counts: all samples were dropped by the min_trimmed_reads gate (trim gate markers logs/trim_gate/<sample>.pass: 0 passing samples); refusing to merge with zero passing samples" >&2; exit 1; }
+set -- "$SCRATCH"/genes/*.genes.results
 cut -f 1,2 "$1" > "$SCRATCH/gene_ids.txt"
-for fileid in "$SCRATCH"/genes/*; do
+for fileid in "$SCRATCH"/genes/*.genes.results; do
     samplename=$(basename "$fileid" | sed 's/\\.genes\\.results$//g')
     echo "$samplename" > "$SCRATCH/genes/${samplename}.counts.txt"
     cut -f 5 "$fileid" | tail -n+2 >> "$SCRATCH/genes/${samplename}.counts.txt"
     echo "$samplename" > "$SCRATCH/genes/${samplename}.tpm.txt"
     cut -f 6 "$fileid" | tail -n+2 >> "$SCRATCH/genes/${samplename}.tpm.txt"
 done
-set -- "$SCRATCH"/isoforms/*
+set -- "$SCRATCH"/isoforms/*.isoforms.results
 cut -f 1,2 "$1" > "$SCRATCH/transcript_ids.txt"
-for fileid in "$SCRATCH"/isoforms/*; do
+for fileid in "$SCRATCH"/isoforms/*.isoforms.results; do
     samplename=$(basename "$fileid" | sed 's/\\.isoforms\\.results$//g')
     echo "$samplename" > "$SCRATCH/isoforms/${samplename}.counts.txt"
     cut -f 5 "$fileid" | tail -n+2 >> "$SCRATCH/isoforms/${samplename}.counts.txt"
     echo "$samplename" > "$SCRATCH/isoforms/${samplename}.tpm.txt"
     cut -f 6 "$fileid" | tail -n+2 >> "$SCRATCH/isoforms/${samplename}.tpm.txt"
 done
-paste "$SCRATCH/gene_ids.txt" "$SCRATCH"/genes/*.counts.txt > all_samples.gene_counts.tsv
-paste "$SCRATCH/gene_ids.txt" "$SCRATCH"/genes/*.tpm.txt > all_samples.gene_tpm.tsv
-paste "$SCRATCH/transcript_ids.txt" "$SCRATCH"/isoforms/*.counts.txt > all_samples.transcript_counts.tsv
-paste "$SCRATCH/transcript_ids.txt" "$SCRATCH"/isoforms/*.tpm.txt > all_samples.transcript_tpm.tsv
-echo -e "sample_name\\tgene_id\\ttranscript_id(s)\\tlength\\teffective_length\\texpected_count\\tTPM\\tFPKM" > all_samples.genes_long.tsv
+paste "$SCRATCH/gene_ids.txt" "$SCRATCH"/genes/*.counts.txt > "$SCRATCH/all_samples.gene_counts.tsv"
+paste "$SCRATCH/gene_ids.txt" "$SCRATCH"/genes/*.tpm.txt > "$SCRATCH/all_samples.gene_tpm.tsv"
+paste "$SCRATCH/transcript_ids.txt" "$SCRATCH"/isoforms/*.counts.txt > "$SCRATCH/all_samples.transcript_counts.tsv"
+paste "$SCRATCH/transcript_ids.txt" "$SCRATCH"/isoforms/*.tpm.txt > "$SCRATCH/all_samples.transcript_tpm.tsv"
+echo -e "sample_name\\tgene_id\\ttranscript_id(s)\\tlength\\teffective_length\\texpected_count\\tTPM\\tFPKM" > "$SCRATCH/all_samples.genes_long.tsv"
 for fileid in "$SCRATCH"/genes/*.genes.results; do
     samplename=$(basename "$fileid" | sed 's/\\.genes\\.results$//g')
-    tail -n+2 "$fileid" | awk -v sample="$samplename" 'BEGIN{OFS="\\t"}{print sample,$1,$2,$3,$4,$5,$6,$7}' >> all_samples.genes_long.tsv
+    tail -n+2 "$fileid" | awk -v sample="$samplename" 'BEGIN{OFS="\\t"}{print sample,$1,$2,$3,$4,$5,$6,$7}' >> "$SCRATCH/all_samples.genes_long.tsv"
 done
-echo -e "sample_name\\ttranscript_id\\tgene_id\\tlength\\teffective_length\\texpected_count\\tTPM\\tFPKM\\tIsoPct" > all_samples.isoforms_long.tsv
+echo -e "sample_name\\ttranscript_id\\tgene_id\\tlength\\teffective_length\\texpected_count\\tTPM\\tFPKM\\tIsoPct" > "$SCRATCH/all_samples.isoforms_long.tsv"
 for fileid in "$SCRATCH"/isoforms/*.isoforms.results; do
     samplename=$(basename "$fileid" | sed 's/\\.isoforms\\.results$//g')
-    tail -n+2 "$fileid" | awk -v sample="$samplename" 'BEGIN{OFS="\\t"}{print sample,$1,$2,$3,$4,$5,$6,$7,$8}' >> all_samples.isoforms_long.tsv
+    tail -n+2 "$fileid" | awk -v sample="$samplename" 'BEGIN{OFS="\\t"}{print sample,$1,$2,$3,$4,$5,$6,$7,$8}' >> "$SCRATCH/all_samples.isoforms_long.tsv"
+done
+for f in all_samples.gene_counts.tsv all_samples.gene_tpm.tsv all_samples.transcript_counts.tsv \\
+         all_samples.transcript_tpm.tsv all_samples.genes_long.tsv all_samples.isoforms_long.tsv; do
+    [ -s "$SCRATCH/$f" ] || { echo "ERROR: rsem_merge_counts missing or empty output: $f" >&2; exit 1; }
 done
 mkdir -p {config.out_dir}/{config.aligner}/rsem_merge_counts
-mv all_samples.gene_counts.tsv all_samples.gene_tpm.tsv all_samples.transcript_counts.tsv all_samples.transcript_tpm.tsv all_samples.genes_long.tsv all_samples.isoforms_long.tsv {config.out_dir}/{config.aligner}/rsem_merge_counts/
+mv "$SCRATCH"/all_samples.gene_counts.tsv "$SCRATCH"/all_samples.gene_tpm.tsv "$SCRATCH"/all_samples.transcript_counts.tsv \\
+    "$SCRATCH"/all_samples.transcript_tpm.tsv "$SCRATCH"/all_samples.genes_long.tsv "$SCRATCH"/all_samples.isoforms_long.tsv \\
+    {config.out_dir}/{config.aligner}/rsem_merge_counts/
 """
 when = "config.aligner == 'star_rsem' && !config.skip_alignment && !config.skip_quantification_merge"
 [rules.resources]
@@ -1143,7 +1169,10 @@ shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/tximport_rsem.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
+rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} \\
+    {output[5]} {output[6]} {output[7]} {output[8]} {output[9]}
 mkdir -p "$SCRATCH/quants"
+PASSING=0
 for q in {input}; do
     case "$q" in
         *.isoforms.results)
@@ -1152,15 +1181,21 @@ for q in {input}; do
             [ -s "$gate" ] || { echo "ERROR: tximport_rsem missing trim gate marker for $sname: $gate" >&2; exit 1; }
             [ "$(cat "$gate")" = "1" ] || continue
             [ -s "$q" ] || { echo "ERROR: tximport_rsem passing sample $sname has missing/empty isoforms.results: $q" >&2; exit 1; }
+            PASSING=$((PASSING + 1))
             cp -L "$q" "$SCRATCH/quants/"
             ;;
     esac
 done
+[ "$PASSING" -gt 0 ] || { echo "ERROR: tximport_rsem: all samples were dropped by the min_trimmed_reads gate (trim gate markers logs/trim_gate/<sample>.pass: 0 passing samples); refusing to invoke R with zero passing samples" >&2; exit 1; }
 Rscript scripts/tximport.r \\
     --quants-dir "$SCRATCH/quants" \\
     --tx2gene {input[0]} \\
     --quant-type rsem \\
     --prefix "$SCRATCH/rsem.merged"
+for f in gene_counts.tsv gene_tpm.tsv gene_lengths.tsv gene_counts_scaled.tsv gene_counts_length_scaled.tsv \\
+         transcript_counts.tsv transcript_tpm.tsv transcript_lengths.tsv tx2gene_augmented.tsv R_sessionInfo.log; do
+    [ -s "$SCRATCH/rsem.merged.$f" ] || { echo "ERROR: tximport_rsem missing or empty output: rsem.merged.$f" >&2; exit 1; }
+done
 mkdir -p {config.out_dir}/{config.aligner}
 mv "$SCRATCH"/rsem.merged.gene_counts.tsv "$SCRATCH"/rsem.merged.gene_tpm.tsv "$SCRATCH"/rsem.merged.gene_lengths.tsv \\
     "$SCRATCH"/rsem.merged.gene_counts_scaled.tsv "$SCRATCH"/rsem.merged.gene_counts_length_scaled.tsv \\
@@ -2045,7 +2080,10 @@ shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/tximport_pseudo.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
+rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} \\
+    {output[5]} {output[6]} {output[7]} {output[8]} {output[9]}
 mkdir -p "$SCRATCH/quants"
+PASSING=0
 for q in {input}; do
     case "$q" in
         */quant.sf)
@@ -2057,6 +2095,7 @@ for q in {input}; do
             [ -s "$gate" ] || { echo "ERROR: tximport_pseudo missing trim gate marker for $sname: $gate" >&2; exit 1; }
             [ "$(cat "$gate")" = "1" ] || continue
             [ -s "$q" ] || { echo "ERROR: tximport_pseudo passing sample $sname has missing/empty quant.sf: $q" >&2; exit 1; }
+            PASSING=$((PASSING + 1))
             d="$SCRATCH/quants/$sname"
             mkdir -p "$d"
             cp -L "$q" "$d/"
@@ -2070,17 +2109,23 @@ for q in {input}; do
             [ -s "$gate" ] || { echo "ERROR: tximport_pseudo missing trim gate marker for $sname: $gate" >&2; exit 1; }
             [ "$(cat "$gate")" = "1" ] || continue
             [ -s "$q" ] || { echo "ERROR: tximport_pseudo passing sample $sname has missing/empty abundance.tsv: $q" >&2; exit 1; }
+            PASSING=$((PASSING + 1))
             d="$SCRATCH/quants/$sname"
             mkdir -p "$d"
             cp -L "$q" "$d/"
             ;;
     esac
 done
+[ "$PASSING" -gt 0 ] || { echo "ERROR: tximport_pseudo: all samples were dropped by the min_trimmed_reads gate (trim gate markers logs/trim_gate/<sample>.pass: 0 passing samples); refusing to invoke R with zero passing samples" >&2; exit 1; }
 Rscript scripts/tximport.r \\
     --quants-dir "$SCRATCH/quants" \\
     --tx2gene {input[0]} \\
     --quant-type {config.pseudo_aligner} \\
     --prefix "$SCRATCH/{config.pseudo_aligner}.merged"
+for f in gene_counts.tsv gene_tpm.tsv gene_lengths.tsv gene_counts_scaled.tsv gene_counts_length_scaled.tsv \\
+         transcript_counts.tsv transcript_tpm.tsv transcript_lengths.tsv tx2gene_augmented.tsv R_sessionInfo.log; do
+    [ -s "$SCRATCH/{config.pseudo_aligner}.merged.$f" ] || { echo "ERROR: tximport_pseudo missing or empty output: {config.pseudo_aligner}.merged.$f" >&2; exit 1; }
+done
 mkdir -p {config.out_dir}/{config.pseudo_aligner}
 mv "$SCRATCH"/{config.pseudo_aligner}.merged.gene_counts.tsv "$SCRATCH"/{config.pseudo_aligner}.merged.gene_tpm.tsv "$SCRATCH"/{config.pseudo_aligner}.merged.gene_lengths.tsv \\
     "$SCRATCH"/{config.pseudo_aligner}.merged.gene_counts_scaled.tsv "$SCRATCH"/{config.pseudo_aligner}.merged.gene_counts_length_scaled.tsv \\
