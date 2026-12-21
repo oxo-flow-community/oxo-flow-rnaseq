@@ -16,6 +16,13 @@ Covers:
      excluded from alignment, Salmon quant, tximport counts and DESeq2; S1
      numeric count is 1200. Mutations (marker always 1; skip_trimming branch)
      prove sensitivity and the upstream bypass.
+  4. All-samples-dropped fail-closed coverage: every marker-filtering
+     aggregation rule/shell path (tximport, rsem_merge_counts, tximport_rsem,
+     tximport_pseudo salmon/kallisto) rejects zero passing samples with a
+     clear min_trimmed_reads/trim_gate error, never calls R with empty quants,
+     clears stale declared outputs, cleans scratch, and reproduces the old
+     cryptic R failure when the guard is mutated away; an engine rerun at the
+     default 10000 threshold verifies the same fail-closed behavior.
 """
 import gzip
 import json
@@ -40,6 +47,8 @@ PRE_TRIM = {
 }
 AGGREGATES = {"tximport", "tximport_rsem", "tximport_pseudo",
               "rsem_merge_counts", "multiqc_custom_content"}
+QUANT_AGGREGATES = {"tximport", "tximport_rsem", "tximport_pseudo",
+                    "rsem_merge_counts"}
 
 failures = []
 
@@ -98,6 +107,19 @@ def static_checks():
         expanded = json.dumps(rule.get("expand_inputs", []))
         check(MARKER_INPUT in expanded,
               "%s (%s): marker expand_inputs entry missing" % (name, fname))
+    for name in QUANT_AGGREGATES:
+        shell = rules[name][1].get("shell", "")
+        for token in ("all samples were dropped", "min_trimmed_reads",
+                      "trim_gate", "PASSING"):
+            check(token in shell,
+                  "%s shell missing all-dropped fail-closed token %r"
+                  % (name, token))
+        guard = shell.find('[ "$PASSING" -gt 0 ]')
+        invoke = shell.find("Rscript scripts/tximport.r")
+        if invoke < 0:
+            invoke = shell.find('set -- "$SCRATCH"/genes/')
+        check(guard >= 0 and invoke > guard,
+              "%s all-dropped guard must precede R/merge invocation" % name)
     for name in ("fastqc_filtered_bbsplit", "fastqc_filtered_sortmerna",
                  "fastqc_filtered_bowtie2", "fastqc_filtered_ribodetector"):
         when = rules[name][1].get("when", "")
@@ -275,6 +297,10 @@ elif tool == "Rscript":
                         if line.strip():
                             n += int(float(line.split("\t")[col]))
                 counts[s] = n
+        if not samples:
+            # Match the real tximport.r failure when no quant files reach R.
+            sys.stderr.write("Error in tximport(...): length(files) > 0 is not TRUE\n")
+            sys.exit(1)
         for suffix in ("gene_counts.tsv", "gene_counts_scaled.tsv",
                        "gene_counts_length_scaled.tsv", "gene_lengths.tsv",
                        "gene_tpm.tsv", "transcript_counts.tsv",
@@ -461,6 +487,55 @@ def engine_run_checks(tmp):
         shutil.rmtree(pathlib.Path(tmp) / "repo", ignore_errors=True)
 
 
+def engine_all_dropped_checks(tmp):
+    """Re-run an initially green cohort at default min_trimmed_reads=10000.
+
+    Both tiny fixture samples (S1 1200 reads, S2 5 reads) drop out of the
+    per-sample chain; the quant merge must fail closed with the all-dropped
+    guidance instead of calling R with zero quant files or leaving the stale
+    first-pass matrices in place.
+    """
+    base = pathlib.Path(tmp) / "all_dropped"
+    base.mkdir(parents=True, exist_ok=True)
+    sandbox, bin_dir = make_sandbox(base)
+    try:
+        proc1, _ = run_workflow(sandbox, bin_dir, min_trimmed_reads=1000)
+        check(proc1.returncode == 0,
+              "all-dropped baseline first pass failed: %s\n%s"
+              % (proc1.returncode, proc1.stderr[-2500:]))
+        if proc1.returncode != 0:
+            return
+        plan = engine_dry_plan([], ["quantification::tximport"])
+        outputs = plan["quantification::tximport"]["outputs_expanded"]
+        check((sandbox / "results/star_salmon/salmon.merged.gene_counts.tsv").is_file(),
+              "all-dropped baseline first pass missing tximport matrix")
+        proc2, _ = run_workflow(sandbox, bin_dir, min_trimmed_reads=10000)
+        err = (proc2.stderr or "") + (proc2.stdout or "")
+        check(proc2.returncode != 0,
+              "all-dropped rerun at min_trimmed_reads=10000 should fail closed; rc=%s"
+              % proc2.returncode)
+        check("all samples were dropped" in err,
+              "engine all-dropped rerun missing all-samples-dropped message: %r"
+              % err[-2000:])
+        check("min_trimmed_reads" in err and "trim_gate" in err,
+              "engine all-dropped rerun error should name min_trimmed_reads and trim_gate markers: %r"
+              % err[-2000:])
+        check("length(files) > 0 is not TRUE" not in err
+              and "Error in tximport" not in err,
+              "engine all-dropped rerun fell through to cryptic R error: %r"
+              % err[-2000:])
+        for s in ("S1", "S2"):
+            marker = sandbox / ("logs/trim_gate/%s.pass" % s)
+            check(marker.is_file() and marker.read_text().strip() == "0",
+                  "engine all-dropped rerun marker for %s should be 0" % s)
+        present = existing_outputs(sandbox, outputs)
+        check(not present,
+              "engine all-dropped rerun left stale/partial tximport outputs: %r"
+              % present)
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def write_text_file(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -489,7 +564,7 @@ def run_bash(command, work, bin_dir):
                           capture_output=True, text=True, timeout=180)
 
 
-def engine_dry_commands(args, targets):
+def engine_dry_plan(args, targets):
     cmd = [OXO, "dry-run", "--json", "main.oxoflow", "--samples", "S1,S2"]
     for target in targets:
         cmd.extend(["--target", target])
@@ -497,7 +572,7 @@ def engine_dry_commands(args, targets):
     p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=300)
     if p.returncode != 0:
         raise SystemExit("filter dry-run failed: %s" % p.stderr[-2000:])
-    return {x["name"]: x["command"] for x in json.loads(p.stdout)["plan"]}
+    return {x["name"]: x for x in json.loads(p.stdout)["plan"]}
 
 
 def custom_content_base(base, markers=True, marker_values=None):
@@ -687,6 +762,19 @@ def write_rsem_fixture(w, s2_file=True):
     write_text_file(w / "logs/trim_gate/S2.pass", "0\n")
 
 
+def write_tximport_fixture(w, s2_file=True):
+    base = w / "results/star_salmon"
+    write_text_file(base / "salmon.merged.tx2gene.tsv",
+                    "transcript_id\tgene_id\tgene_name\nT1\tG1\tGENE1\n")
+    write_text_file(base / "S1/quant.sf",
+                    "Name\tLength\tEffectiveLength\tTPM\tNumReads\nT1\t100\t100\t1000\t1200\n")
+    if s2_file:
+        write_text_file(base / "S2/quant.sf",
+                        "Name\tLength\tEffectiveLength\tTPM\tNumReads\nT1\t100\t100\t1000\t5\n")
+    write_text_file(w / "logs/trim_gate/S1.pass", "1\n")
+    write_text_file(w / "logs/trim_gate/S2.pass", "0\n")
+
+
 def write_pseudo_fixture(w, mode, s2_file=True):
     base = w / "results" / mode
     write_text_file(base / (mode + ".merged.tx2gene.tsv"),
@@ -719,18 +807,152 @@ def header_and_rows(path):
     return lines[0].split("\t"), [line.split("\t") for line in lines[1:] if line.strip()]
 
 
+def seed_stale_outputs(w, outputs):
+    for rel in outputs:
+        write_text_file(w / rel, "STALE-OUTPUT\n")
+
+
+def existing_outputs(w, outputs):
+    return [rel for rel in outputs if (w / rel).exists()]
+
+
+def check_valid_outputs(w, outputs, label):
+    missing = [rel for rel in outputs
+               if not (w / rel).is_file() or (w / rel).stat().st_size == 0]
+    check(not missing,
+          "%s valid run missing declared outputs: %r" % (label, missing))
+
+
+def check_no_scratch(w, prefix, label):
+    leftovers = sorted(p.name for p in w.iterdir() if p.name.startswith(prefix))
+    check(not leftovers, "%s left scratch dirs behind: %r" % (label, leftovers))
+
+
+def strip_all_dropped_guard(cmd, label):
+    lines = cmd.splitlines()
+    hits = [i for i, line in enumerate(lines)
+            if "all samples were dropped by the min_trimmed_reads gate" in line]
+    if len(hits) != 1:
+        raise SystemExit("%s: expected one all-dropped guard line, found %d"
+                         % (label, len(hits)))
+    lines[hits[0]] = ":"
+    return "\n".join(lines) + "\n"
+
+
+def run_all_dropped(tmp, bin_dir, label, cmd, outputs, fixture_fn,
+                    scratch_prefix):
+    w = filter_work(tmp, label + "_all_dropped")
+    fixture_fn(w)
+    write_text_file(w / "logs/trim_gate/S1.pass", "0\n")
+    write_text_file(w / "logs/trim_gate/S2.pass", "0\n")
+    seed_stale_outputs(w, outputs)
+    p = run_bash(cmd, w, bin_dir)
+    err = (p.stderr or "") + (p.stdout or "")
+    check(p.returncode != 0,
+          "%s all-dropped run unexpectedly succeeded" % label)
+    check("all samples were dropped" in err,
+          "%s all-dropped error missing all-samples-dropped message: %r"
+          % (label, err[-1200:]))
+    check("min_trimmed_reads" in err and "trim_gate" in err,
+          "%s all-dropped error should name min_trimmed_reads and trim_gate markers: %r"
+          % (label, err[-1200:]))
+    check("length(files) > 0 is not TRUE" not in err
+          and "Error in tximport" not in err,
+          "%s all-dropped failure fell through to cryptic R error: %r"
+          % (label, err[-1200:]))
+    present = existing_outputs(w, outputs)
+    check(not present,
+          "%s all-dropped run published stale/partial declared outputs: %r"
+          % (label, present))
+    check_no_scratch(w, scratch_prefix, "%s all-dropped" % label)
+    return p, w
+
+
+def run_guard_removed_mutation(tmp, bin_dir, label, cmd, outputs,
+                               fixture_fn, scratch_prefix, expect_cryptic):
+    w = filter_work(tmp, label + "_guard_removed")
+    fixture_fn(w)
+    write_text_file(w / "logs/trim_gate/S1.pass", "0\n")
+    write_text_file(w / "logs/trim_gate/S2.pass", "0\n")
+    p = run_bash(strip_all_dropped_guard(cmd, label), w, bin_dir)
+    err = (p.stderr or "") + (p.stdout or "")
+    check(p.returncode != 0,
+          "%s guard-removed mutation unexpectedly succeeded" % label)
+    check("all samples were dropped" not in err,
+          "%s guard-removed mutation still ran the fail-closed guard: %r"
+          % (label, err[-1200:]))
+    if expect_cryptic:
+        check("length(files) > 0 is not TRUE" in err,
+              "%s guard-removed mutation did not reproduce the cryptic R error: %r"
+              % (label, err[-1200:]))
+    else:
+        check("cut:" in err or "No such file" in err,
+              "%s guard-removed mutation did not reproduce the old merge failure: %r"
+              % (label, err[-1200:]))
+    present = existing_outputs(w, outputs)
+    check(not present,
+          "%s guard-removed mutation published stale/partial outputs: %r"
+          % (label, present))
+    check_no_scratch(w, scratch_prefix, "%s guard-removed" % label)
+    return p, w
+
+
 def marker_filter_checks(tmp):
     bin_dir = make_stub_bin(tmp, "filters")
-    star_cmds = engine_dry_commands(
+    tximport_plan = engine_dry_plan([], ["quantification::tximport"])
+    star_plan = engine_dry_plan(
         ["aligner=star_rsem"],
         ["quantification::rsem_merge_counts", "quantification::tximport_rsem"])
-    salmon_cmds = engine_dry_commands(
+    salmon_plan = engine_dry_plan(
         ["pseudo_aligner=salmon"], ["quantification::tximport_pseudo"])
-    kallisto_cmds = engine_dry_commands(
+    kallisto_plan = engine_dry_plan(
         ["pseudo_aligner=kallisto"], ["quantification::tximport_pseudo"])
+    tximport_cmds = {k: v["command"] for k, v in tximport_plan.items()}
+    star_cmds = {k: v["command"] for k, v in star_plan.items()}
+    salmon_cmds = {k: v["command"] for k, v in salmon_plan.items()}
+    kallisto_cmds = {k: v["command"] for k, v in kallisto_plan.items()}
 
     skip_old = '[ "$(cat "$gate")" = "1" ] || continue'
     skip_new = '[ "$(cat "$gate")" = "1" ] || true'
+
+    # --- tximport ---
+    cmd = tximport_cmds["quantification::tximport"]
+    outputs = tximport_plan["quantification::tximport"]["outputs_expanded"]
+    w = filter_work(tmp, "tximport")
+    write_tximport_fixture(w)
+    p = run_bash(cmd, w, bin_dir)
+    out = w / "results/star_salmon/salmon.merged.gene_counts.tsv"
+    check(p.returncode == 0 and out.is_file(),
+          "tximport valid run failed: %s" % p.stderr[-1200:])
+    if out.is_file():
+        hdr, rows = header_and_rows(out)
+        check(hdr == ["gene_id", "gene_name", "S1"],
+              "tximport dropped-marker columns wrong: %r" % hdr)
+        check(any(r[-1] == "1200" for r in rows),
+              "tximport S1 numeric count 1200 missing: %r" % rows)
+        check_valid_outputs(w, outputs, "tximport")
+    w2 = filter_work(tmp, "tximport_missing_marker")
+    write_tximport_fixture(w2)
+    (w2 / "logs/trim_gate/S2.pass").unlink()
+    p = run_bash(cmd, w2, bin_dir)
+    check(p.returncode != 0 and "tximport missing trim gate marker for S2" in p.stderr,
+          "tximport missing marker did not fail closed: %r" % p.stderr[-800:])
+    w3 = filter_work(tmp, "tximport_missing_s1")
+    write_tximport_fixture(w3)
+    (w3 / "results/star_salmon/S1/quant.sf").unlink()
+    p = run_bash(cmd, w3, bin_dir)
+    check(p.returncode != 0 and "tximport passing sample S1 has missing/empty quant.sf" in p.stderr,
+          "tximport missing passing file did not fail closed: %r" % p.stderr[-800:])
+    w4 = filter_work(tmp, "tximport_mutation")
+    write_tximport_fixture(w4)
+    p = run_bash(cmd.replace(skip_old, skip_new), w4, bin_dir)
+    mut_out = w4 / "results/star_salmon/salmon.merged.gene_counts.tsv"
+    if mut_out.is_file():
+        mut_hdr, _rows = header_and_rows(mut_out)
+        check(p.returncode == 0 and "S2" in mut_hdr,
+              "tximport marker-skip mutation not observable: %r" % mut_hdr)
+    else:
+        check(False, "tximport marker-skip mutation produced no output")
 
     # --- rsem_merge_counts ---
     cmd = star_cmds["quantification::rsem_merge_counts"]
@@ -746,6 +968,9 @@ def marker_filter_checks(tmp):
               "rsem_merge_counts dropped-marker columns wrong: %r" % hdr)
         check(any(r[-1] == "1200" for r in rows),
               "rsem_merge_counts S1 numeric count 1200 missing: %r" % rows)
+        check_valid_outputs(
+            w, star_plan["quantification::rsem_merge_counts"]["outputs_expanded"],
+            "rsem_merge_counts")
     w2 = filter_work(tmp, "rsem_merge_missing_marker")
     write_rsem_fixture(w2)
     (w2 / "logs/trim_gate/S2.pass").unlink()
@@ -783,6 +1008,9 @@ def marker_filter_checks(tmp):
               "tximport_rsem dropped-marker columns wrong: %r" % hdr)
         check(any(r[-1] == "1200" for r in rows),
               "tximport_rsem S1 numeric count 1200 missing: %r" % rows)
+        check_valid_outputs(
+            w, star_plan["quantification::tximport_rsem"]["outputs_expanded"],
+            "tximport_rsem")
     w2 = filter_work(tmp, "tximport_rsem_missing_marker")
     write_rsem_fixture(w2)
     (w2 / "logs/trim_gate/S2.pass").unlink()
@@ -821,6 +1049,10 @@ def marker_filter_checks(tmp):
                   "tximport_pseudo %s dropped-marker columns wrong: %r" % (mode, hdr))
             check(any(r[-1] == "1200" for r in rows),
                   "tximport_pseudo %s S1 numeric count 1200 missing: %r" % (mode, rows))
+            plan = salmon_plan if mode == "salmon" else kallisto_plan
+            check_valid_outputs(
+                w, plan["quantification::tximport_pseudo"]["outputs_expanded"],
+                "tximport_pseudo_" + mode)
         w2 = filter_work(tmp, "tximport_pseudo_%s_missing_marker" % mode)
         write_pseudo_fixture(w2, mode)
         (w2 / "logs/trim_gate/S2.pass").unlink()
@@ -849,7 +1081,38 @@ def marker_filter_checks(tmp):
         else:
             check(False, "tximport_pseudo %s marker-skip mutation produced no output")
 
-    print("  aggregation marker filters (rsem_merge_counts/tximport_rsem/tximport_pseudo both modes) executed + mutations PASS")
+    all_dropped_cases = [
+        ("tximport",
+         tximport_cmds["quantification::tximport"],
+         tximport_plan["quantification::tximport"]["outputs_expanded"],
+         write_tximport_fixture, "tximport.", True),
+        ("rsem_merge_counts",
+         star_cmds["quantification::rsem_merge_counts"],
+         star_plan["quantification::rsem_merge_counts"]["outputs_expanded"],
+         write_rsem_fixture, "rsem_merge_counts.", False),
+        ("tximport_rsem",
+         star_cmds["quantification::tximport_rsem"],
+         star_plan["quantification::tximport_rsem"]["outputs_expanded"],
+         write_rsem_fixture, "tximport_rsem.", True),
+        ("tximport_pseudo_salmon",
+         salmon_cmds["quantification::tximport_pseudo"],
+         salmon_plan["quantification::tximport_pseudo"]["outputs_expanded"],
+         lambda w: write_pseudo_fixture(w, "salmon"),
+         "tximport_pseudo.", True),
+        ("tximport_pseudo_kallisto",
+         kallisto_cmds["quantification::tximport_pseudo"],
+         kallisto_plan["quantification::tximport_pseudo"]["outputs_expanded"],
+         lambda w: write_pseudo_fixture(w, "kallisto"),
+         "tximport_pseudo.", True),
+    ]
+    for (label, cmd, outputs, fixture_fn, scratch_prefix,
+         expect_cryptic) in all_dropped_cases:
+        run_all_dropped(tmp, bin_dir, label, cmd, outputs, fixture_fn,
+                        scratch_prefix)
+        run_guard_removed_mutation(tmp, bin_dir, label, cmd, outputs,
+                                   fixture_fn, scratch_prefix, expect_cryptic)
+
+    print("  aggregation marker filters (tximport/rsem_merge_counts/tximport_rsem/tximport_pseudo both modes): mixed drop, missing-marker/file, all-dropped fail-closed + guard-removal mutations PASS")
 
 
 def main():
@@ -869,6 +1132,7 @@ def main():
             script_unit_checks(tmp)
         if only in ("all", "engine"):
             engine_run_checks(tmp)
+            engine_all_dropped_checks(tmp)
         if only in ("all", "filters"):
             custom_content_drop_checks(tmp)
             marker_filter_checks(tmp)
