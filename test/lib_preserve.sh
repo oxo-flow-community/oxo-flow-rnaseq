@@ -3,132 +3,306 @@
 # start from a clean tree. Source this file, call preserve_outputs <paths...>
 # before any cleanup, and call restore_outputs from an EXIT trap.
 #
-# Each path is moved to a hidden backup directory on the same filesystem
-# (falling back to a copy, then a TMPDIR backup directory when the parent is
-# not writable). Restoration is fail-closed: the backup is deleted only after
-# every preserved path has been restored; on any failure restore_outputs
-# returns non-zero and retains the backup for recovery.
+# Paths must be non-empty relative paths without '.'/'..' components (nested
+# paths such as sub/results are supported and restored to their original
+# location). Entries are moved to a hidden sibling backup directory on the same
+# filesystem (falling back to a copy, then a TMPDIR backup directory when the
+# parent is not writable), so user results are never destroyed by the
+# acceptance suite. Restoration stages each backup beside its target and
+# commits it atomically; any failure leaves the backup intact, prints its
+# location and returns nonzero.
 
 OXO_PRESERVE_BACKUP=""
 OXO_PRESERVE_PATHS=()
 
-preserve_outputs() {
-    local p base dest parent backup
-    for p in "$@"; do
-        if [ ! -e "$p" ] && [ ! -L "$p" ]; then continue; fi
-        base=$(basename -- "$p")
-        case "$base" in
-            ""|"."|".."|"/")
-                echo "ERROR: invalid path '$p' to preserve; aborting without deleting it" >&2
-                return 1
-                ;;
+# Print a normalized relative path, or return 1 for unsupported paths.
+_oxo_preserve_normalize_path() {
+    local s="$1"
+    while :; do
+        case "$s" in
+            ./*) s="${s#./}" ;;
+            *) break ;;
         esac
+    done
+    while [ "${s%/}" != "$s" ]; do
+        s="${s%/}"
+    done
+    [ -n "$s" ] || return 1
+    case "$s" in
+        /*) return 1 ;;
+    esac
+    case "/$s/" in
+        *"/../"*|*"/./"*|*"//"*) return 1 ;;
+    esac
+    printf '%s\n' "$s"
+}
+
+preserve_outputs() {
+    local p rel dest backup parent
+    local -a normalized
+
+    [ "$#" -gt 0 ] || return 0
+    normalized=()
+    # Validate every path before creating a backup or moving anything.
+    for p in "$@"; do
+        if ! rel=$(_oxo_preserve_normalize_path "$p"); then
+            echo "ERROR: unsupported preserve path '$p': must be a non-empty relative path without '.' or '..' components" >&2
+            return 1
+        fi
+        normalized+=("$rel")
+    done
+    # Reject duplicate or nested paths: moving a parent and a child into the
+    # same backup tree would make restore ambiguous.
+    local i=0 j a b
+    while [ "$i" -lt "${#normalized[@]}" ]; do
+        a="${normalized[$i]}"
+        j=$((i + 1))
+        while [ "$j" -lt "${#normalized[@]}" ]; do
+            b="${normalized[$j]}"
+            case "$a/" in "$b"/*) echo "ERROR: overlapping preserve paths '$a' and '$b'" >&2; return 1 ;; esac
+            case "$b/" in "$a"/*) echo "ERROR: overlapping preserve paths '$a' and '$b'" >&2; return 1 ;; esac
+            j=$((j + 1))
+        done
+        i=$((i + 1))
+    done
+
+    for rel in "${normalized[@]}"; do
+        p="$rel"
+        if [ ! -e "$p" ] && [ ! -L "$p" ]; then continue; fi
         if [ -z "$OXO_PRESERVE_BACKUP" ]; then
             parent=$(cd .. && pwd) || {
-                echo "ERROR: could not resolve the parent directory for the backup of '$p'" >&2
+                echo "ERROR: could not resolve the parent directory for a backup of '$p'; aborting without deleting it" >&2
                 return 1
             }
             backup=""
             if backup=$(mktemp -d "$parent/.oxo-test-backup.XXXXXX" 2>/dev/null) \
                 && [ -n "$backup" ] && [ -d "$backup" ]; then
                 :
+            elif backup=$(mktemp -d "${TMPDIR:-/tmp}/oxo-test-backup.XXXXXX" 2>/dev/null) \
+                && [ -n "$backup" ] && [ -d "$backup" ]; then
+                :
             else
-                backup=$(mktemp -d "${TMPDIR:-/tmp}/oxo-test-backup.XXXXXX" 2>/dev/null) || backup=""
-            fi
-            if [ -z "$backup" ] || [ ! -d "$backup" ]; then
-                echo "ERROR: could not create a backup directory; aborting without deleting '$p'" >&2
+                backup=""
+                echo "ERROR: could not create a backup directory for existing outputs; aborting without deleting them" >&2
                 return 1
             fi
             OXO_PRESERVE_BACKUP="$backup"
         fi
-        dest="$OXO_PRESERVE_BACKUP/$base"
+        dest="$OXO_PRESERVE_BACKUP/$rel"
+        if ! mkdir -p -- "$(dirname -- "$dest")"; then
+            echo "ERROR: could not create backup directory for '$rel'; aborting without deleting it" >&2
+            return 1
+        fi
         if mv -- "$p" "$dest" 2>/dev/null; then
             :
         elif cp -a -- "$p" "$dest" 2>/dev/null; then
-            if ! rm -rf -- "$p" 2>/dev/null; then
-                echo "ERROR: copied '$p' to backup but could not remove the original; aborting" >&2
+            if ! rm -rf -- "$p"; then
+                # Never delete the backup copy here: rm may have partially
+                # deleted the original before failing, so the backup is the
+                # only complete copy. Record the path so restore_outputs can
+                # recover it (and fail closed if restoration also fails).
+                OXO_PRESERVE_PATHS+=("$rel")
+                echo "ERROR: backed up existing '$p' to '$dest' but could not remove the original; the original may be partially modified. The complete backup is retained at: $OXO_PRESERVE_BACKUP" >&2
                 return 1
             fi
         else
             echo "ERROR: could not back up existing '$p' before test cleanup; aborting without deleting it" >&2
             return 1
         fi
-        OXO_PRESERVE_PATHS+=("$base")
+        OXO_PRESERVE_PATHS+=("$rel")
     done
     return 0
 }
 
-restore_outputs() {
-    [ -n "$OXO_PRESERVE_BACKUP" ] || return 0
-    local backup="$OXO_PRESERVE_BACKUP"
-    local base src dst failed=0
-    local remaining=()
-    if [ ! -d "$backup" ]; then
-        echo "ERROR: backup directory '$backup' is missing; cannot restore preserved outputs" >&2
-        return 1
+# Relax permissions inside a private staging/backup copy so read-only modes
+# copied from user outputs cannot prevent cleanup. All caller paths are
+# ./-prefixed or absolute; BSD chmod does not accept "--", so none is used.
+_oxo_preserve_relax_tree() {
+    local path="$1"
+    case "$path" in
+        "") return 0 ;;
+        /*|./*) ;;
+        *) path="./$path" ;;
+    esac
+    chmod -R u+rwX "$path" 2>/dev/null || true
+}
+
+# Remove a private staging/backup tree, relaxing read-only modes in that copy
+# if a normal rm fails. Returns nonzero only if the tree still exists.
+_oxo_preserve_remove_tree() {
+    local path="$1"
+    if [ -z "$path" ]; then
+        return 0
     fi
-    if [ "${#OXO_PRESERVE_PATHS[@]}" -eq 0 ]; then
-        # A backup dir can exist without recorded paths when preserve_outputs
-        # failed on its first move. Remove it only if it is empty; never delete
-        # data that has no recorded restore path.
-        if rmdir -- "$backup" 2>/dev/null; then
-            OXO_PRESERVE_BACKUP=""
+    if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+        return 0
+    fi
+    if rm -rf -- "$path" 2>/dev/null; then
+        return 0
+    fi
+    _oxo_preserve_relax_tree "$path"
+    if rm -rf -- "$path" 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
+
+# Commit a staged restore copy into an absent target. BSD/macOS mv refuses to
+# rename a directory that is itself read-only; cp -a into the absent target
+# preserves the original mode tree in that case.
+_oxo_preserve_commit_staged() {
+    local staged="$1" target="$2"
+    if mv -- "$staged" "$target" 2>/dev/null; then
+        return 0
+    fi
+    if [ -d "$staged" ] && [ ! -L "$staged" ]; then
+        if cp -a -- "$staged" "$target" 2>/dev/null \
+            && { [ -e "$target" ] || [ -L "$target" ]; }; then
             return 0
         fi
-        if [ -n "$(ls -A -- "$backup" 2>/dev/null)" ]; then
-            echo "ERROR: backup '$backup' contains files but no restore paths were recorded; keeping it" >&2
+        _oxo_preserve_remove_tree "$target" || true
+    fi
+    return 1
+}
+
+restore_outputs() {
+    [ -n "$OXO_PRESERVE_BACKUP" ] || return 0
+    local rc=0 rel backup_entry target parent stage_parent stage_item old target_moved
+
+    # Bash 3.2 under `set -u` errors on "${arr[@]}" for an empty array.
+    if [ "${#OXO_PRESERVE_PATHS[@]}" -eq 0 ]; then
+        if [ -d "$OXO_PRESERVE_BACKUP" ]; then
+            if ! rmdir -- "$OXO_PRESERVE_BACKUP" 2>/dev/null; then
+                echo "ERROR: no outputs were preserved but backup directory is not empty; keeping it: $OXO_PRESERVE_BACKUP" >&2
+                return 1
+            fi
+        elif [ -e "$OXO_PRESERVE_BACKUP" ] || [ -L "$OXO_PRESERVE_BACKUP" ]; then
+            echo "ERROR: no outputs were preserved but backup path is not a directory; keeping it: $OXO_PRESERVE_BACKUP" >&2
             return 1
         fi
-        echo "ERROR: could not remove empty backup directory '$backup'; keeping it" >&2
-        return 1
+        OXO_PRESERVE_BACKUP=""
+        return 0
     fi
-    for base in "${OXO_PRESERVE_PATHS[@]}"; do
-        case "$base" in
-            ""|"."|".."|/*)
-                echo "ERROR: refusing invalid restore path entry '$base'; keeping backup '$backup'" >&2
-                failed=1
-                remaining+=("$base")
+
+    for rel in "${OXO_PRESERVE_PATHS[@]}"; do
+        case "$rel" in
+            ""|"."|".."|/*|*"/../"*|*"/./"*|*"//"*)
+                echo "ERROR: refusing invalid restore path entry '$rel'; backup kept at '$OXO_PRESERVE_BACKUP'" >&2
+                rc=1
                 continue
                 ;;
         esac
-        src="$backup/$base"
-        dst="./$base"
-        if [ ! -e "$src" ] && [ ! -L "$src" ]; then
-            echo "ERROR: backup entry missing: '$src'; keeping backup '$backup'" >&2
-            failed=1
-            remaining+=("$base")
+        backup_entry="$OXO_PRESERVE_BACKUP/$rel"
+        target="./$rel"
+        parent="${rel%/*}"
+        if [ "$parent" = "$rel" ]; then
+            parent="."
+        fi
+        if [ ! -e "$backup_entry" ] && [ ! -L "$backup_entry" ]; then
+            echo "ERROR: backup entry missing for '$rel': $backup_entry" >&2
+            rc=1
             continue
         fi
-        if ! rm -rf -- "$dst" 2>/dev/null || [ -e "$dst" ] || [ -L "$dst" ]; then
-            echo "ERROR: could not remove test output '$dst' before restoring '$base'; keeping backup '$backup'" >&2
-            failed=1
-            remaining+=("$base")
+        if ! mkdir -p -- "$parent"; then
+            echo "ERROR: could not recreate parent directory '$parent' for '$target'; backup kept" >&2
+            rc=1
             continue
         fi
-        if mv -- "$src" "$dst" 2>/dev/null; then
-            :
-        elif cp -a -- "$src" "$dst" 2>/dev/null; then
-            :
+        # Prefix the template with ./ so a parent component such as "-dir"
+        # is never parsed by mktemp as an option (BSD mktemp).
+        local stage_template
+        case "$parent" in
+            .) stage_template="./.oxo-restore.XXXXXX" ;;
+            *) stage_template="./$parent/.oxo-restore.XXXXXX" ;;
+        esac
+        if ! stage_parent=$(mktemp -d "$stage_template" 2>/dev/null); then
+            echo "ERROR: could not create a restore staging directory under '$parent' for '$target'; backup kept" >&2
+            rc=1
+            continue
+        fi
+        stage_item="$stage_parent/item"
+        if ! cp -a -- "$backup_entry" "$stage_item"; then
+            echo "ERROR: could not copy backup '$backup_entry' to restore '$target'; backup kept" >&2
+            if ! _oxo_preserve_remove_tree "$stage_parent"; then
+                echo "ERROR: could not remove restore staging directory '$stage_parent'; remove it manually" >&2
+            fi
+            rc=1
+            continue
+        fi
+        if [ ! -e "$stage_item" ] && [ ! -L "$stage_item" ]; then
+            echo "ERROR: restore staging copy missing for '$target'; backup kept" >&2
+            if ! _oxo_preserve_remove_tree "$stage_parent"; then
+                echo "ERROR: could not remove restore staging directory '$stage_parent'; remove it manually" >&2
+            fi
+            rc=1
+            continue
+        fi
+        if [ -e "$target" ] || [ -L "$target" ]; then
+            old="$stage_parent/replaced"
+            target_moved=0
+            if mv -- "$target" "$old" 2>/dev/null; then
+                target_moved=1
+            elif [ -d "$target" ] && [ ! -L "$target" ]; then
+                # A read-only directory target (e.g. the leftover of a partial
+                # rm) is rejected by macOS/BSD mv even when its parent is
+                # writable. This target is the copy being replaced; the
+                # authoritative user copy is in the backup, so relax the
+                # target enough to move it aside and retry once.
+                _oxo_preserve_relax_tree "$target"
+                if mv -- "$target" "$old" 2>/dev/null; then
+                    target_moved=1
+                fi
+            fi
+            if [ "$target_moved" -ne 1 ]; then
+                echo "ERROR: could not move aside existing '$target' before restore; backup kept" >&2
+                if ! _oxo_preserve_remove_tree "$stage_parent"; then
+                    echo "ERROR: could not remove restore staging directory '$stage_parent'; remove it manually" >&2
+                fi
+                rc=1
+                continue
+            fi
+            if ! _oxo_preserve_commit_staged "$stage_item" "$target"; then
+                if ! mv -- "$old" "$target" 2>/dev/null; then
+                    echo "ERROR: failed to restore previous '$target' from '$old' after restore error; leaving staging directory '$stage_parent' intact" >&2
+                    rc=1
+                    continue
+                fi
+                echo "ERROR: could not restore '$target' from backup; backup kept" >&2
+                if ! _oxo_preserve_remove_tree "$stage_parent"; then
+                    echo "ERROR: could not remove restore staging directory '$stage_parent'; remove it manually" >&2
+                fi
+                rc=1
+                continue
+            fi
+            if ! _oxo_preserve_remove_tree "$old"; then
+                echo "ERROR: restored '$target' but could not remove previous copy at '$old'; backup kept" >&2
+                rc=1
+                continue
+            fi
         else
-            echo "ERROR: could not restore '$base' from '$backup' to '$dst'; keeping backup '$backup'" >&2
-            failed=1
-            remaining+=("$base")
-            continue
+            if ! _oxo_preserve_commit_staged "$stage_item" "$target"; then
+                echo "ERROR: could not restore '$target' from backup; backup kept" >&2
+                if ! _oxo_preserve_remove_tree "$stage_parent"; then
+                    echo "ERROR: could not remove restore staging directory '$stage_parent'; remove it manually" >&2
+                fi
+                rc=1
+                continue
+            fi
         fi
-        if [ ! -e "$dst" ] && [ ! -L "$dst" ]; then
-            echo "ERROR: restore of '$base' reported success but '$dst' is missing; keeping backup '$backup'" >&2
-            failed=1
-            remaining+=("$base")
+        if ! _oxo_preserve_remove_tree "$stage_parent"; then
+            echo "ERROR: restored '$target' but could not remove restore staging directory '$stage_parent'; backup kept" >&2
+            rc=1
             continue
         fi
     done
-    if [ "$failed" -ne 0 ]; then
-        OXO_PRESERVE_PATHS=("${remaining[@]}")
-        echo "ERROR: failed to restore all preserved outputs; backup retained at '$backup'" >&2
+
+    if [ "$rc" -ne 0 ]; then
+        echo "ERROR: restore_outputs failed; original outputs are preserved at: $OXO_PRESERVE_BACKUP" >&2
         return 1
     fi
-    if ! rm -rf -- "$backup"; then
-        echo "ERROR: restored outputs but could not remove backup '$backup'; keeping it for retry" >&2
+    if ! _oxo_preserve_remove_tree "$OXO_PRESERVE_BACKUP"; then
+        echo "ERROR: outputs restored but could not remove backup directory; backup retained at: $OXO_PRESERVE_BACKUP" >&2
         return 1
     fi
     OXO_PRESERVE_BACKUP=""
