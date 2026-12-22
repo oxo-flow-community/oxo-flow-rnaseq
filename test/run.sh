@@ -26,7 +26,10 @@ want() { [ "$SHARD" = all ] || [ "$SHARD" = "$1" ]; }
 source test/lib_preserve.sh
 cleanup_on_exit() {
   local rc=$?
-  restore_outputs || true
+  if ! restore_outputs; then
+    echo "ERROR: test/run.sh could not restore preserved outputs; backup kept at '${OXO_PRESERVE_BACKUP:-unknown}'" >&2
+    [ "$rc" -ne 0 ] || rc=1
+  fi
   exit "$rc"
 }
 trap cleanup_on_exit EXIT
@@ -34,6 +37,10 @@ preserve_outputs results .oxo-flow logs
 
 echo "==> Output preservation safety checks"
 bash test/preserve_outputs_test.sh
+
+echo "==> Documentation table syntax checks"
+python3 test/markdown_tables_test.py
+
 rm -rf results .oxo-flow logs
 
 if want core; then

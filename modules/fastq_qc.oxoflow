@@ -49,8 +49,10 @@
 #   index is staged into index_writable like upstream's input_index staging.
 # - rrna manifest entries must be LOCAL paths: upstream resolves them through
 #   Nextflow file() (which downloads URLs); the engine does not fetch. The
-#   shipped default manifest is a URL, so the rRNA branches need a local copy
-#   of the SortMeRNA database (see README.md "Requirements").
+#   shipped default manifest assets/rrna-db-defaults.txt contains an upstream
+#   download URL, so the reference-based rRNA branches need a local rRNA
+#   FASTA and a local manifest listing local path(s) (see README.md
+#   "Requirements" and "Gated branches: UMI, BBSplit and rRNA removal").
 
 [workflow]
 name = "fastq_qc"
@@ -605,7 +607,9 @@ conda = "envs/fq.yaml"
 # ---------------------------------------------------------------------------
 
 # GUNZIP_RRNA_FASTAS: decompress .gz manifest entries; plain entries pass
-# through. SortMeRNA's --ref rejects gzipped FASTAs, so this must run first.
+# through. Manifest entries must be local paths (URLs are not fetched); see
+# README.md "Requirements". SortMeRNA's --ref rejects gzipped FASTAs, so
+# this must run first.
 [[rules]]
 name = "rrna_fastas_prepare"
 description = "Prepare rRNA reference FASTA files from the ribo_database_manifest (nf-core GUNZIP_RRNA_FASTAS, canonical dir results/reference/rrna_fastas)"

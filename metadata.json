@@ -267,8 +267,8 @@
     "toolchain": "conda envs — pinned (envs/*.yaml, versions pinned to the upstream nf-core/rnaseq 3.28.0 module environments; requires conda or mamba; oxo-flow auto-creates content-addressed envs on first use)",
     "requirements": [
       "paired-end FASTQ reads: reads_dir/<sample>_R1.fastq.gz + _R2.fastq.gz, cohort declared in [[sample_groups]]",
-      "reference genome FASTA (uncompressed)",
-      "gene annotation GTF",
+      "reference genome FASTA (plain or .gz)",
+      "gene annotation GTF (plain or .gz)",
       "transcriptome FASTA (Salmon alignment-mode quant + the bowtie2/salmon/kallisto index builders); empty config key = derived from fasta + gtf by prepare_genome::transcript_fasta (RSEM)",
       "12-column gene BED (RSeQC input); empty config key = derived from the GTF by prepare_genome::gene_bed (ea-utils gtf2bed)",
       "UCSC chrom.sizes file; empty config key = derived from the fasta by prepare_genome::chrom_sizes (samtools faidx)",

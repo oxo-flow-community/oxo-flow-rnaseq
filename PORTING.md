@@ -54,3 +54,10 @@ plain directories symlinked); `gtf`, `gff`, `fasta`, `additional_fasta` and
 `transcript_fasta` accept plain or `.gz` paths. Staging paths are checked by
 the `*_path_guard` preflight rules before any cleanup; a supplied path that
 resolves to or overlaps the declared output is refused.
+
+`ribo_database_manifest` must be a local manifest file whose non-empty lines
+are local rRNA FASTA paths (plain or `.gz`). Upstream resolves manifest entries
+through Nextflow `file()` (which downloads URLs); the oxo-flow engine does not
+fetch, so the shipped `assets/rrna-db-defaults.txt` URL must be replaced with
+a local manifest for the `sortmerna`/`bowtie2` branches (`ribodetector` is
+reference-free and does not read the manifest).

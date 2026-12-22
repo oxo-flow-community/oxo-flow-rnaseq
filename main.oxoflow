@@ -9,8 +9,9 @@
 #   -> MultiQC report.
 #
 # Porting notes:
-# - Commands mirror the upstream modules byte-for-byte under default params
-#   (the star_salmon aligner, trimgalore trimmer, no pseudo-alignment).
+# - Default-path commands follow the upstream modules with documented
+#   deviations (see PORTING.md: STAR --limitBAMsortRAM, Salmon
+#   --no-version-check, memory-derived JVM heaps).
 # - Upstream process labels (cpus/memory/time) are baked into [rules.resources].
 # - Upstream per-sample strandedness (samplesheet column) is a pipeline-level
 #   [config] setting here; 'auto' is not ported (default 'unstranded').
@@ -195,7 +196,11 @@ save_bbsplit_reads = false
 # --ribo_database_manifest / --save_non_ribo_reads; same defaults). All three
 # upstream tools are wired: 'sortmerna' and 'bowtie2' consume
 # ribo_database_manifest (reference-based); 'ribodetector' is ML-based and
-# reference-free (the manifest is not read on that branch). ribodetector runs
+# reference-free (the manifest is not read on that branch). ribo_database_manifest
+# must be a local manifest whose non-empty lines are local paths to rRNA
+# FASTAs (plain or .gz); URLs are not fetched, and the shipped
+# assets/rrna-db-defaults.txt holds an upstream URL, so sortmerna/bowtie2 need
+# a local manifest (see README.md "Requirements"). ribodetector runs
 # the CPU binary — upstream's use_gpu_ribodetector GPU path is a documented
 # divergence. ribodetector additionally needs the seqkit stats step, which
 # the port ships as part of the branch.

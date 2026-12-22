@@ -17,7 +17,8 @@ counts, RSeQC / dupRadar / Qualimap QC, DESeq2 sample-level QC (PCA, sample
 distances, size factors), strand-specific bigWig tracks, and one final
 MultiQC report with the nf-core/rnaseq custom content. The pipeline follows
 the upstream default path (aligner `star_salmon`, trimmer `trimgalore`),
-with every tool and command pinned to nf-core/rnaseq 3.28.0 — from raw
+with every tool version pinned to nf-core/rnaseq 3.28.0 and the port's
+documented command deviations recorded in [`PORTING.md`](PORTING.md) — from raw
 FASTQs to a single report with gene counts, transcript-level quantification
 and per-sample QC.
 
@@ -80,6 +81,18 @@ may also set `config.star_index` / `config.hisat2_index` /
 `config.kallisto_index` to your own index directories, which are validated and
 staged instead of rebuilt.
 
+**rRNA removal reference (`remove_ribo_rna = true`):**
+`ribo_database_manifest` is a local manifest file; each non-empty line must be
+a **local path** to an rRNA FASTA file (plain or `.gz`).
+`fastq_qc::rrna_fastas_prepare` passes each entry to `gzip -cd`/`cp` and the
+engine does not fetch URLs. The shipped default
+`assets/rrna-db-defaults.txt` contains a single upstream SortMeRNA download
+URL, so the reference-based `sortmerna` and `bowtie2` branches cannot use it
+as-is: download that FASTA locally, create a local manifest containing its
+path (or point `ribo_database_manifest` at your own local manifest), and set
+`ribo_database_manifest=<local-manifest>`. `ribodetector` is reference-free
+and does not read the manifest.
+
 **Reads (paired-end only):** `reads_dir/<sample>_R1.fastq.gz` and
 `reads_dir/<sample>_R2.fastq.gz` (one pair per sample). Multi-pair samples add
 lane-style suffixes: `reads_dir/<sample>_R1_001.fastq.gz`,
@@ -115,15 +128,33 @@ content) on first use and reuses it; no manual activation is required. To
 inspect or check a workflow's environments:
 
 ```bash
-oxo-flow env list main.oxoflow    # rule envs and backend
-oxo-flow env check main.oxoflow   # verify conda/mamba backend and env specs
+oxo-flow env list main.oxoflow    # rule env specs and backend
+oxo-flow env check main.oxoflow   # check backend and env specs (not built envs)
 ```
 
-`env check` verifies readiness; it does not build environments. For
-pre-staged/offline hosts, create the exact runtime envs ahead of time
-(`conda env create -n <yaml-name>-<sha256(envs/<spec>)[:8]> -f envs/<spec>`); note
-that `oxo-flow env create envs/<spec>` creates a standalone plain-name env
-from a spec and is not the runtime name a workflow uses.
+`env check` checks the declared environment specifications and backend
+availability (for example, it fails if `conda`/`mamba` is not on `PATH`) and
+detects missing/invalid specs; it does **not** build environments and does
+**not** verify that the content-addressed runtime environments already exist.
+A successful `env check` can therefore report every rule `ok` with zero
+environments built, so it is not proof of pre-staged/offline readiness.
+`oxo-flow run` creates each missing runtime environment on first use.
+
+For pre-staged or offline hosts, create the exact runtime environments ahead
+of time. The runtime name is `<spec-name>-<sha256(spec-file)[:8]>`, where
+`<spec-name>` is the `name:` field inside the YAML spec (not necessarily the
+filename: `envs/sylphtax.yaml` declares `name: sylph-tax`), and the hash is
+the first 8 hex characters of the SHA-256 of the spec file. For example:
+
+```bash
+spec=envs/sylphtax.yaml
+name=$(awk '/^name:/{print $2; exit}' "$spec")
+hash=$(sha256sum "$spec" | cut -c1-8)   # macOS: shasum -a 256 "$spec" | cut -c1-8
+conda env create -n "${name}-${hash}" -f "$spec"   # sylph-tax-<hash8>
+```
+
+Note that `oxo-flow env create envs/<spec>` creates a standalone plain-name
+environment from a spec and is not the runtime name a workflow uses.
 
 ## Usage
 
@@ -347,12 +378,12 @@ default-off/gated branches follow in separate tables.
 | `pseudo_aligner_kmer_size` | `--pseudo_aligner_kmer_size` | `31` | `kallisto index -k` (upstream default) |
 | `gene_bed` | `--gene_bed` | `test/fixtures/reference/gene.bed` | 12-column BED for RSeQC; empty = derived from the GTF by `prepare_genome::gene_bed` (ea-utils gtf2bed) |
 | `chrom_sizes` | `--chrom_sizes` | `test/fixtures/reference/chrom_sizes.txt` | UCSC chrom.sizes for the bigWig rules; empty = derived from the fasta by `prepare_genome::chrom_sizes` (`samtools faidx`) |
-| `transcript_fasta` | `--transcript_fasta` | `test/fixtures/reference/transcripts.fa` | Salmon alignment-mode quant + the bowtie2 / salmon / kallisto index builders; empty = derived from fasta + gtf by `prepare_genome::transcript_fasta` (RSEM); plain or `.gz` paths accepted; with `gencode=true` the header `|`-joined identifiers are truncated (`cut -d '|' -f1`, upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE) — the same truncation also applies to a user-provided transcript FASTA when `gencode=true` |
+| `transcript_fasta` | `--transcript_fasta` | `test/fixtures/reference/transcripts.fa` | Salmon alignment-mode quant + the bowtie2 / salmon / kallisto index builders; empty = derived from fasta + gtf by `prepare_genome::transcript_fasta` (RSEM); plain or `.gz` paths accepted; with `gencode=true` the header `\|`-joined identifiers are truncated (`cut -d '\|' -f1`, upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE) — the same truncation also applies to a user-provided transcript FASTA when `gencode=true` |
 | `gff` | `--gff` | (empty) | annotation in GFF3 format; set instead of `gtf` — converted to GTF by `prepare_genome::gffread_gtf` (gffread `--keep-exon-attrs -F -T`, plain or `.gz`) |
 | `additional_fasta` | `--additional_fasta` | (empty) | extra genome sequences (e.g. ERCC spike-ins): concatenated onto the genome and appended to the GTF as transgenes (fasta2gtf.py, biotype from `featurecounts_group_type` — or `gene_type` when `gencode=true`), like upstream CUSTOM_CATADDITIONALFASTA; plain or `.gz` |
 | `skip_gtf_filter` | `--skip_gtf_filter` | `false` | skip CUSTOM_GTFFILTER (GTF filtered to the genome's sequence names; runs when the upstream `filter_gtf_needed` gate holds) |
 | `skip_gtf_transcript_filter` | `--skip_gtf_transcript_filter` | `false` | keep GTF lines without a `transcript_id` (gtffilter.py `--skip_transcript_id_check`) |
-| `gencode` | (GENCODE genome config) | `false` | **Set for GENCODE/Ensembl annotations.** Switches featureCounts/biotype grouping to `-g gene_type` (instead of `featurecounts_group_type`), sets `additional_fasta` transgenes to `gene_type`, truncates `|`-joined transcript-FASTA headers (`cut -d '|' -f1`, upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE), and passes `--gencode` to the Salmon pseudo index. tx2gene/tximport keeps `gtf_group_features` (default `gene_id`) as upstream does |
+| `gencode` | (GENCODE genome config) | `false` | **Set for GENCODE/Ensembl annotations.** Switches featureCounts/biotype grouping to `-g gene_type` (instead of `featurecounts_group_type`), sets `additional_fasta` transgenes to `gene_type`, truncates `\|`-joined transcript-FASTA headers (`cut -d '\|' -f1`, upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE), and passes `--gencode` to the Salmon pseudo index. tx2gene/tximport keeps `gtf_group_features` (default `gene_id`) as upstream does |
 | `salmon_quant_libtype` | `--salmon_quant_libtype` | (empty) | empty = derive from `strandedness` (forward → ISF, reverse → ISR, else IU); set e.g. `A` for auto-detection |
 | `min_trimmed_reads` | `--min_trimmed_reads` | `10000` | chain-wide per-sample drop filter (integer read count): `fastq_qc::trimmed_read_gate` counts each sample's trimmed R2 FASTQ once (4-line records) into `logs/trim_gate/{sample}.pass` (`1` pass / `0` drop, threshold `reads >= min_trimmed_reads`); every post-trim per-sample rule declares the marker input and gates its `when` on it, aggregation rules filter quant inputs by the marker, and `stage_multiqc.sh`/`multiqc_custom_content.py` exclude dropped samples from downstream contributors; if every sample is dropped (zero passing markers, e.g. threshold above all samples' trimmed reads), `tximport`/`tximport_rsem`/`tximport_pseudo`/`rsem_merge_counts` fail closed before R/merge with an error naming `min_trimmed_reads` and the `logs/trim_gate` markers, exit nonzero, remove stale declared outputs, and publish no empty/placeholder matrices (adjust `min_trimmed_reads` to your data or use `skip_trimming=true` where appropriate); bypassed when `skip_trimming=true` (marker `1`, upstream runs no trim-count drop filter there); also drives the MultiQC fail_trimmed table (`n <= threshold` listing quirk preserved) |
 | `min_mapped_reads` | `--min_mapped_reads` | `5` | read-count threshold for the MultiQC fail_mapped table |
@@ -393,13 +424,13 @@ its gate key (`with_umi`, `remove_ribo_rna`, or `skip_bbsplit=false`) and see
 | `umitools_umi_separator` | `--umitools_umi_separator` | (empty) | when non-empty passed as `--umi-separator` (UMI-tools) / `--umi-sep` (UMICollapse) |
 | `umi_discard_read` | `--umi_discard_read` | `0` | only `0` is supported; `1`/`2` (upstream R1/R2 read-discard option after UMI extraction) fail closed instead of dropping a mate |
 | `save_umi_intermeds` | `--save_umi_intermeds` | `false` | accepted for parity; UMI intermediates are kept at results/ paths regardless |
-| `skip_bbsplit` | `--skip_bbsplit` | `true` | BBSplit genome-filtering branch is off by default; set `false` to enable (gated on `!skip_qc`) |
+| `skip_bbsplit` | `--skip_bbsplit` | `true` | BBSplit genome-filtering branch is off by default; set `false` to enable (gate: `!skip_bbsplit` only; not gated by `skip_qc`) |
 | `bbsplit_fasta_list` | `--bbsplit_fasta_list` | (empty) | 2-column CSV (`short_name,path_to_fasta`) plus the primary genome in `fasta` |
 | `bbsplit_index` | `--bbsplit_index` | (empty) | empty = built; a user-supplied bundle is untarred (`.tar.gz`/`.tgz`/`.tar`) or symlinked into the canonical dir |
 | `save_bbsplit_reads` | `--save_bbsplit_reads` | `false` | accepted for parity; BBSplit reads are kept at results/ paths regardless |
 | `remove_ribo_rna` | `--remove_ribo_rna` | `false` | rRNA-removal branch (off by default) |
 | `ribo_removal_tool` | `--ribo_removal_tool` | `sortmerna` | `sortmerna`, `bowtie2` or `ribodetector` (CPU binary; GPU path not ported) |
-| `ribo_database_manifest` | `--ribo_database_manifest` | `assets/rrna-db-defaults.txt` | rRNA reference manifest consumed by `sortmerna`/`bowtie2`; not read by `ribodetector` |
+| `ribo_database_manifest` | `--ribo_database_manifest` | `assets/rrna-db-defaults.txt` | **local** manifest file consumed by `sortmerna`/`bowtie2`; each non-empty line must be a local rRNA FASTA path (plain or `.gz`; URLs are not fetched); the shipped default contains only an upstream SortMeRNA download URL, so replace it with a local manifest (see Requirements); not read by `ribodetector` |
 | `save_non_ribo_reads` | `--save_non_ribo_reads` | `false` | accepted for parity; non-rRNA reads are kept at results/ paths regardless |
 | `sortmerna_index` | `--sortmerna_index` | (empty) | empty = built; user-supplied bundle staged like `bbsplit_index` |
 
@@ -581,11 +612,14 @@ the merged tables/SE RDS are named `kallisto.merged.*` / `kallisto.*.rds`.
 
 ## Supported branches and known limitations
 
-The default path mirrors upstream nf-core/rnaseq 3.28.0 (`star_salmon`,
+The default path follows upstream nf-core/rnaseq 3.28.0 (`star_salmon`,
 TrimGalore, Salmon alignment-mode quantification, tximport/SummarizedExperiment,
-StringTie, featureCounts, RSeQC/dupRadar/Qualimap, DESeq2 QC, bigWig, MultiQC),
-with commands flag-for-flag equal to the upstream modules under default
-parameters and every tool pinned to its upstream conda version.
+StringTie, featureCounts, RSeQC/dupRadar/Qualimap, DESeq2 QC, bigWig, MultiQC).
+Every tool version is pinned to its upstream conda version, and default-path
+commands follow the upstream modules with the explicit deviations documented
+in [`PORTING.md`](PORTING.md) — e.g. STAR adds `--limitBAMsortRAM`, Salmon adds
+`--no-version-check`, and JVM heaps scale with each rule's memory rather than
+being hardcoded.
 
 | branch / key | status | notes |
 |---|---|---|
@@ -595,7 +629,7 @@ parameters and every tool pinned to its upstream conda version.
 | `aligner = bowtie2_salmon` | supported | Bowtie2 to transcriptome + Salmon on orig_bam; fixture QC plots are illustrative only |
 | `pseudo_aligner = salmon` / `kallisto` | supported | quant under `results/<pseudo_aligner>/<sample>/`; shared tx2gene/tximport/SE/DESeq2 |
 | `with_umi = true` | supported | UMI-tools or UMICollapse dedup (genome + transcriptome chains); UMICollapse requests 12 CPUs / 200 GB |
-| `remove_ribo_rna = true` | supported | `sortmerna`, `bowtie2` or `ribodetector` (CPU) rRNA removal |
+| `remove_ribo_rna = true` | supported | `sortmerna`, `bowtie2` or `ribodetector` (CPU) rRNA removal; `sortmerna`/`bowtie2` need a local `ribo_database_manifest` (see Requirements) |
 | `skip_bbsplit = false` | supported | BBSplit genome filtering |
 | `contaminant_screening` | supported | `kraken2`, `kraken2_bracken` or `sylph` (needs user-provided DBs; `trimmed` input only) |
 | `metadata_file` strandedness column | supported | per-sample `forward`/`reverse`/`unstranded`; `auto` falls back to `config.strandedness` (no `--libType A` inference) |
@@ -631,11 +665,11 @@ per-rule deviations.
 
 | symptom | likely cause | fix |
 |---|---|---|
-| `EnvironmentLocationNotFound` / conda error | conda/mamba not installed or env build interrupted | install conda or mamba; run `oxo-flow env check main.oxoflow`; re-run to let oxo-flow rebuild the content-addressed env |
+| `EnvironmentLocationNotFound` / conda error | conda/mamba not installed, env missing/not pre-staged, or env build interrupted | install conda or mamba; run `oxo-flow env check main.oxoflow` to check backend/specs (it does not verify built envs); re-run to let oxo-flow create the content-addressed env, or pre-stage it with the correct `<spec-name>-<hash8>` name (see Requirements) |
 | no samples found / empty plan | sample names do not match `reads_dir/<sample>_R{1,2}.fastq.gz` or samplesheet | make FASTQ basenames match the `--samples` names; check sample names in `samples.tsv` |
 | `resource budget too small` | `--max-threads` / `--max-memory` below the largest rule | raise caps (default branch: 12 threads / 73728 MB; UMI UMICollapse or HISAT2 index: 204800 MB) |
 | all samples listed in `fail_trimmed_samples_mqc.tsv`, run fails before quantification | every sample has fewer trimmed reads than `min_trimmed_reads` (default 10000; shipped fixtures have 1200) | lower `min_trimmed_reads` for shallow libraries/fixtures, or fix input depth |
-| strand-specific QC/bigWigs look wrong | `strandedness` left at default `unstranded` | set `strandedness=forward|reverse` or add a per-sample `strandedness` column in `metadata_file` |
+| strand-specific QC/bigWigs look wrong | `strandedness` left at default `unstranded` | set `strandedness=forward\|reverse` or add a per-sample `strandedness` column in `metadata_file` |
 | `metadata_file` override ignored | key passed as CLI `KEY=VALUE` | put `metadata_file = "meta.tsv"` in `[workflow]` (not a CLI override) |
 | GENCODE biotype counts wrong or missing gene type | `gencode` not enabled | set `gencode=true` for GENCODE/Ensembl annotations |
 | MultiQC/MultiQC custom content missing a section | optional/conditional contributor skipped by design | check the staging warnings; for DESeq2 also check `deseq2.qc.status` (degenerate matrices are skipped) |
@@ -656,14 +690,19 @@ executed target-scoped engine run with deterministic boundary stubs and
 all-samples-dropped fail-closed checks), MultiQC staging across skip flags,
 UMI/contaminant/paired-Kraken2/tx2gene_rsem/HISAT2/MultiQC branch checks,
 DESeq2 degenerate-input and SummarizedExperiment assay-mapping tests (base R
-with deterministic stub packages), fail-closed helper-script tests, and
-failure-injection/regression checks; it exits non-zero on any failure.
+with deterministic stub packages), fail-closed helper-script tests, Markdown
+table integrity checks, and failure-injection/regression checks; it exits
+non-zero on any failure.
 
 **Non-destructive:** before cleaning the tree, `test/run.sh` backs up any
 existing `results/`, `.oxo-flow/` and `logs/` to a sibling backup directory and
 restores them on exit (including on failure), so it is safe to run in a
-checkout containing real outputs. `test/preserve_outputs_test.sh` verifies this
-backup/restore behavior and is run first by the suite.
+checkout containing real outputs. Restoration is fail-closed: if any path
+cannot be removed or restored (for example an unwritable parent or a read-only
+output subtree), the suite exits non-zero and keeps the backup directory
+intact instead of deleting it. `test/preserve_outputs_test.sh` verifies this
+backup/restore behavior (including restore-failure injection through the
+`run.sh` EXIT trap) and is run first by the suite.
 
 CI pins oxo-flow v0.38.0 (`x86_64-unknown-linux-gnu` release asset, SHA-256
 verified) and installs base R for the offline stub-package tests. The offline
