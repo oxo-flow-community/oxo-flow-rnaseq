@@ -6,7 +6,7 @@
 #   bedclip_fw/rev/combined    UCSC_BEDCLIP          (process_medium: 6/36G/8h)
 #   bigwig_fw/rev/combined     UCSC_BEDGRAPHTOBIGWIG (process_single: 1/6G/4h)
 #
-# Fidelity notes:
+# Porting notes:
 # - Upstream prefixes swap between forward/reverse libraries
 #   (BEDTOOLS_GENOMECOV_FW emits <id>.reverse for reverse libraries). With
 #   pipeline-level strandedness the published artifact set is identical, so

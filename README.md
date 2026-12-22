@@ -6,7 +6,7 @@
 [![upstream](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-rnaseq-upstream.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
 <!-- oxo-flow-badges:end -->
 
-> ⇄ Official port of [`nf-core/rnaseq`](https://github.com/nf-core/rnaseq) @ `3.28.0` — same tools, same versions, same commands. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
+> Official port of [`nf-core/rnaseq`](https://github.com/nf-core/rnaseq) @ `3.28.0` — same tool versions and equivalent analysis steps, invoked through oxo-flow. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
 
 Run a complete bulk RNA-seq analysis on paired-end reads: FastQC and fq lint
 raw-read QC, TrimGalore adapter/quality trimming, STAR alignment, Picard
@@ -17,7 +17,8 @@ counts, RSeQC / dupRadar / Qualimap QC, DESeq2 sample-level QC (PCA, sample
 distances, size factors), strand-specific bigWig tracks, and one final
 MultiQC report with the nf-core/rnaseq custom content. The pipeline follows
 the upstream default path (aligner `star_salmon`, trimmer `trimgalore`),
-with every tool and command pinned to nf-core/rnaseq 3.28.0 — from raw
+with every tool version pinned to nf-core/rnaseq 3.28.0 and the port's
+documented command deviations recorded in [`PORTING.md`](PORTING.md) — from raw
 FASTQs to a single report with gene counts, transcript-level quantification
 and per-sample QC.
 
@@ -26,11 +27,13 @@ and per-sample QC.
 ### 1. Install oxo-flow
 
 This workflow requires **oxo-flow >= 0.38.0** (validated and CI-pinned on
-v0.38.0 with a verified release-asset SHA-256; the STAR-index URL/missing-source
-fail-closed tests rely on 0.38 behaviour). Release binary (recommended):
+v0.38.0; the STAR-index URL/missing-source fail-closed tests rely on 0.38
+behaviour). Release binary (recommended):
 
 ```bash
-curl -fL -o oxo-flow.tar.gz https://github.com/Traitome/oxo-flow/releases/latest/download/oxo-flow-latest-x86_64-unknown-linux-gnu.tar.gz
+curl -fL -o oxo-flow.tar.gz \
+  https://github.com/Traitome/oxo-flow/releases/download/v0.38.0/oxo-flow-v0.38.0-x86_64-unknown-linux-gnu.tar.gz
+echo "a8896481d03e1145925c1c3b58676ca8a3015d6ee657ff661d0b9ce9180cd84e  oxo-flow.tar.gz" | sha256sum -c -
 tar xzf oxo-flow.tar.gz && sudo mv oxo-flow /usr/local/bin/
 ```
 
@@ -58,8 +61,8 @@ is empty (mirroring upstream: `gene_bed` via ea-utils gtf2bed, `chrom_sizes`
 via `samtools faidx`, `transcript_fasta` via RSEM `rsem-prepare-reference`),
 or provided directly:
 
-- `fasta` — reference genome (uncompressed FASTA)
-- `gtf` — gene annotation (GTF)
+- `fasta` — reference genome (plain or `.gz` FASTA)
+- `gtf` — gene annotation (GTF, plain or `.gz`)
 - `transcript_fasta` — transcriptome FASTA (upstream `--transcript_fasta`);
   used by Salmon alignment-mode quant and the bowtie2 / salmon / kallisto
   index builders; empty = derived from fasta + gtf
@@ -67,7 +70,7 @@ or provided directly:
   from the GTF
 - `chrom_sizes` — UCSC chrom.sizes file; empty = derived from the fasta
 
-All branch index builders ARE ported as when-gated rules: STAR
+All branch index builders are ported as when-gated rules: STAR
 (`prepare_genome::star_index`, from the processed `genome.fa` +
 `gtf.processed.gtf`) plus HISAT2 / RSEM / Salmon / Bowtie2 (from the
 transcript FASTA, upstream `BOWTIE2_BUILD`) / Kallisto. When the
@@ -78,24 +81,80 @@ may also set `config.star_index` / `config.hisat2_index` /
 `config.kallisto_index` to your own index directories, which are validated and
 staged instead of rebuilt.
 
-**Reads:** `reads_dir/<sample>_R1.fastq.gz` and `reads_dir/<sample>_R2.fastq.gz` (one pair per sample). Multi-pair samples add lane-style suffixes: `reads_dir/<sample>_R1_001.fastq.gz`, `<sample>_R2_001.fastq.gz`, ... — every file matching `<sample>_R{read}*.fastq.gz` is concatenated per mate by `fastq_qc::cat_reads` into `results/read_merging/<sample>_1/2.merged.fastq.gz` in sorted order, exactly like upstream CAT_FASTQ (single-pair samples pass through byte-identically).
-(paired-end only). The sample cohort is declared in `[[sample_groups]]`.
+**rRNA removal reference (`remove_ribo_rna = true`):**
+`ribo_database_manifest` is a local manifest file; each non-empty line must be
+a **local path** to an rRNA FASTA file (plain or `.gz`).
+`fastq_qc::rrna_fastas_prepare` passes each entry to `gzip -cd`/`cp` and the
+engine does not fetch URLs. The shipped default
+`assets/rrna-db-defaults.txt` contains a single upstream SortMeRNA download
+URL, so the reference-based `sortmerna` and `bowtie2` branches cannot use it
+as-is: download that FASTA locally, create a local manifest containing its
+path (or point `ribo_database_manifest` at your own local manifest), and set
+`ribo_database_manifest=<local-manifest>`. `ribodetector` is reference-free
+and does not read the manifest.
+
+**Reads (paired-end only):** `reads_dir/<sample>_R1.fastq.gz` and
+`reads_dir/<sample>_R2.fastq.gz` (one pair per sample). Multi-pair samples add
+lane-style suffixes: `reads_dir/<sample>_R1_001.fastq.gz`,
+`<sample>_R2_001.fastq.gz`, ... — every file matching
+`<sample>_R{read}*.fastq.gz` is concatenated per mate by
+`fastq_qc::cat_reads` into `results/read_merging/<sample>_1/2.merged.fastq.gz`
+in sorted order, exactly like upstream CAT_FASTQ (single-pair samples pass
+through byte-identically). The sample cohort is declared in
+`[[sample_groups]]` (default fixture samples `S1`, `S2`; use `--samples` or a
+samplesheet, see Usage).
 
 The repository ships tiny synthetic fixtures for all of the above
 (`test/fixtures/`), so the default config validates and dry-runs cleanly.
 
 **Compute:** per-rule resources reproduce the upstream process labels
-(`[rules.resources]`). STAR alignment is the most demanding rule — 12 CPUs /
-72 GB; the majority of rules run on 6 CPUs / 36 GB or 1 CPU / 6 GB. Plan
-node capacity accordingly.
+(`[rules.resources]`). On the default `star_salmon` path, STAR alignment is the
+most demanding rule — 12 CPUs / 72 GB; the majority of rules run on 6 CPUs /
+36 GB or 1 CPU / 6 GB. Gated branches declare larger rules: UMI UMICollapse
+dedup (`with_umi = true`, `umi_dedup_tool = "umicollapse"`; genome and
+transcriptome chains) and the HISAT2 index builder (`aligner = "hisat2"`) each
+request 12 CPUs / 200 GB. Plan node capacity and `--max-memory` for the branch
+you intend to run (see "Sizing" below).
 
-**Tool delivery:** conda environments with pinned versions. Every rule
-declares `[rules.environment] conda = "envs/<tool>.yaml"` (38 environments
-in `envs/`), with each package version pinned exactly to the upstream
-nf-core/rnaseq 3.28.0 module environment (e.g. `star=2.7.11b`,
+**Tool delivery and environments:** conda environments with pinned versions.
+Every rule declares `[rules.environment] conda = "envs/<tool>.yaml"` (38
+environments in `envs/`), with each package version pinned exactly to the
+upstream nf-core/rnaseq 3.28.0 module environment (e.g. `star=2.7.11b`,
 `salmon=2.11.0`, `multiqc=1.35`; `envs/cat_fastq.yaml` carries the upstream
 CAT_FASTQ coreutils/grep/gzip/lbzip2/sed/tar pins). No containers are used —
-you need conda or mamba to create and activate these environments.
+you need **conda or mamba** installed. `oxo-flow run` creates each
+content-addressed conda environment (`<name>-<hash8>`, hash of the YAML
+content) on first use and reuses it; no manual activation is required. To
+inspect or check a workflow's environments:
+
+```bash
+oxo-flow env list main.oxoflow    # rule env specs and backend
+oxo-flow env check main.oxoflow   # check backend and env specs (not built envs)
+```
+
+`env check` checks the declared environment specifications and backend
+availability (for example, it fails if `conda`/`mamba` is not on `PATH`) and
+detects missing/invalid specs; it does **not** build environments and does
+**not** verify that the content-addressed runtime environments already exist.
+A successful `env check` can therefore report every rule `ok` with zero
+environments built, so it is not proof of pre-staged/offline readiness.
+`oxo-flow run` creates each missing runtime environment on first use.
+
+For pre-staged or offline hosts, create the exact runtime environments ahead
+of time. The runtime name is `<spec-name>-<sha256(spec-file)[:8]>`, where
+`<spec-name>` is the `name:` field inside the YAML spec (not necessarily the
+filename: `envs/sylphtax.yaml` declares `name: sylph-tax`), and the hash is
+the first 8 hex characters of the SHA-256 of the spec file. For example:
+
+```bash
+spec=envs/sylphtax.yaml
+name=$(awk '/^name:/{print $2; exit}' "$spec")
+hash=$(sha256sum "$spec" | cut -c1-8)   # macOS: shasum -a 256 "$spec" | cut -c1-8
+conda env create -n "${name}-${hash}" -f "$spec"   # sylph-tax-<hash8>
+```
+
+Note that `oxo-flow env create envs/<spec>` creates a standalone plain-name
+environment from a spec and is not the runtime name a workflow uses.
 
 ## Usage
 
@@ -103,19 +162,24 @@ you need conda or mamba to create and activate these environments.
 # Point OXO at your oxo-flow binary (>= 0.38.0; validated on 0.38.0)
 export OXO=oxo-flow
 
-# 1. Validate and lint the workflow
+# 1. Validate, lint and check the conda/mamba environment specs
 "$OXO" validate main.oxoflow
 "$OXO" lint main.oxoflow
+"$OXO" env check main.oxoflow
 
 # 2. Preview the execution plan (fixtures are the default config)
 "$OXO" dry-run main.oxoflow --samples first:1
 
-# 3. Run with your own data: set reads_dir, fasta, gtf and the sample list
-#    (star_index / transcript_fasta / gene_bed / chrom_sizes are derived from
-#    the configured references when left empty), then
-"$OXO" run main.oxoflow
+# 3. Quick fixture run: the shipped fixtures have 1200 reads/sample, below the
+#    default min_trimmed_reads=10000 drop threshold, so lower the threshold
+#    (environments are created on first use by `run`)
+"$OXO" run main.oxoflow --samples first:1 min_trimmed_reads=1000
 
-# Acceptance test (validate + lint + dry-run + debug + offline executed tests):
+# 4. Run your own data (see "Running on your own data" below)
+#    "$OXO" run main.oxoflow --samples @samples.tsv reads_dir=... fasta=... gtf=...
+
+# Acceptance test (validate + lint + dry-run + debug + offline executed tests).
+# Pre-existing results/, .oxo-flow/ and logs/ are backed up and restored.
 ./test/run.sh
 ```
 
@@ -123,14 +187,14 @@ export OXO=oxo-flow
 
 > **Important — strandedness default differs from upstream.** Upstream
 > nf-core/rnaseq infers each library's strandedness automatically (`auto`);
-> this port defaults to `strandedness = "unstranded"` (fidelity row 1). For
-> strand-specific libraries, set `strandedness=forward` or
-> `strandedness=reverse` (or add a per-sample `strandedness` column via
-> `metadata_file`) before running. Leaving the default on a stranded library
-> silently affects HISAT2 `--rna-strandness`, featureCounts `-s`, Qualimap,
-> dupRadar, Salmon, StringTie, RSEM and kallisto library types and suppresses
-> the strand-specific bigWig tracks; check RSeQC `infer_experiment` in the
-> MultiQC report to confirm the library strandedness.
+> this port defaults to `strandedness = "unstranded"` (see "Supported
+> branches and known limitations"). For strand-specific libraries, set
+> `strandedness=forward` or `strandedness=reverse` (or add a per-sample
+> `strandedness` column via `metadata_file`) before running. Leaving the
+> default on a stranded library silently affects HISAT2 `--rna-strandness`,
+> featureCounts `-s`, Qualimap, dupRadar, Salmon, StringTie, RSEM and kallisto
+> library types and suppresses the strand-specific bigWig tracks; check RSeQC
+> `infer_experiment` in the MultiQC report to confirm the library strandedness.
 
 The default config points `reads_dir`, `fasta`, `gtf`, `gene_bed`,
 `chrom_sizes` and `transcript_fasta` at `test/fixtures/` (with `star_index`
@@ -181,10 +245,9 @@ Key points:
   come **before** the overrides). Set `reads_dir`, `fasta` and `gtf` at
   minimum; `star_index` (and `gene_bed` / `chrom_sizes` / `transcript_fasta`)
   can be left at their empty defaults to derive from the configured
-  references (`prepare_genome` chain; see fidelity row 2) — `gene_bed` /
+  references (`prepare_genome` chain; see "Reference chain") — `gene_bed` /
   `chrom_sizes` / `transcript_fasta` shipped defaults point at the fixtures,
-  so an explicit empty override (`gene_bed=`) selects the derive branch
-  (empty-override support requires oxo-flow >= 0.18.2, #437).
+  so an explicit empty override (`gene_bed=`) selects the derive branch.
 - **GENCODE references** (the dominant real-world annotation): set
   `gencode=true` (featureCounts/biotype and transgenes use `gene_type` even
   when `featurecounts_group_type` keeps its default).
@@ -222,29 +285,41 @@ Key points:
   per-sample values (see "Per-sample strandedness" below).
 - **Sample names must match the FASTQ file names**:
   `reads_dir/<sample>_R1.fastq.gz` / `<sample>_R2.fastq.gz`.
+- **Drop threshold:** samples with fewer than `min_trimmed_reads` trimmed reads
+  (default `10000`) are dropped from the downstream chain and listed in the
+  MultiQC fail_trimmed table; if every sample is dropped the run fails closed
+  before quantification. The shipped fixtures have 1200 reads/sample, so a
+  fixture smoke run needs a lower threshold (e.g. `min_trimmed_reads=1000`).
 
-#### Sizing `--max-threads` on shared servers
+#### Sizing `--max-threads` and `--max-memory` on shared servers
 
 The plan-time resource summary (`total N threads declared, max M
 threads/rule`) adds up every rule's declared threads across the whole DAG —
 it is an upper bound for a serial-queue host, not the concurrent footprint.
-On a shared server, cap concurrent thread usage with:
+On a shared server, cap concurrent usage with:
 
 ```bash
-"$OXO" run main.oxoflow --max-threads 32
+"$OXO" run main.oxoflow --max-threads 32 --max-memory 73728
 ```
 
-`--max-threads` (and `--max-memory`) cap what the scheduler runs
-concurrently: rules keep their declared upstream resources (STAR 12 CPUs /
-72 GB is the largest), but the engine never runs more work than the cap
-allows — a rule whose declared request *exceeds* the cap aborts the run
-before anything executes ("resource budget too small"), so the cap must be
-at least the largest single rule (STAR: 12 threads / 72 GB; the majority of
-rules want 6 CPUs / 36 GB or 1 CPU / 6 GB). Rule of thumb for
-interactive/shared hosts: set `--max-threads` to about half the node's
-cores (≥ 12 so STAR fits) so other users keep headroom; leave `0`
-(auto-detect) only on dedicated nodes. `--max-memory` works the same way in
-MB (≥ 73728 for the STAR branch).
+`--max-threads` (CPUs) and `--max-memory` (MB) cap what the scheduler runs
+concurrently: rules keep their declared upstream resources, but the engine
+never runs more work than the cap allows — a rule whose declared request
+*exceeds* the cap aborts the run before anything executes ("resource budget
+too small"), so the cap must cover the largest single rule in the active
+branch:
+
+| Branch | Largest rule | `--max-threads` >= | `--max-memory` >= |
+|---|---|---|---|
+| default `star_salmon` | STAR align | 12 | 73728 MB (72 GB) |
+| `with_umi=true` + `umi_dedup_tool=umicollapse` | genome/transcriptome UMICollapse dedup | 12 | 204800 MB (200 GB) |
+| `aligner=hisat2` | HISAT2 index builder | 12 | 204800 MB (200 GB) |
+
+The majority of rules want 6 CPUs / 36 GB or 1 CPU / 6 GB. Rule of thumb for
+interactive/shared hosts: set `--max-threads` to about half the node's cores
+(≥ 12 so the largest rule fits) so other users keep headroom; leave `0`
+(auto-detect) only on dedicated nodes or raise `--max-memory` for the UMI
+UMICollapse / HISAT2 index branches when you enable them.
 
 The pipeline follows the upstream default path:
 
@@ -269,36 +344,51 @@ FASTQ ──> fq lint ──> FastQC (raw) ──> TrimGalore (+FastQC trim) ─
 
 ### Configuration
 
+#### `[workflow]` keys
+
+These keys live in the top-level `[workflow]` table (not `[config]`, and not
+CLI `KEY=VALUE` overrides):
+
+| workflow key | default | meaning |
+|---|---|---|
+| `metadata_file` | (empty) | Per-sample metadata TSV (first column = sample id; columns become `{meta.<column>}`; the `strandedness` column is consumed by every strandedness branch and the MultiQC strand check — see "Per-sample strandedness"). Add `metadata_file = "meta.tsv"` to `[workflow]` if you need per-sample values. |
+
+The default fixture cohort is the inline `[[sample_groups]]` table
+(`samples = ["S1", "S2"]`); select your own samples with
+`--samples @samples.tsv` rather than editing it.
+
+#### `[config]` keys
+
 All upstream `params.*` of the ported path are exposed as `[config]` keys with
-the upstream defaults:
+the upstream defaults. Main/default-path keys are listed first; keys for
+default-off/gated branches follow in separate tables.
 
 | config key | upstream | default | notes |
 |---|---|---|---|
-| `out_dir` | `--outdir` | `results` | |
-| `reads_dir` | (samplesheet) | `test/fixtures/raw` | input FASTQs |
-| `fasta` | `--fasta` | `test/fixtures/reference/genome.fa` | reference genome (uncompressed FASTA) |
-| `gtf` | `--gtf` | `test/fixtures/reference/genes.gtf` | gene annotation GTF |
+| `out_dir` | `--outdir` | `results` | output root |
+| `reads_dir` | (samplesheet) | `test/fixtures/raw` | input FASTQs `reads_dir/<sample>_R1.fastq.gz` / `_R2.fastq.gz` |
+| `fasta` | `--fasta` | `test/fixtures/reference/genome.fa` | reference genome (uncompressed or `.gz` FASTA) |
+| `gtf` | `--gtf` | `test/fixtures/reference/genes.gtf` | gene annotation GTF (plain or `.gz`) |
 | `star_index` | STAR index | (empty) | empty = built by `prepare_genome::star_index` from the processed `genome.fa` + `gtf.processed.gtf`; a user-supplied directory containing `SAindex` is validated and staged, with a preflight guard refusing a source that resolves to or overlaps the declared output path |
-| `metadata_file` | (samplesheet) | (empty) | **[workflow] table key** (`[workflow] metadata_file = "meta.tsv"`), not a CLI `KEY=VALUE` override: first column = sample id, additional columns become per-sample `{meta.<column>}` values; the `strandedness` column is consumed by every strandedness branch and the MultiQC strand check (see "Per-sample strandedness" below) |
 | `strandedness` | samplesheet column | `unstranded` | pipeline-level default; overridden per sample by a `metadata_file` `strandedness` column (`forward` / `reverse` / `unstranded`); `auto` and empty cells fall back to this key, and an unresolved `auto`/empty resolves to the rules' unstranded else-branch. The MultiQC wrapper accepts `auto` and compares each sample's resolved value. **Differs from upstream auto-inference — see the warning under "Running on your own data"** |
 | `aligner` | `--aligner` | `star_salmon` | `star_salmon` (default), `star_rsem`, `hisat2`, `bowtie2_salmon` are ported; downstream paths follow `results/<aligner>/` like upstream |
-| `pseudo_aligner` | `--pseudo_aligner` | (empty) | empty = alignment-mode Salmon only; `salmon` / `kallisto` ported (see fidelity rows 24-27) |
+| `pseudo_aligner` | `--pseudo_aligner` | (empty) | empty = alignment-mode Salmon only; `salmon` / `kallisto` ported (see "Supported branches and known limitations") |
 | `bowtie2_index` | `--bowtie2_index` | (empty) | empty = built from `transcript_fasta` by the `bowtie2_index` builder when the branch is enabled; a user-supplied path is symlinked in |
 | `kallisto_index` | `--kallisto_index` | (empty) | empty = built from `transcript_fasta` by the `kallisto_index` builder when the branch is enabled; a user-supplied path is symlinked in |
 | `pseudo_aligner_kmer_size` | `--pseudo_aligner_kmer_size` | `31` | `kallisto index -k` (upstream default) |
 | `gene_bed` | `--gene_bed` | `test/fixtures/reference/gene.bed` | 12-column BED for RSeQC; empty = derived from the GTF by `prepare_genome::gene_bed` (ea-utils gtf2bed) |
 | `chrom_sizes` | `--chrom_sizes` | `test/fixtures/reference/chrom_sizes.txt` | UCSC chrom.sizes for the bigWig rules; empty = derived from the fasta by `prepare_genome::chrom_sizes` (`samtools faidx`) |
-| `transcript_fasta` | `--transcript_fasta` | `test/fixtures/reference/transcripts.fa` | Salmon alignment-mode quant + the bowtie2 / salmon / kallisto index builders; empty = derived from fasta + gtf by `prepare_genome::transcript_fasta` (RSEM); plain or `.gz` paths accepted; with `gencode=true` the header `|`-joined identifiers are truncated (`cut -d '|' -f1`, upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE) — the same truncation also applies to a user-provided transcript FASTA when `gencode=true` |
+| `transcript_fasta` | `--transcript_fasta` | `test/fixtures/reference/transcripts.fa` | Salmon alignment-mode quant + the bowtie2 / salmon / kallisto index builders; empty = derived from fasta + gtf by `prepare_genome::transcript_fasta` (RSEM); plain or `.gz` paths accepted; with `gencode=true` the header `\|`-joined identifiers are truncated (`cut -d '\|' -f1`, upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE) — the same truncation also applies to a user-provided transcript FASTA when `gencode=true` |
 | `gff` | `--gff` | (empty) | annotation in GFF3 format; set instead of `gtf` — converted to GTF by `prepare_genome::gffread_gtf` (gffread `--keep-exon-attrs -F -T`, plain or `.gz`) |
 | `additional_fasta` | `--additional_fasta` | (empty) | extra genome sequences (e.g. ERCC spike-ins): concatenated onto the genome and appended to the GTF as transgenes (fasta2gtf.py, biotype from `featurecounts_group_type` — or `gene_type` when `gencode=true`), like upstream CUSTOM_CATADDITIONALFASTA; plain or `.gz` |
 | `skip_gtf_filter` | `--skip_gtf_filter` | `false` | skip CUSTOM_GTFFILTER (GTF filtered to the genome's sequence names; runs when the upstream `filter_gtf_needed` gate holds) |
 | `skip_gtf_transcript_filter` | `--skip_gtf_transcript_filter` | `false` | keep GTF lines without a `transcript_id` (gtffilter.py `--skip_transcript_id_check`) |
-| `gencode` | (GENCODE genome config) | `false` | **Set for GENCODE/Ensembl annotations.** Switches featureCounts/biotype grouping to `-g gene_type` (instead of `featurecounts_group_type`), sets `additional_fasta` transgenes to `gene_type`, truncates `|`-joined transcript-FASTA headers (`cut -d '|' -f1`, upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE), and passes `--gencode` to the Salmon pseudo index. tx2gene/tximport keeps `gtf_group_features` (default `gene_id`) as upstream does |
+| `gencode` | (GENCODE genome config) | `false` | **Set for GENCODE/Ensembl annotations.** Switches featureCounts/biotype grouping to `-g gene_type` (instead of `featurecounts_group_type`), sets `additional_fasta` transgenes to `gene_type`, truncates `\|`-joined transcript-FASTA headers (`cut -d '\|' -f1`, upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE), and passes `--gencode` to the Salmon pseudo index. tx2gene/tximport keeps `gtf_group_features` (default `gene_id`) as upstream does |
 | `salmon_quant_libtype` | `--salmon_quant_libtype` | (empty) | empty = derive from `strandedness` (forward → ISF, reverse → ISR, else IU); set e.g. `A` for auto-detection |
-| `min_trimmed_reads` | `--min_trimmed_reads` | `10000` | chain-wide per-sample drop filter: `fastq_qc::trimmed_read_gate` counts each sample's trimmed R2 FASTQ once (4-line records) into `logs/trim_gate/{sample}.pass` (`1` pass / `0` drop, threshold `reads >= min_trimmed_reads`); every post-trim per-sample rule declares the marker input and gates its `when` on it, aggregation rules filter quant inputs by the marker, and `stage_multiqc.sh`/`multiqc_custom_content.py` exclude dropped samples from downstream contributors; if every sample is dropped (zero passing markers, e.g. threshold above all samples' trimmed reads), `tximport`/`tximport_rsem`/`tximport_pseudo`/`rsem_merge_counts` fail closed before R/merge with an error naming `min_trimmed_reads` and the `logs/trim_gate` markers, exit nonzero, remove stale declared outputs, and publish no empty/placeholder matrices (adjust `min_trimmed_reads` to your data or use `skip_trimming=true` where appropriate); bypassed when `skip_trimming=true` (marker `1`, upstream runs no trim-count drop filter there); also drives the MultiQC fail_trimmed table (`n <= threshold` listing quirk preserved) |
-| `min_mapped_reads` | `--min_mapped_reads` | `5` | MultiQC fail_mapped table |
-| `stranded_threshold` | `--stranded_threshold` | `0.8` | RSeQC strand classification |
-| `unstranded_threshold` | `--unstranded_threshold` | `0.1` | RSeQC strand classification |
+| `min_trimmed_reads` | `--min_trimmed_reads` | `10000` | chain-wide per-sample drop filter (integer read count): `fastq_qc::trimmed_read_gate` counts each sample's trimmed R2 FASTQ once (4-line records) into `logs/trim_gate/{sample}.pass` (`1` pass / `0` drop, threshold `reads >= min_trimmed_reads`); every post-trim per-sample rule declares the marker input and gates its `when` on it, aggregation rules filter quant inputs by the marker, and `stage_multiqc.sh`/`multiqc_custom_content.py` exclude dropped samples from downstream contributors; if every sample is dropped (zero passing markers, e.g. threshold above all samples' trimmed reads), `tximport`/`tximport_rsem`/`tximport_pseudo`/`rsem_merge_counts` fail closed before R/merge with an error naming `min_trimmed_reads` and the `logs/trim_gate` markers, exit nonzero, remove stale declared outputs, and publish no empty/placeholder matrices (adjust `min_trimmed_reads` to your data or use `skip_trimming=true` where appropriate); bypassed when `skip_trimming=true` (marker `1`, upstream runs no trim-count drop filter there); also drives the MultiQC fail_trimmed table (`n <= threshold` listing quirk preserved) |
+| `min_mapped_reads` | `--min_mapped_reads` | `5` | read-count threshold for the MultiQC fail_mapped table |
+| `stranded_threshold` | `--stranded_threshold` | `0.8` | RSeQC strand classification fraction (0–1) |
+| `unstranded_threshold` | `--unstranded_threshold` | `0.1` | RSeQC strand classification fraction (0–1) |
 | `featurecounts_group_type` | `--featurecounts_group_type` | `gene_biotype` | GTF attribute used as the group feature (biotype table + `additional_fasta` transgenes); ignored for featureCounts/transgenes when `gencode=true` (uses `gene_type`) |
 | `featurecounts_feature_type` | `--featurecounts_feature_type` | `exon` | |
 | `extra_fqlint_args` | `--extra_fqlint_args` | `--disable-validator P001` | |
@@ -309,18 +399,62 @@ the upstream defaults:
 | `skip_qc` | `--skip_qc` | `false` | featureCounts / RSeQC / dupRadar / Qualimap / DESeq2 QC / contaminant screening |
 | `skip_bigwig` | `--skip_bigwig` | `false` | |
 | `skip_stringtie` | `--skip_stringtie` | `false` | |
-| `skip_quantification_merge` | `--skip_quantification_merge` | `false` | skips the cross-sample tximport merge + SummarizedExperiment rules; DESeq2 QC tables live in the MultiQC rule's `expand_inputs` (not hard inputs), so the MultiQC rule still runs and staging skips the missing tables as optional contributors (fidelity row 35) |
-| `skip_deseq2_qc` | `--skip_deseq2_qc` | `false` | same optional gather-channel handling as `skip_quantification_merge`: MultiQC is not pruned and staging skips the missing DESeq2 QC tables (fidelity row 35) |
+| `skip_quantification_merge` | `--skip_quantification_merge` | `false` | skips the cross-sample tximport merge + SummarizedExperiment rules; DESeq2 QC tables live in the MultiQC rule's `expand_inputs` (not hard inputs), so the MultiQC rule still runs and staging skips the missing tables as optional contributors (see "Outputs") |
+| `skip_deseq2_qc` | `--skip_deseq2_qc` | `false` | same optional gather-channel handling as `skip_quantification_merge`: MultiQC is not pruned and staging skips the missing DESeq2 QC tables (see "Outputs") |
 | `deseq2_vst` | `--deseq2_vst` | `true` | variance stabilizing transformation for DESeq2 QC |
 | `gtf_group_features` | `--gtf_group_features` | `gene_id` | GTF attribute used as the primary gene identifier by `tx2gene`/`tx2gene_rsem`/`tx2gene_pseudo` (`--gene-id`) |
 | `gtf_extra_attributes` | `--gtf_extra_attributes` | `gene_name` | comma-separated extra GTF attributes for `tx2gene*` (`--gene-name`) |
-| `with_umi` | `--with_umi` | `false` | UMI extraction + UMI-tools/UMICollapse dedup branch |
-| `umitools_grouping_method` | `--umitools_grouping_method` | `directional` | passed to UMI-tools `--method` and mapped to UMICollapse `--algo` (`directional→dir`, `adjacency→adj`, `cluster→cc`); UMICollapse accepts only those three (umitools-only `unique`/`percentile` fail closed) and resolves its jar dynamically from the installed wrapper's share directory |
+| `save_trimmed` / `save_align_intermeds` | `--save_trimmed` / `--save_align_intermeds` | `false` | accepted for parity; trimmed FASTQs and intermediate BAMs are kept at results/ paths regardless |
+| `save_merged_fastq` | `--save_merged_fastq` | `false` | accepted for parity; merged FASTQs are always kept under `results/read_merging/` |
+
+#### Gated branches: UMI, BBSplit and rRNA removal
+
+All keys below default to the off/upstream-default value. Enable a branch with
+its gate key (`with_umi`, `remove_ribo_rna`, or `skip_bbsplit=false`) and see
+"Outputs" for where branch results land.
+
+| config key | upstream | default | notes |
+|---|---|---|---|
+| `with_umi` | `--with_umi` | `false` | UMI extraction (UMI-tools) + UMI-tools/UMICollapse dedup branch |
+| `skip_umi_extract` | `--skip_umi_extract` | `false` | skip UMI-tools extraction and use already-UMI-annotated reads |
+| `umi_dedup_tool` | `--umi_dedup_tool` | `umitools` | `umitools` or `umicollapse` (UMICollapse requests 12 CPUs / 200 GB in the genome and transcriptome chains) |
+| `umitools_grouping_method` | `--umitools_grouping_method` | `directional` | passed to UMI-tools `--method` and mapped to UMICollapse `--algo` (`directional→dir`, `adjacency→adj`, `cluster→cc`); UMICollapse accepts only those three (UMI-tools-only `unique`/`percentile` fail closed) and resolves its jar dynamically from the installed wrapper's share directory |
+| `umitools_dedup_stats` | `--umitools_dedup_stats` | `false` | emit UMI-tools dedup stats |
+| `umitools_dedup_primary_only` | `--umitools_dedup_primary_only` | `false` | restrict dedup output to primary alignments |
 | `umitools_umi_separator` | `--umitools_umi_separator` | (empty) | when non-empty passed as `--umi-separator` (UMI-tools) / `--umi-sep` (UMICollapse) |
 | `umi_discard_read` | `--umi_discard_read` | `0` | only `0` is supported; `1`/`2` (upstream R1/R2 read-discard option after UMI extraction) fail closed instead of dropping a mate |
-| `contaminant_screening` | `--contaminant_screening` | (empty) | `kraken2` / `kraken2_bracken` / `sylph` branch (gated by `!skip_qc`) |
-| `contaminant_screening_input` | `--contaminant_screening_input` | `trimmed` | only `trimmed` is supported; any other value fails closed |
-| `save_trimmed` / `save_align_intermeds` | `--save_trimmed` / `--save_align_intermeds` | `false` | accepted for parity; trimmed FASTQs and intermediate BAMs are kept at results/ paths regardless |
+| `save_umi_intermeds` | `--save_umi_intermeds` | `false` | accepted for parity; UMI intermediates are kept at results/ paths regardless |
+| `skip_bbsplit` | `--skip_bbsplit` | `true` | BBSplit genome-filtering branch is off by default; set `false` to enable (gate: `!skip_bbsplit` only; not gated by `skip_qc`) |
+| `bbsplit_fasta_list` | `--bbsplit_fasta_list` | (empty) | 2-column CSV (`short_name,path_to_fasta`) plus the primary genome in `fasta` |
+| `bbsplit_index` | `--bbsplit_index` | (empty) | empty = built; a user-supplied bundle is untarred (`.tar.gz`/`.tgz`/`.tar`) or symlinked into the canonical dir |
+| `save_bbsplit_reads` | `--save_bbsplit_reads` | `false` | accepted for parity; BBSplit reads are kept at results/ paths regardless |
+| `remove_ribo_rna` | `--remove_ribo_rna` | `false` | rRNA-removal branch (off by default) |
+| `ribo_removal_tool` | `--ribo_removal_tool` | `sortmerna` | `sortmerna`, `bowtie2` or `ribodetector` (CPU binary; GPU path not ported) |
+| `ribo_database_manifest` | `--ribo_database_manifest` | `assets/rrna-db-defaults.txt` | **local** manifest file consumed by `sortmerna`/`bowtie2`; each non-empty line must be a local rRNA FASTA path (plain or `.gz`; URLs are not fetched); the shipped default contains only an upstream SortMeRNA download URL, so replace it with a local manifest (see Requirements); not read by `ribodetector` |
+| `save_non_ribo_reads` | `--save_non_ribo_reads` | `false` | accepted for parity; non-rRNA reads are kept at results/ paths regardless |
+| `sortmerna_index` | `--sortmerna_index` | (empty) | empty = built; user-supplied bundle staged like `bbsplit_index` |
+
+#### Gated branches: alternate aligners and pseudo-alignment
+
+| config key | upstream | default | notes |
+|---|---|---|---|
+| `skip_alignment` | `--skip_alignment` | `false` | skip the alignment path (pseudo-alignment / quantification only) |
+| `rsem_index` | `--rsem_index` | (empty) | empty = built when `aligner=star_rsem`; a user-supplied directory is staged |
+| `hisat2_index` | `--hisat2_index` | (empty) | empty = built when `aligner=hisat2` (the builder requests 12 CPUs / 200 GB); a user-supplied directory is staged |
+| `salmon_index` | `--salmon_index` | (empty) | empty = built when the Salmon pseudo branch is enabled; a user-supplied directory is staged |
+| `skip_pseudo_alignment` | `--skip_pseudo_alignment` | `false` | skip pseudo-alignment rules |
+
+#### Gated branches: contaminant screening
+
+| config key | upstream | default | notes |
+|---|---|---|---|
+| `contaminant_screening` | `--contaminant_screening` | (empty) | off by default; `kraken2` / `kraken2_bracken` / `sylph` branch (gated by `!skip_qc`) |
+| `contaminant_screening_input` | `--contaminant_screening_input` | `trimmed` | only `trimmed` is supported; any other value (including upstream `unmapped`) fails closed |
+| `kraken_db` | `--kraken_db` | (empty) | Kraken2 database directory (user-provided; required for `kraken2` / `kraken2_bracken`) |
+| `save_kraken_assignments` | `--save_kraken_assignments` | `false` | save per-read Kraken2 assignments |
+| `save_kraken_unassigned` | `--save_kraken_unassigned` | `false` | save Kraken2 unassigned reads |
+| `sylph_db` | `--sylph_db` | (empty) | sylph database path (single path; comma-separated lists not supported) |
+| `sylph_taxonomy` | `--sylph_taxonomy` | (empty) | sylph-tax taxonomy path |
 
 ### Per-sample strandedness
 
@@ -429,19 +563,45 @@ a non-empty `config.star_index` directory is validated
   custom content feeds MultiQC from `results/multiqc/` (fail_trimmed /
   fail_mapped, strand checks, sample merge, software versions) and the
   producers' dirs (`<aligner>/deseq2_qc/`, `featurecounts/`,
-  `dupradar/multiqc/`) — see fidelity row 31 for the publishing deltas vs
+  `dupradar/multiqc/`) — see `PORTING.md` for the publishing deltas vs
   upstream. No `pipeline_info/` is produced.
+
+Additional branch outputs: UMI dedup intermediates/logs under
+`results/<aligner>/umitools/` and (for `umicollapse`) `results/<aligner>/umicollapse/`,
+with deduplicated BAMs at the canonical `results/<aligner>/<id>.markdup.sorted.bam`
+paths (transcriptome intermediates under `results/<aligner>/<id>.umi_dedup*`);
+BBSplit primary reads under `results/bbsplit/`; rRNA-filtered reads under
+`results/sortmerna/` (SortMeRNA), `results/ribodetector/` (Ribodetector) or
+`results/bowtie2_rrna/` (Bowtie2); contaminant-screening results under
+`results/contaminant_screening/`; pseudo-alignment under
+`results/{salmon,kallisto}/<id>/`; alternate aligners under
+`results/<aligner>/`.
+
+**QC checklist before interpreting results** (all summarized in the MultiQC
+report):
+
+- **Reads/trimming:** FastQC raw vs trimmed, `fq_lint`, TrimGalore reports;
+  check no unexpected samples in `fail_trimmed_samples_mqc.tsv` (default
+  `min_trimmed_reads = 10000`).
+- **Alignment:** `results/<aligner>/log/<id>.Log.final.out` unique mapping
+  rate, `samtools_stats`, and RSeQC `infer_experiment` against your declared
+  `strandedness`; check `fail_mapped_samples_mqc.tsv`.
+- **Duplicates/complexity:** Picard
+  `results/<aligner>/picard_metrics/<id>.markdup.sorted.metrics.txt`, dupRadar
+  plots, Qualimap `results/<aligner>/qualimap/<id>/`.
+- **Counts/QC:** featureCounts adjustment summary and biotype tables, DESeq2
+  PCA/sample distances/size factors; primary count deliverables are the
+  `results/<aligner>/salmon.merged.*` (or `kallisto.merged.*` / RSEM)
+  gene/transcript tables and `*.SummarizedExperiment.rds` objects.
 
 With `aligner = "bowtie2_salmon"` the alignment outputs land under
 `results/bowtie2_salmon/` (`<id>.bam`, `<id>.sorted.bam`+`.bai`,
 `<id>/quant.sf` + `salmon.merged.*` tables, `log/<id>.bowtie2.log`), and the
 Salmon quant dirs are `results/bowtie2_salmon/<id>/` with `logs/salmon_quant.log`
-— exactly the upstream `params.aligner`-based layout. Note (live on synthetic
-fixtures, engine 0.15.0): under a contiguous aligner the ~30% spliced fixture
-reads map clipped and their positional collisions dominate dupRadar's density
-plot — `duprateExpDensPlot` dies with a NaN bandwidth, upstream script
-unchanged. Alignment, Salmon quant and DESeq2 all pass; the dupRadar density
-plot needs real-library data. With
+— exactly the upstream `params.aligner`-based layout. The shipped fixtures are
+deliberately tiny and illustrative only: spliced fixture reads can map clipped
+under a contiguous aligner such as Bowtie2, so do not interpret dupRadar/QC
+plots from fixture runs as library quality. With
 `pseudo_aligner = "salmon"` the quant dirs are `results/salmon/<id>/` and the
 quant rules also publish `results/salmon/<id>_meta_info.json` and
 `results/salmon/<id>_lib_format_counts.json` (same copies as alignment mode).
@@ -450,110 +610,103 @@ With
 (`abundance.tsv`, `abundance.h5`, `run_info.json`, `kallisto_quant.log`) and
 the merged tables/SE RDS are named `kallisto.merged.*` / `kallisto.*.rds`.
 
-## Source
+## Supported branches and known limitations
 
-Upstream: [`nf-core/rnaseq`](https://github.com/nf-core/rnaseq) @ `3.28.0`
-(commit `f24c6c0e9469d04975d87c3a8bf9020800978782`), licensed MIT. Created
-2026-08-15; this workflow may lag behind upstream releases. See `NOTICE.md`
-for upstream attribution and the licensing of copied files.
+The default path follows upstream nf-core/rnaseq 3.28.0 (`star_salmon`,
+TrimGalore, Salmon alignment-mode quantification, tximport/SummarizedExperiment,
+StringTie, featureCounts, RSeQC/dupRadar/Qualimap, DESeq2 QC, bigWig, MultiQC).
+Every tool version is pinned to its upstream conda version, and default-path
+commands follow the upstream modules with the explicit deviations documented
+in [`PORTING.md`](PORTING.md) — e.g. STAR adds `--limitBAMsortRAM`, Salmon adds
+`--no-version-check`, and JVM heaps scale with each rule's memory rather than
+being hardcoded.
 
-## Fidelity
+| branch / key | status | notes |
+|---|---|---|
+| default `star_salmon` | supported | FastQC, fq lint, TrimGalore, STAR, Salmon alignment-mode, tximport + SummarizedExperiment, StringTie, featureCounts, RSeQC/dupRadar/Qualimap/DESeq2 QC, bigWig, MultiQC |
+| `aligner = star_rsem` | supported | RSEM `--alignments` mode; `.stat` MultiQC contributor |
+| `aligner = hisat2` | supported | HISAT2 index builder requests 12 CPUs / 200 GB |
+| `aligner = bowtie2_salmon` | supported | Bowtie2 to transcriptome + Salmon on orig_bam; fixture QC plots are illustrative only |
+| `pseudo_aligner = salmon` / `kallisto` | supported | quant under `results/<pseudo_aligner>/<sample>/`; shared tx2gene/tximport/SE/DESeq2 |
+| `with_umi = true` | supported | UMI-tools or UMICollapse dedup (genome + transcriptome chains); UMICollapse requests 12 CPUs / 200 GB |
+| `remove_ribo_rna = true` | supported | `sortmerna`, `bowtie2` or `ribodetector` (CPU) rRNA removal; `sortmerna`/`bowtie2` need a local `ribo_database_manifest` (see Requirements) |
+| `skip_bbsplit = false` | supported | BBSplit genome filtering |
+| `contaminant_screening` | supported | `kraken2`, `kraken2_bracken` or `sylph` (needs user-provided DBs; `trimmed` input only) |
+| `metadata_file` strandedness column | supported | per-sample `forward`/`reverse`/`unstranded`; `auto` falls back to `config.strandedness` (no `--libType A` inference) |
 
-Commands mirror the upstream modules byte-for-byte under default parameters
-(flag-for-flag, including upstream quirks such as `samtools stats` receiving
-the `.bai` as a positional argument and RSeQC's stdout redirections). Upstream
-process labels are reproduced as `[rules.resources]`. Every tool is pinned to
-the exact upstream conda version (see `envs/`).
+Known limitations and deviations:
 
-Known, documented deviations:
+- `strandedness` defaults to `unstranded` instead of upstream per-sample
+  inference; set it explicitly for stranded libraries.
+- `umi_discard_read` supports only `0`; values `1`/`2` fail closed.
+- `contaminant_screening_input` supports only `trimmed`; upstream `unmapped`
+  fails closed.
+- `--use_gpu_ribodetector` is not ported (always `ribodetector_cpu`).
+- `save_trimmed` / `save_align_intermeds` / `save_merged_fastq` are accepted
+  for parity; intermediates are kept under `results/` regardless.
+- `pipeline_info/` is not produced; MultiQC custom content is published under
+  `results/multiqc/` instead.
 
-| # | upstream (3.28.0) | port | reason |
-|---|---|---|---|
-| 1 | Per-sample strandedness from the samplesheet (`auto` supported) | Ported via a `[workflow] metadata_file` `strandedness` column: `forward` / `reverse` / `unstranded` resolve per sample, empty / `auto` / missing cells fall back to `config.strandedness`, bigWig FW/REV rules prune per sample at plan time; `strandedness_meta` passes the same resolved values to the MultiQC strand check and the wrapper accepts global/per-sample `auto` | `auto` resolves to the pipeline-level value instead of a Salmon `--libType A` inference run; an unresolved global `auto`/empty uses the unstranded else-branch; runs without a `metadata_file` keep the previous single-config behavior |
-| 2 | `PREPARE_GENOME` derives the reference artifacts (gene_bed via EAUTILS_GTF2BED, chrom_sizes via SAMTOOLS_FAIDX, transcript_fasta via RSEM_PREPAREREFERENCE) and builds the branch indexes (STAR / HISAT2 / RSEM / Salmon) | The artifact derivations are ported as `prepare_genome::gene_bed` / `chrom_sizes` / `transcript_fasta` builder rules (empty config key = derive from fasta + gtf like upstream; non-empty key = the user path is symlinked in); the index builders: STAR (`prepare_genome::star_index`) / HISAT2 / RSEM / Salmon / Bowtie2 / Kallisto all via when-gated builder rules consuming the configured reference artifacts | The GTF preprocessing chain is ported (CUSTOM_GTFFILTER with the upstream `filter_gtf_needed` gate, gffread GFF→GTF, additional_fasta transgenes, GENCODE preprocessing, `.gz` references — see `modules/prepare_genome.oxoflow`); fasta and gtf remain required inputs; user-supplied `bbsplit_index` / `sortmerna_index` paths are staged into the canonical dir like upstream `UNTAR_BBSPLIT_INDEX` / `UNTAR_SORTMERNA_INDEX` (`.tar.gz`/`.tgz`/`.tar` archives untarred, directories symlinked) |
-| 3 | Non-default branches: `star_rsem`, `hisat2`, `bowtie2_salmon`, `--with_umi`, `--pseudo_aligner salmon`, `--pseudo_aligner kallisto` | Ported — see rows 16-27 for their deviations | RSEM runs in `--alignments` mode in every RSEM path, exactly like upstream (the nf-core `as_quantification` mode never existed in the rnaseq pipeline) |
-| 4 | SALMON_QUANT (alignment mode) + CUSTOM_TX2GENE + TXIMETA_TXIMPORT + SUMMARIZEDEXPERIMENT_* — the default-path quantification chain | Ported as `quantification::salmon_quant` / `tx2gene` / `tximport` / `summarizedexperiment` | The upstream 4-process chain is mirrored as 4 rules; tx2gene runs on the first sample's quant dir (upstream `.first()`) and honors `gtf_group_features` / `gtf_extra_attributes`; the SE process runs twice (gene + transcript) inside one rule with the upstream `--assay_names` values and matching upstream matrix-file order (counts, counts_length_scaled, counts_scaled, lengths, tpm for genes; counts, lengths, tpm for transcripts), passing `tx2gene_augmented.tsv` to the transcript SE as upstream does and publishing both `*.R_sessionInfo.log` files; Salmon quant rules publish the `<id>_meta_info.json` / `<id>_lib_format_counts.json` copies declared by the upstream module |
-| 5 | `min_trimmed_reads` gate drops failing samples from the downstream chain | Ported chain-wide: `fastq_qc::trimmed_read_gate` counts each sample's trimmed R2 FASTQ once into `logs/trim_gate/{sample}.pass` (4-line records; `1` when `reads >= config.min_trimmed_reads`, upstream's drop threshold; `skip_trimming=true` writes `1`). All 119 post-trim per-sample rules declare the marker input and gate `when` on `regex_extract(..., '([01])', 1) == 1` (including the `fastqc_filtered_*` variants, now at upstream's post-trim drop point instead of a second post-filter count); `tximport`/`tximport_rsem`/`tximport_pseudo`/`rsem_merge_counts` skip marker-0 quant inputs and fail closed on missing markers, missing passing-sample outputs, or zero passing samples (all samples dropped) before invoking R/paste, clearing stale declared outputs and leaving no partial matrices; `stage_multiqc.sh` skips post-trim contributors for dropped samples (raw/trim QC and fail_trimmed table still included) and `multiqc_custom_content.py` excludes their alignment/strand rows | Faithful to upstream 3.28's `FASTQ_FASTQC_UMITOOLS_TRIMGALORE` `ch_trim_reads` filter: low-read samples are trimmed and listed in `fail_trimmed_samples_mqc.tsv` but excluded from filtration/alignment/quantification/counts/DESeq2; the fail_trimmed TSV keeps the upstream `n <= threshold` listing quirk (a sample exactly at the threshold passes the drop but is still listed). Executed two-sample low-read engine test + numeric matrix/DESeq2 assertions and mutations cover the drop, the skip_trimming bypass, and all-samples-dropped fail-closed behavior for every aggregation rule/shell path (including guard-removal mutations that reproduce the cryptic R `length(files) > 0` failure and an engine rerun at the default 10000 threshold) |
-| 6 | `skip_trimming` / `skip_markduplicates` rewire the downstream inputs (QC runs on raw / sorted BAM) | `trim_skip_passthrough(_umi)` links raw/UMI-extracted reads at the canonical trimmed-read paths and `markdup_skip_passthrough` links the sorted BAM + index at the canonical markdup paths (exclusive twins; no trim FastQC/reports, no Picard metrics/markdup stats, no trim-count filter) | Restores upstream skip semantics while keeping static downstream paths; downstream QC/MultiQC see the same artifacts as upstream (skip wiring covered by executed tests + mutations) |
-| 7 | `save_trimmed` / `save_align_intermeds` control publication; intermediates live in workdir | Trimmed FASTQs and intermediate BAMs are always kept at `results/` paths (they double as run checkpoints) | oxo-flow re-executes from declared outputs |
-| 8 | RSeQC PDFs are published upstream: `*.pdf` outputs of RSEQC_JUNCTIONANNOTATION (`splice_events.pdf`, `splice_junction.pdf`), RSEQC_JUNCTIONSATURATION (`junctionSaturation_plot.pdf`), read_duplication and inner_distance — plus two zero-byte touch placeholders (`junction.pdf`, `events.pdf`) | The same PDFs are kept under `junction_annotation/pdf/`, `junction_saturation/pdf/`, `read_duplication/pdf/`, `inner_distance/pdf/` with `<id>.`-prefixed tool-native names (e.g. `<id>.splice_events.pdf`); the zero-byte `junction.pdf` / `events.pdf` touch placeholders are not produced. `junction_annotation` also publishes `bed/<id>.junction.Interact.bed` (upstream `interact_bed` emit) | Layout only — the published artifact set is the same; the touch placeholders are upstream artifacts MultiQC ignores |
-| 9 | `BEDTOOLS_GENOMECOV_FW/REV` swap their prefixes between forward and reverse libraries | `genomecov_fw` always emits `<id>.forward` (strand `+`), `genomecov_rev` always `<id>.reverse` (strand `-`) | With pipeline-level strandedness both rules never run together; the published artifact set is identical |
-| 10 | `workflow_summary_mqc.yaml` and `methods_description_mqc.yaml` MultiQC sections (Nextflow-param rendered) | Generated by `scripts/multiqc_custom_content.py` (`workflow_summary_mqc.yaml`, `methods_description_mqc.yaml`) | `paramsSummaryMap` runs only over params passed as `--config` CLI flags plus hardcoded port options (`strandedness`, `reads_dir`); Core group shows the engine version / command instead of Nextflow runtime info |
-| 11 | Merged-mode software versions are runtime-collated from per-process `versions.yml` | Static `nf_core_rnaseq_software_mqc_versions.yml` pinned to the env versions | Tools are pinned in `envs/*.yaml`; there are no per-process version captures in oxo-flow |
-| 12 | `CUSTOM_MULTIQCCUSTOMBIOTYPE` supports `--max_biotypes` via `ext.args` | Fixed at the upstream default `100` | The upstream pipeline never sets it |
-| 13 | STRINGTIE_STRINGTIE (default path, runs on the markdup BAM with `-G gtf -e`) | Ported as `quantification::stringtie` (`--fr`/`--rf` from strandedness like upstream; gated on `!skip_stringtie && !skip_alignment`) with per-rule scratch, stale rule-scoped output clearing, and synchronous publish | The `<id>.ballgown/` directory is moved into `results/` but is not declared as a rule output (upstream emits it); scratch/cleaning keeps failed or rerun attempts from leaking/reusing intermediates |
-| 14 | DESEQ2_QC (default path, runs on `salmon.merged.gene_counts_length_scaled.tsv` with `--id_col 1 --sample_suffix '' --count_col 3`, `--vst TRUE` by default) | Ported as `quantification::deseq2_qc` with the upstream header sed (label `star_salmon`); the upstream script is adapted (same statistics/plotting path) to keep every declared output satisfiable on degenerate matrices: `deseq2.qc.status` marks `skipped`, PCA/distance tables are header-only, the PDF states the skip reason, and MultiQC staging omits the DESeq2 section (upstream's module marks those outputs optional and emits no files) | Blind design (`design=~1`, as upstream), with the upstream sample-name group decomposition (Group1/Group2 coldata columns split on `_` when the sample names decompose consistently); the `star_salmon.*_mqc.tsv` tables are kept in `results/` (upstream feeds them to MultiQC without publishing). `skip_deseq2_qc=true` / `skip_quantification_merge=true` / `skip_qc=true` still leave the MultiQC rule running because its DESeq2 tables are `expand_inputs` gather channels; staging skips them as optional with a warning (row 35) and the report renders without the DESeq2 section |
-| 15 | UMI extraction (`umitools`), BBSplit, SortMeRNA/Bowtie2/Ribodetector rRNA removal | Ported as when-gated rules (off by default, same gates as upstream: `with_umi` / `!skip_bbsplit` / `remove_ribo_rna` + `ribo_removal_tool`) | The four trimmed-read variants each feed the aligners, quantification and MultiQC exactly like upstream; `cat_fastq` multi-pair read merging is ported as `fastq_qc::cat_reads` (input_groups, single-pair samples pass through byte-identically; `envs/cat_fastq.yaml` carries the upstream coreutils pins). UMI `umitools_grouping_method` and `umitools_umi_separator` are wired into UMI-tools/UMICollapse dedup; UMICollapse resolves its jar dynamically from the installed wrapper's share directory and accepts only `directional`/`adjacency`/`cluster` (other methods fail closed); `umi_discard_read` 1/2 (upstream R1/R2 read-discard option after UMI extraction) fails closed rather than silently dropping or keeping a mate. All three upstream `ribo_removal_tool` values are wired (row 29 for ribodetector) |
-| 16 | UMI transcriptome intermediates are unpublished Nextflow work-dir files (`{id}.bam`, `{id}.sorted.bam`, `{id}.filtered.bam` from `bam_dedup_umi`'s SAMTOOLS_SORT / UMITOOLS_PREPAREFORRSEM) | Stable canonical names: `{sample}.transcriptome.sorted.bam` → `{sample}.umi_dedup.transcriptome.sorted.bam` → `{sample}.umi_dedup.transcriptome.bam` → `{sample}.umi_dedup.transcriptome.filtered.bam` | oxo-flow has no work dirs; every intermediate is a declared output. Published names are unchanged upstream (logs, stats, prepared BAM) |
-| 17 | UMI dedup outputs are tool-specific upstream (`{prefix}.dedup.bam` from UMITOOLS_DEDUP, `{prefix}.UMICollapse.bam` from UMICOLLAPSE) | All four umitools variants and the umicollapse variant write the shared path `{sample}.markdup.sorted.bam` (exclusive when-gates; downstream rules resolve one path) | Duplicate-output exclusive-gate idiom — same published artifact set per config; the `.log` / `_UMICollapse.log` logs keep their tool-specific names |
-| 18 | Transcriptome-side BAM stats (`samtools_stats` for `{prefix}.umi_dedup.transcriptome.sorted.bam`) | Only the dedup-side stats are ported (`{aligner}/samtools_stats/{sample}.umi_dedup.transcriptome.sorted.bam.{stats,flagstat,idxstats}`); the coordinate-sorted index + sort-side stats are not | Sort-side stats and the index are unpublished upstream unless `--save_umi_intermeds`; dedup-side stats publish unconditionally. MultiQC excludes the transcriptome stats upstream too (`bam_dedup_umi` never mixes them into `multiqc_files`) — the port mirrors that |
-| 19 | `RSEM_PREPAREREFERENCE` emits `transcripts.fa` next to the index | The `rsem_index` builder does not emit it; the separate `prepare_genome::transcript_fasta` builder derives `reference/transcripts.fa` for the Salmon / bowtie2 / pseudo-alignment consumers (gated off the star_rsem branch) | Nothing in the RSEM chain consumes `transcripts.fa`; the align-mode RSEM input is the toTranscriptome BAM |
-| 20 | `STAR_ALIGN` passes no `--limitBAMsortRAM` | The port adds `--limitBAMsortRAM $(( effective_memory_mb * 1000000 ))` | Without it STAR's 50 GB default sort-RAM cap can fail on small hosts; the value is derived from the rule's memory like every other engine resource |
-| 21 | `HISAT2_EXTRACTSPLICESITES` names the splice-site file after the GTF (`{gtf.baseName}.splice_sites.txt`) | Fixed canonical path `reference/genes.splice_sites.txt` | The port's hisat2 index builder and align rules consume it; the align command's `--rna-strandness` is rendered via a shell branch (FR forward / RF reverse / omitted unstranded — same values as the upstream `meta.strandedness` branch) |
-| 22 | `SALMON_QUANT` (alignment mode) runs without `--no-version-check` | The port adds `--no-version-check` | Pre-existing port-wide deviation kept for consistency across all salmon quant rules (bam / umi / pseudo) |
-| 23 | RSEM tximport reads the flat per-sample `*.isoforms.results` files; `DESEQ2_QC_RSEM` passes `--id_col 1 --sample_suffix '' --count_col 3` via the rsem deseq2 config | `tx2gene_rsem` stages the first sample's `isoforms.results` in a private `mktemp` scratch dir, clears stale outputs, and fails closed if that input is missing or empty (same first-sample semantics as the salmon tx2gene); `deseq2_qc_rsem` passes the three args explicitly | The args equal the port script defaults but are passed explicitly for parity; the private flat staging preserves the upstream first-sample `.first()` semantics without a shared cwd `qfirst` directory |
-| 24 | `bowtie2_salmon` aligner: `BOWTIE2_ALIGN` (sort_bam=false → `samtools view` keeps the query-grouped orig_bam) → `BAM_SORT_STATS_SAMTOOLS` → `QUANTIFY_BAM_SALMON` on the orig_bam; the BAM-chain prefix is hardcoded `salmon.merged` | Ported as `alignment::bowtie2_index` + `bowtie2_align` (+3 read-source variants) + `samtools_sort_bowtie2`; `quantification::salmon_quant_bowtie2` quantifies the orig_bam (`-t transcript_fasta -a orig_bam`); tx2gene/tximport/SE/DESeq2 share the star_salmon rules via widened when-gates | The upstream `salmon.merged` prefix quirk is preserved (quantify_bam_salmon.config hardcodes it for both aligners); the UMI transcriptome chain (`bam_sort_transcriptome_bowtie2` → dedup → `salmon_quant_umi`) mirrors the STAR chain; the MultiQC fail_mapped table uses upstream 3.28's `aligner_display_name` column — `Bowtie2 overall alignment rate (%)` for bowtie2_salmon (and `STAR uniquely mapped reads (%)` for STAR), with the percent parsed from `{id}.bowtie2.log` ("N% overall alignment rate") — matching upstream rather than the older hardcoded STAR header |
-| 25 | `kallisto` pseudo-aligner: `KALLISTO_INDEX` (`kallisto index -k 31 -i kallisto tx.fa`, process_medium) + `KALLISTO_QUANT` (process_high, `--gtf`, `--fr/--rf-stranded` from strandedness, `2> >(tee log)`) | Ported as `quantification::kallisto_index` + `kallisto_quant_pseudo` (+4 read-source variants) reusing the salmon pseudo branch's when gates; each quant rule runs in per-rule scratch, clears rule-scoped outputs at start, and writes the log synchronously before publishing; tx2gene/tximport/SE/DESeq2 pseudo rules are shared via widened when-gates with the tool label (`--quant-type`, MultiQC `KALLISTO DESeq2 ...` labels) | The port scripts (tx2gene.py / tximport.r) already handle kallisto (`abundance.tsv`, `dropInfReps=TRUE`); `-k` comes from `config.pseudo_aligner_kmer_size` (upstream default 31); extra_kallisto_quant_args stays at the upstream default (null); synchronous scratch logging avoids the upstream tee-append race on reruns |
-| 26 | `KALLISTO_QUANT` logs: upstream publishes the work-dir `{prefix}.log` (the `.run_info.json` and `.log` copies are unpublished, saveAs null) and feeds MultiQC from the work dir | The port declares `{pseudo_aligner}/<id>/kallisto_quant.log` as a rule output and stages it into MultiQC as `<id>.kallisto_quant.log` | oxo-flow has no work dirs, so the log must be a declared output to reach MultiQC; the MultiQC kallisto module matches by content ("[quant] finding pseudoalignments for the reads"), so the per-sample rename is safe |
-| 27 | `DESEQ2_QC_PSEUDO` MultiQC labels come from `params.pseudo_aligner` (SALMON / KALLISTO) | The port derives the label from `config.pseudo_aligner` at render time (`tr [:lower:] [:upper:]`) | Config-derived label — same value as upstream's param-derived label |
-| 28 | `PREPARE_GENOME` output (transgenes from `additional_fasta` included) feeds `STAR_GENOMEGENERATE`, so the upstream STAR index contains the transgene sequences | `prepare_genome::star_index` is a when-gated builder rule consuming `results/reference/genome.fa` + `gtf.processed.gtf` (transgenes included), so the STAR index follows the configured `fasta`/`gtf`; a user-supplied `config.star_index` directory is validated (`SAindex`) and staged instead, and the output-less `prepare_genome::star_index_path_guard` rejects a source that resolves to or overlaps the declared output path before any cleanup | Resolved in this audit: the earlier pre-DAG `[[references]]` builder used hardcoded fixture paths and could not see processed transgenes; moving it into the reference-rule chain fixes both the config-path and transgene deviations and clears stale/missing outputs fail-closed. The sentinel/ownership guard prevents `rm -rf` of a supplied index that aliases the output path |
-| 29 | `RIBODETECTOR` rRNA removal (`--ribo_removal_tool ribodetector`): `SEQKIT_STATS` on the filtered reads derives the read length (`getReadLengthFromSeqkitStats`: mean of `avg_len` rounded, fallback 100), then `ribodetector_cpu` filters both reads (`-l <len> -t <cpus>`), process_medium 6/36G, conda `bioconda::ribodetector=0.3.3` (no openjdk — the CPU binary embeds its runtime) | Ported as `fastq_qc::seqkit_stats` (+`_bbsplit`) + `fastq_qc::ribodetector` (+`_bbsplit`) with the same awk mean/round/fallback read-length derivation, published as `ribodetector/{sample}_1/_2.non_rRNA.fastq.gz` + `{sample}.log`; aligner and pseudo-quantification read the ribodetector outputs via the `_ribodetector` twins (STAR ×2, HISAT2, Bowtie2, Salmon pseudo, Kallisto pseudo); `fq_lint_rrna_ribodetector` + `fastqc_filtered_ribodetector` mirror the other rRNA branches' QC | The GPU flag is dropped: upstream `--use_gpu_ribodetector` switches to the `ribodetector` binary + GPU accelerator profile; the port always runs `ribodetector_cpu` (no GPU resources in oxo-flow) — the config comment documents the divergence. Unlike SortMeRNA/Bowtie2, ribodetector is ML-based and reference-free, so `rrna_fastas` / `sortmerna_index` / `bowtie2_rrna_index` are not read on this branch (the `rrna_fastas_prepare` gate stays `sortmerna \|\| bowtie2` like upstream) |
-| 30 | Contaminant screening (`--contaminant_screening kraken2 \| kraken2_bracken \| sylph`, gated on `!params.skip_qc`): Kraken2 2.1.6 (`--confidence 0.05 --minimum-hit-groups 3` + `--gzip-compressed --paired --report`), Bracken 3.1 (`-d -i -o` on the report), Sylph 0.9.0 (`profile -c 100 -u`), sylph-tax 1.2.0 (`taxprof <profiles> -t <taxonomy>`, output `.sylphmpa`) | Ported as `contaminant::kraken2` / `contaminant::bracken` / `contaminant::sylph_profile` / `contaminant::sylphtax_taxprof` (module `modules/contaminant_screening.oxoflow`, gated on `config.contaminant_screening && !config.skip_qc` like upstream, published under `contaminant_screening/`); kraken DBs, sylph DB and taxonomy config are user-provided via `config.kraken_db` / `config.sylph_db` / `config.sylph_taxonomy` (fail-style like the GTDB/geNomad conventions — the engine cannot download them mid-run) | Two divergences: `contaminant_screening_input` is fixed to `trimmed` (upstream default `unmapped` reads STAR's `Unmapped.out` reads, which the port's star_align rules do not emit; any non-`trimmed` value fails closed); a comma-separated `sylph_db` list is not supported (the port takes the whole value as one DB path) — both recorded in the config comments and Not ported. `save_kraken_assignments`/`save_kraken_unassigned` write into the Kraken2 results directory; paired FASTQ inputs are passed with `--paired` like upstream |
-| 31 | `pipeline_info/` published (runtime-collated software versions + report); MultiQC custom content (`fail_trimmed` / `fail_mapped`, strand checks, deseq2 pca/dists, biotype, dupradar) is fed to MultiQC unpublished; no `reference/` or `read_merging/` top-level dirs | No `pipeline_info/` — the software-versions YAML publishes as `multiqc/nf_core_rnaseq_software_mqc_versions.yml` and feeds MultiQC from there (row 11 covers the collation gap); mqc custom content publishes to `results/multiqc/` (top level) and the producing rule's dir (`<aligner>/deseq2_qc/`, `featurecounts/`, `dupradar/multiqc/`); port-only top-level `reference/` (canonical reference chain) and `read_merging/` (CAT_FASTQ merges), `*.R_sessionInfo.log` files published next to their producers | oxo-flow re-executes from declared outputs, so every artifact MultiQC consumes stays published (rows 7/16 rationale); `pipeline_info` equivalents live next to the MultiQC inputs |
-| 32 | 3.28.0 module environments add dependencies the ported rules never invoke (tag-file verified): `pigz=2.8` (`modules/nf-core/bbmap/bbsplit/environment.yml`), `conda-forge::pigz=2.8` (`modules/nf-core/bowtie2/align/environment.yml`), `coreutils=9.5` + `pigz=2.8` (`modules/nf-core/kraken2/kraken2/environment.yml`), `conda-forge::jq=1.8.2` (`modules/nf-core/tximeta/tximport/environment.yml`), the umitools py stack `future=0.18.3 / matplotlib=3.8.2 / numpy=1.26.4 / pandas=2.2.0 / pybktree=1.1 / python=3.9.18 / regex=2023.12.25 / scipy=1.12.0` (`modules/nf-core/umitools/dedup/environment.yml`) | None present in port `envs/` (grep-verified absent) | Ported rule commands never shell those binaries; carrying them would grow conda-solver surface without fidelity gain. Separately: the merged `envs/python.yaml` (cat_additional_fasta + gtffilter) follows the newer gtffilter pin `conda-forge::python=3.14.5` (tag catadditionalfasta stays 3.12.2; merged env is stdlib-only), the `envs/cat_fastq.yaml` environment was added with the upstream CAT_FASTQ pins (`coreutils=9.5 grep=3.11 gzip=1.13 lbzip2=2.5 sed=4.8 tar=1.34`) so `cat_reads` and the skip passthrough rules no longer use the system environment, and the `python=3.12.12` / `rich` entries in `envs/multiqc.yaml` are port-carried additions, not tag-sourced |
-| 33 | 3.28.0 adds `conf/containers_{docker,singularity_oras,singularity_https,conda_lock_files}_{amd64,arm64}.config` profile wiring, reworks `.github` CI, and deletes `bin/fastq_dir_to_samplesheet.py` | Not ported — no oxo-flow expression | Container addressing is engine-level (`[rules.container]`) in oxo-flow, with no per-arch profile configs; cohorts come from `[[sample_groups]]`, so the samplesheet generator has no port entrypoint; the upstream `.github` surface is Nextflow-CI-specific |
-| 34 | `PICARD_MARKDUPLICATES` and `QUALIMAP_RNASEQ` hardcode the 36G-label JVM heap (`-Xmx29491m` / `--java-mem-size=29491M`); `BBMAP_BBSPLIT` (`-Xmx58982M`) and `UMICOLLAPSE` (`-Xmx184320M`) likewise use fixed heaps | All four derive the heap from the rule's effective memory (clamped to the machine/cgroup): Picard uses 100% of `{effective_memory_mb}` (36864M at 36G — the port's existing behavior, higher than the upstream 80% heap); Qualimap and BBSplit use 80%; UMICollapse uses 90%. On declared budgets Qualimap/BBSplit/UMICollapse reproduce the upstream heaps (29491M for 36G, 58982M for 72G, 184320M for 200G); on a smaller host every heap scales down. | Sizes JVM rules to the cgroup/machine-clamped memory instead of assuming a 36G+/72G+/200G+ node, while leaving JVM overhead headroom and preserving the upstream heaps for Qualimap/BBSplit/UMICollapse on declared-budget nodes |
-| 35 | MultiQC merged mode receives a channel of contributors; inactive branches simply contribute no files | Shared `multiqc`/`multiqc_pseudo` staging (`scripts/stage_multiqc.sh`) fails closed on required/core contributors and skips missing/inactive optional/conditional contributors with an explicit warning; `.stat` is RSEM-only (required for `aligner=star_rsem`, optional otherwise), UMI-tools logs/stats are conditional on `with_umi`/`umi_dedup_tool`, aligner-specific logs/Salmon `quant.sf` and pseudo-alignment quant/kallisto logs are selected by aligner/pseudo-aligner, `fq_lint/raw` is required when `skip_linting=false` while `fq_lint/trimmed` is optional when `skip_linting=true` or `skip_trimming=true` (matching the `fq_lint_trimmed` gate), and DESeq2 tables are optional when `skip_qc`/`skip_deseq2_qc`/`skip_quantification_merge`, when `deseq2.qc.status` marks a degenerate skip, or when <2 samples. In the `multiqc`/`multiqc_pseudo` rule declarations the DESeq2 tables are `expand_inputs` gather channels rather than HARD `input`, so a skipped DESeq2 producer no longer prunes the whole MultiQC consumer in the engine's dead-node propagation. Staged core files are validated non-empty before MultiQC and the report html/data/plots are validated after; RSeQC junction_saturation plot scripts with a zero saturation denominator are skipped with a warning (MultiQC 1.35 ZeroDivisionError guard) so the remaining RSeQC sections still render; publishing removes stale declared report outputs (html/data/plots, including nested debris from prior failed publishes) before moving fresh files, making `--rerun` idempotent. | Restores upstream channel semantics that the port's shared input list flattened; avoids strict-mode `cp` failures on absent conditional inputs while still catching genuinely missing core outputs. `tximport_pseudo` likewise filters to the active quant file type (`quant.sf` for salmon, `abundance.tsv` for kallisto) instead of copying a missing alternate |
+See [`PORTING.md`](PORTING.md) for the detailed rule-by-rule porting notes and
+per-rule deviations.
 
 ## Not ported (metadata `excluded`)
 
-`auto` strandedness inference without a `[workflow] metadata_file` column
-(with the column, `auto` / empty values fall back to `config.strandedness` —
-no Salmon `--libType A` inference run). `umi_discard_read` values 1/2
-(upstream's R1/R2 read-discard option after UMI extraction) fail closed;
-the port is paired-end only and does not drop a mate. The
-`--use_gpu_ribodetector` flag is dropped: the port always runs
-`ribodetector_cpu` (see fidelity row 29).
-User-supplied `bbsplit_index` / `sortmerna_index` bundles are staged like
-upstream (`.tar.gz`/`.tgz`/`.tar` archives untarred into the canonical dir,
-plain directories symlinked; gtf, gff, fasta, additional_fasta and
-transcript_fasta accept plain or `.gz` paths). The contaminant-screening
-`unmapped` input mode is not ported and any non-`trimmed` value fails closed
-(see fidelity row 30).
+- `auto` strandedness inference without a `[workflow] metadata_file` column
+  (`auto`/empty cells fall back to `config.strandedness`; no Salmon
+  `--libType A` inference run).
+- `umi_discard_read` values `1`/`2` (upstream R1/R2 read-discard option after
+  UMI extraction); this paired-end port fails closed instead of dropping a mate.
+- `--use_gpu_ribodetector` (the port always runs `ribodetector_cpu`).
+- `contaminant_screening_input = unmapped` (upstream STAR `Unmapped.out` reads;
+  the port supports `trimmed` and fails closed on other values).
+
+## Common errors
+
+| symptom | likely cause | fix |
+|---|---|---|
+| `EnvironmentLocationNotFound` / conda error | conda/mamba not installed, env missing/not pre-staged, or env build interrupted | install conda or mamba; run `oxo-flow env check main.oxoflow` to check backend/specs (it does not verify built envs); re-run to let oxo-flow create the content-addressed env, or pre-stage it with the correct `<spec-name>-<hash8>` name (see Requirements) |
+| no samples found / empty plan | sample names do not match `reads_dir/<sample>_R{1,2}.fastq.gz` or samplesheet | make FASTQ basenames match the `--samples` names; check sample names in `samples.tsv` |
+| `resource budget too small` | `--max-threads` / `--max-memory` below the largest rule | raise caps (default branch: 12 threads / 73728 MB; UMI UMICollapse or HISAT2 index: 204800 MB) |
+| all samples listed in `fail_trimmed_samples_mqc.tsv`, run fails before quantification | every sample has fewer trimmed reads than `min_trimmed_reads` (default 10000; shipped fixtures have 1200) | lower `min_trimmed_reads` for shallow libraries/fixtures, or fix input depth |
+| strand-specific QC/bigWigs look wrong | `strandedness` left at default `unstranded` | set `strandedness=forward\|reverse` or add a per-sample `strandedness` column in `metadata_file` |
+| `metadata_file` override ignored | key passed as CLI `KEY=VALUE` | put `metadata_file = "meta.tsv"` in `[workflow]` (not a CLI override) |
+| GENCODE biotype counts wrong or missing gene type | `gencode` not enabled | set `gencode=true` for GENCODE/Ensembl annotations |
+| MultiQC/MultiQC custom content missing a section | optional/conditional contributor skipped by design | check the staging warnings; for DESeq2 also check `deseq2.qc.status` (degenerate matrices are skipped) |
 
 ## Test
 
 ```bash
-bash test/run.sh
+bash test/run.sh                 # full suite (default)
+bash test/run.sh core            # or a named shard; see below
+bash test/run.sh all
 ```
 
-Runs `validate` + `lint` + `dry-run` (plus DAG-ordering and wildcard-expansion
-regression checks) against the default fixture config, then the offline
-executed suites: environment-pin + container audit, DESeq2 degenerate-input
-and SummarizedExperiment assay-mapping tests (base R with deterministic stub
-packages), STAR index builder shell tests, skip_trimming / skip_markduplicates
-passthrough + gate-matrix tests (including real-engine marker-boundary
-checks for the shared trim_gate gate and rendered MultiQC-shell staging),
-the chain-wide min_trimmed_reads gate (marker-rule/static contract, `trim_gate.py`
-unit boundary, an executed target-scoped engine run with boundary stubs on a
-1200-read S1 + 5-read S2 cohort asserting S2 is excluded from alignment,
-Salmon, tximport counts and DESeq2 plus skip_trimming bypass and gate-removal
-mutations, an all-dropped engine rerun at the default 10000 threshold asserting
-a clear fail-closed error with no stale tximport outputs or cryptic R failure,
-executed MultiQC custom-content dropped-sample / fail_trimmed /
-fail_mapped / strand checks with mutation probes, and executed
-`tximport` / `rsem_merge_counts` / `tximport_rsem` / `tximport_pseudo`
-marker-filter shells with dropped-marker skip, missing-marker and
-missing-passing-file fail-closed cases, all-samples-dropped fail-closed cases
-with stale-output/scratch assertions, and guard-removal mutations reproducing
-the cryptic R failure), MultiQC staging tests across skip flags
-(including omitted `--samples` and dropped-sample pre/post-trim staging with
-mutation probes), UMI/contaminant/paired Kraken2/tx2gene_rsem/HISAT2/MultiQC
-branch checks, fail-closed helper-script tests, and mutation self-tests; exits
-non-zero on any failure. CI pins
-oxo-flow v0.38.0 (`x86_64-unknown-linux-gnu` release asset, SHA-256 verified)
-and installs base R for the offline stub-package tests. The offline suite
-needs `bash`, `python3` (>=3.11 for `tomllib`), `Rscript`/`R CMD INSTALL`,
+The suite runs `validate`, `lint`, `dry-run` and `debug` against the default
+fixture config, then the offline executed tests: environment-spec integrity,
+STAR index builder shells, `skip_trimming` / `skip_markduplicates` passthrough
+and gate matrix, the chain-wide `min_trimmed_reads` drop gate (including an
+executed target-scoped engine run with deterministic boundary stubs and
+all-samples-dropped fail-closed checks), MultiQC staging across skip flags,
+UMI/contaminant/paired-Kraken2/tx2gene_rsem/HISAT2/MultiQC branch checks,
+DESeq2 degenerate-input and SummarizedExperiment assay-mapping tests (base R
+with deterministic stub packages), fail-closed helper-script tests, Markdown
+table integrity checks, and failure-injection/regression checks; it exits
+non-zero on any failure.
+
+**Non-destructive:** before cleaning the tree, `test/run.sh` backs up any
+existing `results/`, `.oxo-flow/` and `logs/` to a sibling backup directory and
+restores them on exit (including on failure), so it is safe to run in a
+checkout containing real outputs. Restoration is fail-closed: if any path
+cannot be removed or restored (for example an unwritable parent or a read-only
+output subtree), the suite exits non-zero and keeps the backup directory
+intact instead of deleting it. `test/preserve_outputs_test.sh` verifies this
+backup/restore behavior (including restore-failure injection through the
+`run.sh` EXIT trap) and is run first by the suite.
+
+CI pins oxo-flow v0.38.0 (`x86_64-unknown-linux-gnu` release asset, SHA-256
+verified) and installs base R for the offline stub-package tests. The offline
+suite needs `bash`, `python3` (>=3.11 for `tomllib`), `Rscript`/`R CMD INSTALL`,
 and `perl`; it downloads no tool environments (the trim-gate test runs
 target-scoped engine dry-runs plus one target-scoped `oxo-flow run` against
 deterministic boundary stubs on PATH).
@@ -562,11 +715,18 @@ The full suite remains the default. For CI and local iteration, `test/run.sh`
 accepts named shards (`core`, `branches`, `audit-fixes`, `audit-sweep`,
 `mutation`, or `mutation-1` / `mutation-2`); `all` runs every shard in order.
 CI runs those shards as parallel `ubuntu-latest` jobs with a 45-minute per-job
-cap so the long staging sweep and mutation matrix do not time out the whole
-suite. `AUDIT_SWEEP_JOBS=N` sets the staging-sweep worker count, and
-`MUTATION_JOBS=N` (with `MUTATION_SHARD=K/N` for repeated-case sharding) runs
-mutation cases concurrently; each mutation still executes the targeted test
-section that owns its assertion.
+cap so the long staging and regression shards do not time out the whole suite.
+`AUDIT_SWEEP_JOBS=N` sets the staging-sweep worker count, and `MUTATION_JOBS=N`
+(with `MUTATION_SHARD=K/N` for repeated-case sharding) runs mutation cases
+concurrently; each case executes the targeted test section that owns its
+assertion.
+
+## Source
+
+Upstream: [`nf-core/rnaseq`](https://github.com/nf-core/rnaseq) @ `3.28.0`
+(commit `f24c6c0e9469d04975d87c3a8bf9020800978782`), licensed MIT. Created
+2026-08-15; this workflow may lag behind upstream releases. See `NOTICE.md`
+for upstream attribution and the licensing of copied files.
 
 ## License
 

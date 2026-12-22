@@ -22,14 +22,15 @@
 #   samtools_fastq_rrna    SAMTOOLS_FASTQ_BOWTIE2   (process_low: 2/12G/4h)
 #   fastqc_filtered_*      FASTQC_FILTERED          (process_low: 2/12G/4h)
 #
-# Fidelity notes:
+# Porting notes:
 # - The per-sample min_trimmed_reads gate is ported on the fastqc_filtered_*
 #   variants via reads_count on the R2 file of that variant's active
 #   filtered-read source (>= config.min_trimmed_reads). When
 #   skip_trimming=true, upstream runs no trim-count drop filter, so the QC
 #   gate is bypassed; the chain-wide per-sample drop (alignment /
-#   quantification also excluded for failing samples) is NOT ported — see
-#   README fidelity table.
+#   quantification also excluded for failing samples) is ported by
+#   fastq_qc::trimmed_read_gate and the post-trim marker when-gates — see
+#   README.md "Running on your own data".
 # - skip_trimming=true is rewired by the trim_skip_passthrough(_umi) rules:
 #   they expose raw/UMI-extracted reads at the canonical trimmed-read paths
 #   (upstream ch_trim_reads = ch_trimmer_reads when skip_trimming) so every
@@ -48,8 +49,10 @@
 #   index is staged into index_writable like upstream's input_index staging.
 # - rrna manifest entries must be LOCAL paths: upstream resolves them through
 #   Nextflow file() (which downloads URLs); the engine does not fetch. The
-#   shipped default manifest is a URL, so the rRNA branches need a local copy
-#   of the SortMeRNA database (see README fidelity table).
+#   shipped default manifest assets/rrna-db-defaults.txt contains an upstream
+#   download URL, so the reference-based rRNA branches need a local rRNA
+#   FASTA and a local manifest listing local path(s) (see README.md
+#   "Requirements" and "Gated branches: UMI, BBSplit and rRNA removal").
 
 [workflow]
 name = "fastq_qc"
@@ -604,7 +607,9 @@ conda = "envs/fq.yaml"
 # ---------------------------------------------------------------------------
 
 # GUNZIP_RRNA_FASTAS: decompress .gz manifest entries; plain entries pass
-# through. SortMeRNA's --ref rejects gzipped FASTAs, so this must run first.
+# through. Manifest entries must be local paths (URLs are not fetched); see
+# README.md "Requirements". SortMeRNA's --ref rejects gzipped FASTAs, so
+# this must run first.
 [[rules]]
 name = "rrna_fastas_prepare"
 description = "Prepare rRNA reference FASTA files from the ribo_database_manifest (nf-core GUNZIP_RRNA_FASTAS, canonical dir results/reference/rrna_fastas)"
