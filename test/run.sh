@@ -26,9 +26,13 @@ want() { [ "$SHARD" = all ] || [ "$SHARD" = "$1" ]; }
 source test/lib_preserve.sh
 cleanup_on_exit() {
   local rc=$?
-  if ! restore_outputs; then
-    echo "ERROR: test/run.sh could not restore preserved outputs; backup kept at '${OXO_PRESERVE_BACKUP:-unknown}'" >&2
-    [ "$rc" -ne 0 ] || rc=1
+  local restore_rc=0
+  restore_outputs || restore_rc=$?
+  if [ "$restore_rc" -ne 0 ]; then
+    echo "ERROR: test/run.sh cleanup could not restore all pre-existing outputs (restore rc=$restore_rc); backup retained at ${OXO_PRESERVE_BACKUP:-unknown}" >&2
+    if [ "$rc" -eq 0 ]; then
+      rc=$restore_rc
+    fi
   fi
   exit "$rc"
 }
