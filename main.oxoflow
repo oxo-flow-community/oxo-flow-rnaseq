@@ -8,7 +8,7 @@
 #   counts -> RSeQC + dupRadar + Qualimap QC -> DESeq2 QC -> bigWig tracks
 #   -> MultiQC report.
 #
-# Fidelity notes:
+# Porting notes:
 # - Commands mirror the upstream modules byte-for-byte under default params
 #   (the star_salmon aligner, trimgalore trimmer, no pseudo-alignment).
 # - Upstream process labels (cpus/memory/time) are baked into [rules.resources].
@@ -19,7 +19,7 @@
 # - Read QC / alignment / BAM QC / bigWig rules live in modules/*.oxoflow and
 #   are pulled in below via [[include]] namespaces.
 #
-# Not ported (see README fidelity table): umi_discard_read 1/2 (upstream
+# Not ported (see README.md "Not ported"): umi_discard_read 1/2 (upstream
 # R1/R2 read-discard option; this paired-end port fails closed for non-zero
 # values).
 # Ported: the chain-wide per-sample min_trimmed_reads drop
@@ -133,7 +133,7 @@ extra_fqlint_args = "--disable-validator P001"
 # upstream. skip_trimming=true and skip_markduplicates=true are wired via
 # passthrough rules (raw/UMI reads linked at the canonical trimmed paths;
 # sorted BAM + index linked at the canonical markdup paths), matching the
-# upstream skip rewires; see README fidelity row 6.
+# upstream skip rewires; see README.md "Supported branches and known limitations".
 skip_fastqc = false
 skip_linting = false
 skip_trimming = false
@@ -413,7 +413,7 @@ expand_inputs = [
     # consumer when that producer is skipped (plan-time dead-node
     # propagation); expand_inputs are gather channels, so a skipped/absent
     # DESeq2 table leaves the MultiQC rule alive and stage_multiqc.sh skips
-    # it as an optional contributor (see README fidelity row 35).
+    # it as an optional contributor (see README.md "Outputs").
     { pattern = "{config.out_dir}/{config.aligner}/deseq2_qc/{config.aligner}.pca.vals_mqc.tsv" },
     { pattern = "{config.out_dir}/{config.aligner}/deseq2_qc/{config.aligner}.sample.dists_mqc.tsv" },
     # FastQC raw + trimmed (html + zip), trimgalore reports, STAR logs,

@@ -22,7 +22,18 @@ want() { [ "$SHARD" = all ] || [ "$SHARD" = "$1" ]; }
 # rule when its complete output set already exists on disk. results/ is
 # gitignored, so leftovers from a previous live run silently flip those
 # assertions on re-runs (CI-fresh clones are unaffected) — start every suite
-# from a clean slate.
+# from a clean slate, preserving any pre-existing user outputs first.
+source test/lib_preserve.sh
+cleanup_on_exit() {
+  local rc=$?
+  restore_outputs || true
+  exit "$rc"
+}
+trap cleanup_on_exit EXIT
+preserve_outputs results .oxo-flow logs
+
+echo "==> Output preservation safety checks"
+bash test/preserve_outputs_test.sh
 rm -rf results .oxo-flow logs
 
 if want core; then
@@ -34,7 +45,7 @@ if want core; then
   echo "==> MultiQC publish: idempotent rerun and stale nested debris cleanup"
   bash test/multiqc_publish_test.sh "$OXO"
 
-  echo "==> Environment pin audit + full container sweep"
+  echo "==> Environment pin check + full container sweep"
   python3 test/env_audit.py
 
   echo "==> R scripts: deseq2 degenerate inputs, wrapper, SummarizedExperiment assay mapping"
@@ -56,12 +67,12 @@ if want branches; then
 fi
 
 if want audit-fixes; then
-  echo "==> G1 audit-fix executed tests (gencode, STAR guard, strandedness, UMI, Salmon, Kallisto, StringTie)"
+  echo "==> Regression tests (gencode, STAR guard, strandedness, UMI, Salmon, Kallisto, StringTie)"
   bash test/audit_fixes_test.sh "$OXO"
 fi
 
 if want audit-sweep; then
-  echo "==> Round-2 audit sweep: staging ownership guards, invalid strandedness, GENCODE branches, all Salmon failure copies"
+  echo "==> Staging ownership guards, invalid strandedness, GENCODE branches, all Salmon failure copies"
   bash test/audit_sweep_test.sh "$OXO"
 fi
 

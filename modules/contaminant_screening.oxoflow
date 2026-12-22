@@ -6,7 +6,7 @@
 # The port gates the whole branch on config.contaminant_screening and reads
 # the post-trim reads (contaminant_screening_input = "trimmed" — upstream
 # also supports 'unmapped', STAR's Unmapped.out reads, which the port does
-# not emit; the README fidelity table records the divergence).
+# not emit; PORTING.md records the divergence).
 # Databases are user-provided via config.kraken_db / config.sylph_db /
 # config.sylph_taxonomy (kraken/build + sylph download + sylph-tax build) —
 # the engine cannot download them mid-run, matching the port's GTDB/geNomad

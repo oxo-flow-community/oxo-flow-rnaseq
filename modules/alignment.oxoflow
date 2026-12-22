@@ -24,7 +24,7 @@
 # Upstream publish behaviour reproduced: the sorted/unsorted/intermediate BAMs
 # are only published when save_align_intermeds (or skip_markduplicates); the
 # port keeps them at results/star_salmon/ paths regardless so they act as
-# checkpoints (see README fidelity table).
+# checkpoints (see PORTING.md).
 
 [workflow]
 name = "alignment"
