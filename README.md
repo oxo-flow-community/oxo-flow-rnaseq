@@ -624,7 +624,7 @@ being hardcoded.
 | branch / key | status | notes |
 |---|---|---|
 | default `star_salmon` | supported | FastQC, fq lint, TrimGalore, STAR, Salmon alignment-mode, tximport + SummarizedExperiment, StringTie, featureCounts, RSeQC/dupRadar/Qualimap/DESeq2 QC, bigWig, MultiQC |
-| `aligner = star_rsem` | supported | RSEM `--alignments` mode; `.stat` MultiQC contributor |
+| `aligner = star_rsem` | supported | RSEM `--alignments` mode; `.stat` MultiQC contributor; read-source twins (BBSplit/SortMeRNA/Bowtie2/Ribodetector), UMI prepare + `_umi` RSEM, and `deseq2_qc_rsem` are covered offline by executed stub shells (see Test; live profile currently stale/`not_verified`) |
 | `aligner = hisat2` | supported | HISAT2 index builder requests 12 CPUs / 200 GB |
 | `aligner = bowtie2_salmon` | supported | Bowtie2 to transcriptome + Salmon on orig_bam; fixture QC plots are illustrative only |
 | `pseudo_aligner = salmon` / `kallisto` | supported | quant under `results/<pseudo_aligner>/<sample>/`; shared tx2gene/tximport/SE/DESeq2 |
@@ -690,9 +690,26 @@ executed target-scoped engine run with deterministic boundary stubs and
 all-samples-dropped fail-closed checks), MultiQC staging across skip flags,
 UMI/contaminant/paired-Kraken2/tx2gene_rsem/HISAT2/MultiQC branch checks,
 DESeq2 degenerate-input and SummarizedExperiment assay-mapping tests (base R
-with deterministic stub packages), fail-closed helper-script tests, Markdown
-table integrity checks, and failure-injection/regression checks; it exits
-non-zero on any failure.
+with deterministic stub packages), STAR+RSEM branch coverage (the rendered
+`star_align_rsem` and read-source twin shells, `rsem_index_path_guard` /
+`rsem_index`, `rsem_calculateexpression` and `_umi`,
+`umitools_prepareforrsem`, and `deseq2_qc_rsem`: plan/twin-exclusivity gates,
+exact argv/flags, deterministic numeric table assertions, stale-output rerun
+cleanup, fail-closed missing/empty output injection, and scratch cleanup; the
+`deseq2_qc_rsem` wrapper is also exercised against the stub R packages),
+fail-closed helper-script tests, Markdown table integrity checks, and
+failure-injection/regression checks; it exits non-zero on any failure.
+
+The STAR+RSEM checks execute the production shells with deterministic
+`STAR`, `rsem-prepare-reference`, `rsem-calculate-expression`, `umi_tools`,
+`Rscript`, and R-package stubs only; they are **offline branch coverage, not
+live cluster verification** of the real aligner/quantifier binaries or conda
+environments. Live evidence is tracked separately on the catalog status page;
+the catalog's historical live-test profile predates the nf-core 3.28.0 re-port
+and still lists several RSEM and gated branches (including `star_rsem`) as
+`not_verified`, so this offline green must not be read as a live pass. The
+offline matrix also does not attempt every one of the port's 178 rules or
+every default-off branch outside this STAR+RSEM scope.
 
 **Non-destructive:** before cleaning the tree, `test/run.sh` backs up any
 existing `results/`, `.oxo-flow/` and `logs/` to a sibling backup directory and

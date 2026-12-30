@@ -73,6 +73,9 @@ if want branches; then
   echo "==> Chain-wide min_trimmed_reads drop gate (marker rule, low-read run, mutation)"
   bash test/trim_gate_test.sh "$OXO"
 
+  echo "==> STAR+RSEM chain: plan/twin gates, executed stub branches, fail-closed/rerun"
+  bash test/star_rsem_test.sh "$OXO"
+
   echo "==> Branch/config sweep: UMI knobs, contaminant guard, HISAT2 strand, MultiQC custom content, fail-closed scripts"
   bash test/branch_checks_test.sh "$OXO"
 fi

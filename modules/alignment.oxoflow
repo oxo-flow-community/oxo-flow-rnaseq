@@ -224,9 +224,21 @@ output = [
 ]
 shell = """
 set -euo pipefail
-STAR --genomeDir {input[2]} --readFilesIn {input[0]} {input[1]} --runThreadN {effective_threads} --outFileNamePrefix {sample}. --sjdbGTFfile {input[3]} --outSAMattrRGline 'ID:{sample}' 'SM:{sample}' --quantMode TranscriptomeSAM --outSAMtype BAM Unsorted --outSAMattributes NH HI AS NM MD --readFilesCommand zcat --outSAMunmapped Within --outFilterType BySJout --outFilterMultimapNmax 20 --outFilterMismatchNmax 999 --outFilterMismatchNoverLmax 0.04 --alignIntronMin 20 --alignIntronMax 1000000 --alignMatesGapMax 1000000 --alignSJoverhangMin 8 --alignSJDBoverhangMin 1 --sjdbScore 1 --limitBAMsortRAM $(( {effective_memory_mb} * 1000000 ))
-mv {sample}.Log.final.out {sample}.Log.out {sample}.Log.progress.out {sample}.SJ.out.tab {config.out_dir}/{config.aligner}/log/
-mv {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam {config.out_dir}/{config.aligner}/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/star_rsem.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+OUTDIR={config.out_dir}/{config.aligner}
+LOGDIR=$OUTDIR/log
+rm -f "$LOGDIR/{sample}.Log.final.out" "$LOGDIR/{sample}.Log.out" "$LOGDIR/{sample}.Log.progress.out" "$LOGDIR/{sample}.SJ.out.tab" "$OUTDIR/{sample}.Aligned.out.bam" "$OUTDIR/{sample}.Aligned.toTranscriptome.out.bam"
+STAR --genomeDir {input[2]} --readFilesIn {input[0]} {input[1]} --runThreadN {effective_threads} --outFileNamePrefix "$SCRATCH/{sample}." --sjdbGTFfile {input[3]} --outSAMattrRGline 'ID:{sample}' 'SM:{sample}' --quantMode TranscriptomeSAM --outSAMtype BAM Unsorted --outSAMattributes NH HI AS NM MD --readFilesCommand zcat --outSAMunmapped Within --outFilterType BySJout --outFilterMultimapNmax 20 --outFilterMismatchNmax 999 --outFilterMismatchNoverLmax 0.04 --alignIntronMin 20 --alignIntronMax 1000000 --alignMatesGapMax 1000000 --alignSJoverhangMin 8 --alignSJDBoverhangMin 1 --sjdbScore 1 --limitBAMsortRAM $(( {effective_memory_mb} * 1000000 ))
+for f in {sample}.Log.final.out {sample}.Log.out {sample}.Log.progress.out {sample}.SJ.out.tab {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam; do
+    [ -f "$SCRATCH/$f" ] || { echo "ERROR: STAR did not produce output for {sample}: $f" >&2; exit 1; }
+done
+for f in {sample}.Log.final.out {sample}.Log.out {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam; do
+    [ -s "$SCRATCH/$f" ] || { echo "ERROR: STAR produced empty output for {sample}: $f" >&2; exit 1; }
+done
+mkdir -p "$LOGDIR" "$OUTDIR"
+mv "$SCRATCH/{sample}.Log.final.out" "$SCRATCH/{sample}.Log.out" "$SCRATCH/{sample}.Log.progress.out" "$SCRATCH/{sample}.SJ.out.tab" "$LOGDIR/"
+mv "$SCRATCH/{sample}.Aligned.out.bam" "$SCRATCH/{sample}.Aligned.toTranscriptome.out.bam" "$OUTDIR/"
 """
 when = "(config.aligner == 'star_rsem' && !config.skip_alignment && config.skip_bbsplit && !config.remove_ribo_rna) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -255,9 +267,21 @@ output = [
 ]
 shell = """
 set -euo pipefail
-STAR --genomeDir {input[2]} --readFilesIn {input[0]} {input[1]} --runThreadN {effective_threads} --outFileNamePrefix {sample}. --sjdbGTFfile {input[3]} --outSAMattrRGline 'ID:{sample}' 'SM:{sample}' --quantMode TranscriptomeSAM --outSAMtype BAM Unsorted --outSAMattributes NH HI AS NM MD --readFilesCommand zcat --outSAMunmapped Within --outFilterType BySJout --outFilterMultimapNmax 20 --outFilterMismatchNmax 999 --outFilterMismatchNoverLmax 0.04 --alignIntronMin 20 --alignIntronMax 1000000 --alignMatesGapMax 1000000 --alignSJoverhangMin 8 --alignSJDBoverhangMin 1 --sjdbScore 1 --limitBAMsortRAM $(( {effective_memory_mb} * 1000000 ))
-mv {sample}.Log.final.out {sample}.Log.out {sample}.Log.progress.out {sample}.SJ.out.tab {config.out_dir}/{config.aligner}/log/
-mv {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam {config.out_dir}/{config.aligner}/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/star_rsem.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+OUTDIR={config.out_dir}/{config.aligner}
+LOGDIR=$OUTDIR/log
+rm -f "$LOGDIR/{sample}.Log.final.out" "$LOGDIR/{sample}.Log.out" "$LOGDIR/{sample}.Log.progress.out" "$LOGDIR/{sample}.SJ.out.tab" "$OUTDIR/{sample}.Aligned.out.bam" "$OUTDIR/{sample}.Aligned.toTranscriptome.out.bam"
+STAR --genomeDir {input[2]} --readFilesIn {input[0]} {input[1]} --runThreadN {effective_threads} --outFileNamePrefix "$SCRATCH/{sample}." --sjdbGTFfile {input[3]} --outSAMattrRGline 'ID:{sample}' 'SM:{sample}' --quantMode TranscriptomeSAM --outSAMtype BAM Unsorted --outSAMattributes NH HI AS NM MD --readFilesCommand zcat --outSAMunmapped Within --outFilterType BySJout --outFilterMultimapNmax 20 --outFilterMismatchNmax 999 --outFilterMismatchNoverLmax 0.04 --alignIntronMin 20 --alignIntronMax 1000000 --alignMatesGapMax 1000000 --alignSJoverhangMin 8 --alignSJDBoverhangMin 1 --sjdbScore 1 --limitBAMsortRAM $(( {effective_memory_mb} * 1000000 ))
+for f in {sample}.Log.final.out {sample}.Log.out {sample}.Log.progress.out {sample}.SJ.out.tab {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam; do
+    [ -f "$SCRATCH/$f" ] || { echo "ERROR: STAR did not produce output for {sample}: $f" >&2; exit 1; }
+done
+for f in {sample}.Log.final.out {sample}.Log.out {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam; do
+    [ -s "$SCRATCH/$f" ] || { echo "ERROR: STAR produced empty output for {sample}: $f" >&2; exit 1; }
+done
+mkdir -p "$LOGDIR" "$OUTDIR"
+mv "$SCRATCH/{sample}.Log.final.out" "$SCRATCH/{sample}.Log.out" "$SCRATCH/{sample}.Log.progress.out" "$SCRATCH/{sample}.SJ.out.tab" "$LOGDIR/"
+mv "$SCRATCH/{sample}.Aligned.out.bam" "$SCRATCH/{sample}.Aligned.toTranscriptome.out.bam" "$OUTDIR/"
 """
 when = "(config.aligner == 'star_rsem' && !config.skip_alignment && !config.skip_bbsplit && !config.remove_ribo_rna) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -286,9 +310,21 @@ output = [
 ]
 shell = """
 set -euo pipefail
-STAR --genomeDir {input[2]} --readFilesIn {input[0]} {input[1]} --runThreadN {effective_threads} --outFileNamePrefix {sample}. --sjdbGTFfile {input[3]} --outSAMattrRGline 'ID:{sample}' 'SM:{sample}' --quantMode TranscriptomeSAM --outSAMtype BAM Unsorted --outSAMattributes NH HI AS NM MD --readFilesCommand zcat --outSAMunmapped Within --outFilterType BySJout --outFilterMultimapNmax 20 --outFilterMismatchNmax 999 --outFilterMismatchNoverLmax 0.04 --alignIntronMin 20 --alignIntronMax 1000000 --alignMatesGapMax 1000000 --alignSJoverhangMin 8 --alignSJDBoverhangMin 1 --sjdbScore 1 --limitBAMsortRAM $(( {effective_memory_mb} * 1000000 ))
-mv {sample}.Log.final.out {sample}.Log.out {sample}.Log.progress.out {sample}.SJ.out.tab {config.out_dir}/{config.aligner}/log/
-mv {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam {config.out_dir}/{config.aligner}/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/star_rsem.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+OUTDIR={config.out_dir}/{config.aligner}
+LOGDIR=$OUTDIR/log
+rm -f "$LOGDIR/{sample}.Log.final.out" "$LOGDIR/{sample}.Log.out" "$LOGDIR/{sample}.Log.progress.out" "$LOGDIR/{sample}.SJ.out.tab" "$OUTDIR/{sample}.Aligned.out.bam" "$OUTDIR/{sample}.Aligned.toTranscriptome.out.bam"
+STAR --genomeDir {input[2]} --readFilesIn {input[0]} {input[1]} --runThreadN {effective_threads} --outFileNamePrefix "$SCRATCH/{sample}." --sjdbGTFfile {input[3]} --outSAMattrRGline 'ID:{sample}' 'SM:{sample}' --quantMode TranscriptomeSAM --outSAMtype BAM Unsorted --outSAMattributes NH HI AS NM MD --readFilesCommand zcat --outSAMunmapped Within --outFilterType BySJout --outFilterMultimapNmax 20 --outFilterMismatchNmax 999 --outFilterMismatchNoverLmax 0.04 --alignIntronMin 20 --alignIntronMax 1000000 --alignMatesGapMax 1000000 --alignSJoverhangMin 8 --alignSJDBoverhangMin 1 --sjdbScore 1 --limitBAMsortRAM $(( {effective_memory_mb} * 1000000 ))
+for f in {sample}.Log.final.out {sample}.Log.out {sample}.Log.progress.out {sample}.SJ.out.tab {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam; do
+    [ -f "$SCRATCH/$f" ] || { echo "ERROR: STAR did not produce output for {sample}: $f" >&2; exit 1; }
+done
+for f in {sample}.Log.final.out {sample}.Log.out {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam; do
+    [ -s "$SCRATCH/$f" ] || { echo "ERROR: STAR produced empty output for {sample}: $f" >&2; exit 1; }
+done
+mkdir -p "$LOGDIR" "$OUTDIR"
+mv "$SCRATCH/{sample}.Log.final.out" "$SCRATCH/{sample}.Log.out" "$SCRATCH/{sample}.Log.progress.out" "$SCRATCH/{sample}.SJ.out.tab" "$LOGDIR/"
+mv "$SCRATCH/{sample}.Aligned.out.bam" "$SCRATCH/{sample}.Aligned.toTranscriptome.out.bam" "$OUTDIR/"
 """
 when = "(config.aligner == 'star_rsem' && !config.skip_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -317,9 +353,21 @@ output = [
 ]
 shell = """
 set -euo pipefail
-STAR --genomeDir {input[2]} --readFilesIn {input[0]} {input[1]} --runThreadN {effective_threads} --outFileNamePrefix {sample}. --sjdbGTFfile {input[3]} --outSAMattrRGline 'ID:{sample}' 'SM:{sample}' --quantMode TranscriptomeSAM --outSAMtype BAM Unsorted --outSAMattributes NH HI AS NM MD --readFilesCommand zcat --outSAMunmapped Within --outFilterType BySJout --outFilterMultimapNmax 20 --outFilterMismatchNmax 999 --outFilterMismatchNoverLmax 0.04 --alignIntronMin 20 --alignIntronMax 1000000 --alignMatesGapMax 1000000 --alignSJoverhangMin 8 --alignSJDBoverhangMin 1 --sjdbScore 1 --limitBAMsortRAM $(( {effective_memory_mb} * 1000000 ))
-mv {sample}.Log.final.out {sample}.Log.out {sample}.Log.progress.out {sample}.SJ.out.tab {config.out_dir}/{config.aligner}/log/
-mv {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam {config.out_dir}/{config.aligner}/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/star_rsem.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+OUTDIR={config.out_dir}/{config.aligner}
+LOGDIR=$OUTDIR/log
+rm -f "$LOGDIR/{sample}.Log.final.out" "$LOGDIR/{sample}.Log.out" "$LOGDIR/{sample}.Log.progress.out" "$LOGDIR/{sample}.SJ.out.tab" "$OUTDIR/{sample}.Aligned.out.bam" "$OUTDIR/{sample}.Aligned.toTranscriptome.out.bam"
+STAR --genomeDir {input[2]} --readFilesIn {input[0]} {input[1]} --runThreadN {effective_threads} --outFileNamePrefix "$SCRATCH/{sample}." --sjdbGTFfile {input[3]} --outSAMattrRGline 'ID:{sample}' 'SM:{sample}' --quantMode TranscriptomeSAM --outSAMtype BAM Unsorted --outSAMattributes NH HI AS NM MD --readFilesCommand zcat --outSAMunmapped Within --outFilterType BySJout --outFilterMultimapNmax 20 --outFilterMismatchNmax 999 --outFilterMismatchNoverLmax 0.04 --alignIntronMin 20 --alignIntronMax 1000000 --alignMatesGapMax 1000000 --alignSJoverhangMin 8 --alignSJDBoverhangMin 1 --sjdbScore 1 --limitBAMsortRAM $(( {effective_memory_mb} * 1000000 ))
+for f in {sample}.Log.final.out {sample}.Log.out {sample}.Log.progress.out {sample}.SJ.out.tab {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam; do
+    [ -f "$SCRATCH/$f" ] || { echo "ERROR: STAR did not produce output for {sample}: $f" >&2; exit 1; }
+done
+for f in {sample}.Log.final.out {sample}.Log.out {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam; do
+    [ -s "$SCRATCH/$f" ] || { echo "ERROR: STAR produced empty output for {sample}: $f" >&2; exit 1; }
+done
+mkdir -p "$LOGDIR" "$OUTDIR"
+mv "$SCRATCH/{sample}.Log.final.out" "$SCRATCH/{sample}.Log.out" "$SCRATCH/{sample}.Log.progress.out" "$SCRATCH/{sample}.SJ.out.tab" "$LOGDIR/"
+mv "$SCRATCH/{sample}.Aligned.out.bam" "$SCRATCH/{sample}.Aligned.toTranscriptome.out.bam" "$OUTDIR/"
 """
 when = "(config.aligner == 'star_rsem' && !config.skip_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -348,9 +396,21 @@ output = [
 ]
 shell = """
 set -euo pipefail
-STAR --genomeDir {input[2]} --readFilesIn {input[0]} {input[1]} --runThreadN {effective_threads} --outFileNamePrefix {sample}. --sjdbGTFfile {input[3]} --outSAMattrRGline 'ID:{sample}' 'SM:{sample}' --quantMode TranscriptomeSAM --outSAMtype BAM Unsorted --outSAMattributes NH HI AS NM MD --readFilesCommand zcat --outSAMunmapped Within --outFilterType BySJout --outFilterMultimapNmax 20 --outFilterMismatchNmax 999 --outFilterMismatchNoverLmax 0.04 --alignIntronMin 20 --alignIntronMax 1000000 --alignMatesGapMax 1000000 --alignSJoverhangMin 8 --alignSJDBoverhangMin 1 --sjdbScore 1 --limitBAMsortRAM $(( {effective_memory_mb} * 1000000 ))
-mv {sample}.Log.final.out {sample}.Log.out {sample}.Log.progress.out {sample}.SJ.out.tab {config.out_dir}/{config.aligner}/log/
-mv {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam {config.out_dir}/{config.aligner}/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/star_rsem.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+OUTDIR={config.out_dir}/{config.aligner}
+LOGDIR=$OUTDIR/log
+rm -f "$LOGDIR/{sample}.Log.final.out" "$LOGDIR/{sample}.Log.out" "$LOGDIR/{sample}.Log.progress.out" "$LOGDIR/{sample}.SJ.out.tab" "$OUTDIR/{sample}.Aligned.out.bam" "$OUTDIR/{sample}.Aligned.toTranscriptome.out.bam"
+STAR --genomeDir {input[2]} --readFilesIn {input[0]} {input[1]} --runThreadN {effective_threads} --outFileNamePrefix "$SCRATCH/{sample}." --sjdbGTFfile {input[3]} --outSAMattrRGline 'ID:{sample}' 'SM:{sample}' --quantMode TranscriptomeSAM --outSAMtype BAM Unsorted --outSAMattributes NH HI AS NM MD --readFilesCommand zcat --outSAMunmapped Within --outFilterType BySJout --outFilterMultimapNmax 20 --outFilterMismatchNmax 999 --outFilterMismatchNoverLmax 0.04 --alignIntronMin 20 --alignIntronMax 1000000 --alignMatesGapMax 1000000 --alignSJoverhangMin 8 --alignSJDBoverhangMin 1 --sjdbScore 1 --limitBAMsortRAM $(( {effective_memory_mb} * 1000000 ))
+for f in {sample}.Log.final.out {sample}.Log.out {sample}.Log.progress.out {sample}.SJ.out.tab {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam; do
+    [ -f "$SCRATCH/$f" ] || { echo "ERROR: STAR did not produce output for {sample}: $f" >&2; exit 1; }
+done
+for f in {sample}.Log.final.out {sample}.Log.out {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam; do
+    [ -s "$SCRATCH/$f" ] || { echo "ERROR: STAR produced empty output for {sample}: $f" >&2; exit 1; }
+done
+mkdir -p "$LOGDIR" "$OUTDIR"
+mv "$SCRATCH/{sample}.Log.final.out" "$SCRATCH/{sample}.Log.out" "$SCRATCH/{sample}.Log.progress.out" "$SCRATCH/{sample}.SJ.out.tab" "$LOGDIR/"
+mv "$SCRATCH/{sample}.Aligned.out.bam" "$SCRATCH/{sample}.Aligned.toTranscriptome.out.bam" "$OUTDIR/"
 """
 when = "(config.aligner == 'star_rsem' && !config.skip_alignment && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]

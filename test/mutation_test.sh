@@ -19,7 +19,7 @@ fail() { echo "FAIL [mutation]: $*" >&2; exit 1; }
 
 # Fail once up front if the engine is missing: every mutation case is
 # expected to exit non-zero, so an unresolvable OXO would otherwise look
-# like 34 caught mutations.
+# like 46 caught mutations.
 if ! command -v "$OXO" >/dev/null 2>&1 && [ ! -x "$OXO" ]; then
     fail "oxo-flow binary not available: $OXO"
 fi
@@ -67,7 +67,7 @@ PY
     local sweep_jobs="${AUDIT_SWEEP_JOBS:-1}"
     # Each mutation runs the test section that owns its targeted assertion
     # (the full suite still executes every section when run normally). This
-    # keeps the 34-case mutation matrix practical on ubuntu-latest without
+    # keeps the 46-case mutation matrix practical on ubuntu-latest without
     # dropping any assertion.
     local case_env=""
     case "$name" in
@@ -100,6 +100,18 @@ PY
             case_env="AUDIT_SWEEP_ONLY=gencode" ;;
         salmon_pseudo_meta_copy_removed)
             case_env="AUDIT_SWEEP_ONLY=salmon" ;;
+        star_rsem_stale_clear_removed|star_rsem_empty_output_check_removed|star_rsem_bbsplit_input_reverted)
+            case_env="STAR_RSEM_ONLY=star STAR_RSEM_FAIL_FAST=1" ;;
+        star_rsem_bbsplit_gate_unconditional)
+            case_env="STAR_RSEM_ONLY=static STAR_RSEM_FAIL_FAST=1" ;;
+        rsem_index_stale_rm_removed|rsem_index_output_check_removed)
+            case_env="STAR_RSEM_ONLY=index STAR_RSEM_FAIL_FAST=1" ;;
+        rsem_stale_clear_removed|rsem_nonempty_check_removed)
+            case_env="STAR_RSEM_ONLY=rsem STAR_RSEM_FAIL_FAST=1" ;;
+        umi_nonempty_check_removed)
+            case_env="STAR_RSEM_ONLY=umi STAR_RSEM_FAIL_FAST=1" ;;
+        deseq2_rsem_stale_clear_removed|deseq2_rsem_raw_check_removed|deseq2_rsem_header_substitution_dropped)
+            case_env="STAR_RSEM_ONLY=deseq2 STAR_RSEM_FAIL_FAST=1" ;;
     esac
     set +e
     env $case_env AUDIT_SWEEP_JOBS="$sweep_jobs" AUDIT_SWEEP_FAIL_FAST=1 \
@@ -507,13 +519,127 @@ assert old in t, "star_align gated when missing"
 p.write_text(t.replace(old, new, 1))
 '
 
+# 35. STAR+RSEM aligner drops rule-scoped stale-output clearing.
+run_mutation "star_rsem_stale_clear_removed" "test/star_rsem_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+old = "rm -f \"$LOGDIR/{sample}.Log.final.out\" \"$LOGDIR/{sample}.Log.out\" \"$LOGDIR/{sample}.Log.progress.out\" \"$LOGDIR/{sample}.SJ.out.tab\" \"$OUTDIR/{sample}.Aligned.out.bam\" \"$OUTDIR/{sample}.Aligned.toTranscriptome.out.bam\"\n"
+assert old in t
+p.write_text(t.replace(old, "# stale clearing removed\n", 1))
+'
+
+# 36. STAR+RSEM aligner no longer rejects empty BAM/log outputs.
+run_mutation "star_rsem_empty_output_check_removed" "test/star_rsem_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+old = "for f in {sample}.Log.final.out {sample}.Log.out {sample}.Aligned.out.bam {sample}.Aligned.toTranscriptome.out.bam; do\n    [ -s \"$SCRATCH/$f\" ] || { echo \"ERROR: STAR produced empty output for {sample}: $f\" >&2; exit 1; }\ndone\n"
+assert old in t
+p.write_text(t.replace(old, ":\n", 1))
+'
+
+# 37. STAR+RSEM bbsplit twin loses its !skip_bbsplit exclusivity gate.
+run_mutation "star_rsem_bbsplit_gate_unconditional" "test/star_rsem_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+old = "when = \"(config.aligner == \x27star_rsem\x27 && !config.skip_alignment && !config.skip_bbsplit && !config.remove_ribo_rna) && (regex_extract(\x27logs/trim_gate/{sample}.pass\x27, \x27([01])\x27, 1) == 1)\""
+new = "when = \"(config.aligner == \x27star_rsem\x27 && !config.skip_alignment && !config.remove_ribo_rna) && (regex_extract(\x27logs/trim_gate/{sample}.pass\x27, \x27([01])\x27, 1) == 1)\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 38. STAR+RSEM bbsplit twin consumes trimmed reads instead of BBSplit reads.
+run_mutation "star_rsem_bbsplit_input_reverted" "test/star_rsem_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+marker = "name = \"star_align_rsem_bbsplit\""
+idx = t.index(marker)
+head, tail = t[:idx], t[idx:]
+old = "\"{config.out_dir}/bbsplit/{sample}_primary_1.fastq.gz\""
+new = "\"{config.out_dir}/trimgalore/{sample}_trimmed_1_val_1.fq.gz\""
+assert old in tail
+p.write_text(head + tail.replace(old, new, 1))
+'
+
+# 39. rsem_index build drops its pre-build stale target removal.
+run_mutation "rsem_index_stale_rm_removed" "test/star_rsem_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "rm -rf {config.out_dir}/reference/rsem_index\n"
+assert old in t
+p.write_text(t.replace(old, "# stale clearing removed\n", 1))
+'
+
+# 40. rsem_index build accepts an empty scratch directory as a built index.
+run_mutation "rsem_index_output_check_removed" "test/star_rsem_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "[ -n \"$(ls -A \"$SCRATCH/rsem\")\" ] || { echo \"ERROR: rsem-prepare-reference produced no index files\" >&2; exit 1; }\n"
+assert old in t
+p.write_text(t.replace(old, ":\n", 1))
+'
+
+# 41. rsem_calculateexpression drops rule-scoped stale-output clearing.
+run_mutation "rsem_stale_clear_removed" "test/star_rsem_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "rm -f \"$OUTDIR/{sample}.genes.results\" \"$OUTDIR/{sample}.isoforms.results\" \"$OUTDIR/{sample}.stat\" \"$LOGDIR/{sample}.log\"\n"
+assert old in t
+p.write_text(t.replace(old, "# stale clearing removed\n", 1))
+'
+
+# 42. rsem_calculateexpression accepts missing/zero-size results files.
+run_mutation "rsem_nonempty_check_removed" "test/star_rsem_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "    [ -s \"$SCRATCH/$f\" ] || { echo \"ERROR: RSEM output missing or empty for {sample}: $f\" >&2; exit 1; }\n"
+assert old in t
+p.write_text(t.replace(old, "    :\n", 1))
+'
+
+# 43. umitools_prepareforrsem accepts empty/missing filtered BAM and log.
+run_mutation "umi_nonempty_check_removed" "test/star_rsem_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "    [ -s \"$SCRATCH/$f\" ] || { echo \"ERROR: umi_tools prepare-for-rsem output missing or empty for {sample}: $f\" >&2; exit 1; }\n"
+assert old in t
+p.write_text(t.replace(old, "    :\n", 1))
+'
+
+# 44. deseq2_qc_rsem drops rule-scoped stale-output clearing.
+run_mutation "deseq2_rsem_stale_clear_removed" "test/star_rsem_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "rm -f \"$OUTDIR/deseq2.dds.RData\" \"$OUTDIR/deseq2.pca.vals.txt\" \"$OUTDIR/deseq2.plots.pdf\" \"$OUTDIR/deseq2.sample.dists.txt\" \"$OUTDIR/{config.aligner}.pca.vals_mqc.tsv\" \"$OUTDIR/{config.aligner}.sample.dists_mqc.tsv\" \"$OUTDIR/R_sessionInfo.log\" \"$OUTDIR/deseq2.qc.status\"\n"
+assert old in t
+p.write_text(t.replace(old, "# stale clearing removed\n", 1))
+'
+
+# 45. deseq2_qc_rsem accepts zero-size raw R outputs.
+run_mutation "deseq2_rsem_raw_check_removed" "test/star_rsem_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "    [ -s \"$SCRATCH/$f\" ] || { echo \"ERROR: deseq2_qc.r output missing or empty: $f\" >&2; exit 1; }\n"
+assert old in t
+p.write_text(t.replace(old, "    :\n", 1))
+'
+
+# 46. deseq2_qc_rsem stops relabelling the PCA MultiQC section header.
+run_mutation "deseq2_rsem_header_substitution_dropped" "test/star_rsem_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "sed \"s/DESeq2 PCA/STAR_RSEM DESeq2 PCA/g\" \"$SCRATCH/pca_header.tmp\" > \"$SCRATCH/pca_header.labelled.tmp\""
+new = "cp \"$SCRATCH/pca_header.tmp\" \"$SCRATCH/pca_header.labelled.tmp\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
 while [ "${#PIDS[@]}" -gt 0 ]; do
     wait_one
 done
 # Fixed mutation-registry contract: deleting or disabling a run_mutation case
 # must fail CI rather than silently lowering the expected caught count.
-TOTAL_MUTATIONS=34
-MUTATION_SHARD_SIZE=17
+TOTAL_MUTATIONS=46
+MUTATION_SHARD_SIZE=23
 if [ "$CASE_INDEX" -ne "$TOTAL_MUTATIONS" ]; then
     fail "mutation registry has $CASE_INDEX cases, expected $TOTAL_MUTATIONS"
 fi
