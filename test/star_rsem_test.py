@@ -294,14 +294,21 @@ printf 'transcript_id\tgene_id\tlength\teffective_length\texpected_count\tTPM\tF
 printf 'T1\tG1\t1000.00\t900.50\t30.00\t88.00\t7.00\t71.43\n' >> "${prefix}.isoforms.results"
 printf 'T2\tG1\t1000.00\t900.50\t12.00\t35.45\t2.99\t28.57\n' >> "${prefix}.isoforms.results"
 printf 'T3\tG2\t500.00\t400.25\t7.00\t20.00\t1.50\t100.00\n' >> "${prefix}.isoforms.results"
-printf 'N0\t0\nN1\t5\nN2\t2\npercent_mapped\t98.50\n' > "${prefix}.stat"
-printf 'model\n' > "${prefix}.model"
+sample_token=$(basename "$prefix")
+mkdir -p "${prefix}.stat"
+printf '0 5 2 7\n4 1 0\n7 3\n0 0\n1 1\n2 2\nInf 2\n' > "${prefix}.stat/${sample_token}.cnt"
+printf 'model\n' > "${prefix}.stat/${sample_token}.model"
 mkdir -p "${prefix}_rsem_tmp"
 printf 'tmp\n' > "${prefix}_rsem_tmp/x"
 if [ "$mode" = "no_stat" ]; then
   mv "${prefix}.stat" "${prefix}.stat.absent"
-elif [ "$mode" = "zero_stat" ]; then
-  : > "${prefix}.stat"
+elif [ "$mode" = "no_cnt" ]; then
+  find "${prefix}.stat" -name "*.cnt" -delete
+elif [ "$mode" = "zero_cnt" ]; then
+  : > "${prefix}.stat/${sample_token}.cnt"
+elif [ "$mode" = "stat_file" ]; then
+  rm -rf "${prefix}.stat"
+  printf 'legacy stat file\n' > "${prefix}.stat"
 elif [ "$mode" = "zero_genes" ]; then
   : > "${prefix}.genes.results"
 elif [ "$mode" = "no_isoforms" ]; then
@@ -558,7 +565,20 @@ RSEM_ISOFORMS = (
     "T2\tG1\t1000.00\t900.50\t12.00\t35.45\t2.99\t28.57\n"
     "T3\tG2\t500.00\t400.25\t7.00\t20.00\t1.50\t100.00\n"
 )
-RSEM_STAT = "N0\t0\nN1\t5\nN2\t2\npercent_mapped\t98.50\n"
+RSEM_CNT = "0 5 2 7\n4 1 0\n7 3\n0 0\n1 1\n2 2\nInf 2\n"
+RSEM_MODEL = "model\n"
+
+
+def seed_stale_rsem_outputs(w):
+    """Seed every declared RSEM output, including a real .stat/ directory."""
+    write(w / "results/star_rsem/S1.genes.results", "STALE\n")
+    write(w / "results/star_rsem/S1.isoforms.results", "STALE\n")
+    write(w / "results/star_rsem/log/S1.log", "STALE\n")
+    stat = w / "results/star_rsem/S1.stat"
+    stat.mkdir(parents=True, exist_ok=True)
+    (stat / "S1.cnt").write_text("STALE_CNT\n")
+    (stat / "S1.model").write_text("STALE_MODEL\n")
+    (stat / "STALE_ONLY.txt").write_text("STALE_EXTRA\n")
 
 
 # ---------------------------------------------------------------------------
@@ -664,8 +684,17 @@ def static_section():
     for rname, r in (("rsem_calculateexpression", rsem_base),
                      ("rsem_calculateexpression_umi", rsem_umi)):
         sh = r["shell"]
-        for tok in ("set -euo pipefail", 'mktemp -d "${TMPDIR:-/tmp}/rsem.{sample}.XXXXXX"',
+        for tok in ("set -euo pipefail", ". scripts/stage_path_canonical.sh",
+                    'mktemp -d "${TMPDIR:-/tmp}/rsem.{sample}.XXXXXX"',
                     "trap 'rm -rf \"$SCRATCH\"' EXIT",
+                    'STAT_OUT="$OUTDIR/{sample}.stat"',
+                    'stage_canonical "$STAT_OUT"',
+                    'for protected_input in {input[0]} {input[1]}; do',
+                    'INPUT_ABS=$(stage_canonical "$protected_input")',
+                    'ERROR: RSEM input lies inside stale output path',
+                    'if [ -L "$STAT_OUT" ]; then',
+                    'elif [ -d "$STAT_OUT" ]; then',
+                    'rm -rf "$STAT_OUT"',
                     'rm -f "$OUTDIR/{sample}.genes.results"',
                     "[ -n \"$INDEX\" ]",
                     "--num-threads 12",
@@ -673,10 +702,16 @@ def static_section():
                     "--alignments",
                     "$STRAND",
                     "--paired-end",
+                    "--estimate-rspd",
+                    "--no-bam-output",
                     '"$SCRATCH/{sample}" > "$SCRATCH/{sample}.log" 2>&1',
-                    'for f in {sample}.genes.results {sample}.isoforms.results {sample}.stat {sample}.log; do',
-                    '[ -s "$SCRATCH/$f" ]'):
+                    'for f in {sample}.genes.results {sample}.isoforms.results {sample}.log; do',
+                    '[ -s "$SCRATCH/$f" ]',
+                    '[ -d "$SCRATCH/{sample}.stat" ]',
+                    '[ -s "$SCRATCH/{sample}.stat/{sample}.cnt" ]'):
             check(tok in sh, "%s shell missing %r" % (rname, tok))
+        check('rm -f "$OUTDIR/{sample}.stat"' not in sh,
+              "%s still uses rm -f on the .stat directory path" % rname)
 
     umi = rules["umitools_prepareforrsem"]
     check(umi["when"] ==
@@ -1131,7 +1166,7 @@ def rsem_expected_args(input_path, prefix, strand=None):
             "--alignments"]
     if strand:
         args += ["--strandedness", strand]
-    args += ["--paired-end", input_path,
+    args += ["--paired-end", "--estimate-rspd", "--no-bam-output", input_path,
              "results/reference/rsem_index/genome", prefix]
     return args
 
@@ -1142,8 +1177,16 @@ def check_rsem_outputs(w, label):
           "%s genes.results content wrong" % label)
     check((out / "S1.isoforms.results").read_text() == RSEM_ISOFORMS,
           "%s isoforms.results content wrong" % label)
-    check((out / "S1.stat").read_text() == RSEM_STAT,
-          "%s stat content wrong" % label)
+    stat_dir = out / "S1.stat"
+    check(stat_dir.is_dir(), "%s .stat output is not a directory" % label)
+    check((stat_dir / "S1.cnt").read_text() == RSEM_CNT,
+          "%s .stat/S1.cnt content wrong" % label)
+    check((stat_dir / "S1.model").read_text() == RSEM_MODEL,
+          "%s .stat/S1.model content wrong" % label)
+    check(not (stat_dir / "S1.stat").exists(),
+          "%s nested .stat directory published" % label)
+    check(not (stat_dir / "STALE_ONLY.txt").exists(),
+          "%s stale extra file survived inside .stat directory" % label)
     log_text = (out / "log/S1.log").read_text()
     check("RSEM stub log input=results/star_rsem/S1." in log_text
           and "index=results/reference/rsem_index/genome" in log_text,
@@ -1171,11 +1214,7 @@ def rsem_section():
         tmpdir = new_tmpdir("rsem_ok_" + label)
         log = TMP / ("rsem_ok_%s.log" % label)
         log.write_text("")
-        for out in ("results/star_rsem/S1.genes.results",
-                    "results/star_rsem/S1.isoforms.results",
-                    "results/star_rsem/S1.stat",
-                    "results/star_rsem/log/S1.log"):
-            write(w / out, "STALE\n")
+        seed_stale_rsem_outputs(w)
         p = run_shell(w, cmd, {"STUB_RSEM_LOG": str(log)}, tmpdir=tmpdir)
         check(p.returncode == 0, "rsem_calculateexpression %s failed: %s"
               % (label, (p.stdout + p.stderr)[-1200:]))
@@ -1218,6 +1257,7 @@ def rsem_section():
     for sid, expected_strand, cmd in (("S1", "forward", meta_cmd_s1),
                                       ("S2", "reverse", meta_cmd_s2)):
         w = new_work("rsem_meta_" + sid)
+        link_repo_utils(w)
         write(w / ("results/star_rsem/%s.Aligned.toTranscriptome.out.bam" % sid),
               "ALIGNED_TRANSCRIPTOME_READS=11\n")
         write(w / "results/reference/rsem_index/genome.grp", "GRP\n")
@@ -1241,12 +1281,91 @@ def rsem_section():
         check_tmpdir_empty(tmpdir, "rsem meta " + sid)
     print("  rsem strandedness: default unstranded + reverse + metadata forward/auto-fallback PASS")
 
-    base_cmd = shells["quantification::rsem_calculateexpression_samples_S1"]
+    # Stale .stat replacement also covers legacy regular-file and symlink shapes;
+    # a symlink target outside the declared output must remain untouched.
+    w = rsem_fixture_w("rsem_stale_legacy_file")
+    write(w / "results/star_rsem/S1.stat", "LEGACY_STALE\n")
+    write(w / "results/star_rsem/S1.genes.results", "STALE\n")
+    tmpdir = new_tmpdir("rsem_stale_legacy_file")
+    log = TMP / "rsem_stale_legacy_file.log"
+    log.write_text("")
+    p = run_shell(w, base_cmd, {"STUB_RSEM_LOG": str(log)}, tmpdir=tmpdir)
+    check(p.returncode == 0, "rsem legacy stale .stat file failed: %s"
+          % (p.stdout + p.stderr)[-1000:])
+    check_rsem_outputs(w, "rsem legacy stale file")
+    check_tmpdir_empty(tmpdir, "rsem legacy stale file")
+
+    w = rsem_fixture_w("rsem_stale_symlink")
+    link_target = w / "external_stat_target"
+    link_target.mkdir()
+    (link_target / "S1.cnt").write_text("EXTERNAL_SENTINEL\n")
+    (w / "results/star_rsem/S1.stat").symlink_to(link_target)
+    tmpdir = new_tmpdir("rsem_stale_symlink")
+    log = TMP / "rsem_stale_symlink.log"
+    log.write_text("")
+    p = run_shell(w, base_cmd, {"STUB_RSEM_LOG": str(log)}, tmpdir=tmpdir)
+    check(p.returncode == 0, "rsem stale .stat symlink failed: %s"
+          % (p.stdout + p.stderr)[-1000:])
+    check_rsem_outputs(w, "rsem stale symlink")
+    check((link_target / "S1.cnt").read_text() == "EXTERNAL_SENTINEL\n",
+          "rsem stale .stat symlink removal touched external target")
+    check_tmpdir_empty(tmpdir, "rsem stale symlink")
+    print("  rsem stale .stat directory/file/symlink replacement PASS")
+
+    # Input-inside-output guard: injected rendered input path inside stale .stat
+    # must abort before deleting either the input or other stale outputs.
+    guarded_cmd = base_cmd.replace(
+        "results/star_rsem/S1.Aligned.toTranscriptome.out.bam",
+        "results/star_rsem/S1.stat/S1.Aligned.toTranscriptome.out.bam")
+    w = rsem_fixture_w("rsem_guard_input_inside_stat")
+    stat_dir = w / "results/star_rsem/S1.stat"
+    stat_dir.mkdir(parents=True)
+    protected = stat_dir / "S1.Aligned.toTranscriptome.out.bam"
+    protected.write_text("PROTECTED_INPUT\n")
+    write(w / "results/star_rsem/S1.genes.results", "STALE\n")
+    tmpdir = new_tmpdir("rsem_guard_input_inside_stat")
+    log = TMP / "rsem_guard_input_inside_stat.log"
+    log.write_text("")
+    p = run_shell(w, guarded_cmd, {"STUB_RSEM_LOG": str(log)}, tmpdir=tmpdir)
+    check(p.returncode != 0
+          and "RSEM input lies inside stale output path" in (p.stdout + p.stderr),
+          "rsem input-inside-output guard did not fail closed: %r"
+          % (p.stdout + p.stderr)[-700:])
+    check(protected.read_text() == "PROTECTED_INPUT\n",
+          "rsem input-inside-output guard deleted the input")
+    check((w / "results/star_rsem/S1.genes.results").exists(),
+          "rsem input-inside-output guard cleared outputs before aborting")
+    check_tmpdir_empty(tmpdir, "rsem guard input inside stat")
+    print("  rsem input-inside-.stat-output guard PASS")
+
+    # Canonicalization catches a symlinked index whose target lies inside .stat.
+    w = rsem_fixture_w("rsem_guard_index_symlink_inside_stat")
+    idx_link = w / "results/reference/rsem_index"
+    shutil.rmtree(idx_link)
+    stat_idx = w / "results/star_rsem/S1.stat/rsem_index"
+    stat_idx.mkdir(parents=True)
+    (stat_idx / "genome.grp").write_text("PROTECTED_INDEX\n")
+    idx_link.symlink_to(stat_idx)
+    tmpdir = new_tmpdir("rsem_guard_index_symlink_inside_stat")
+    log = TMP / "rsem_guard_index_symlink_inside_stat.log"
+    log.write_text("")
+    p = run_shell(w, base_cmd, {"STUB_RSEM_LOG": str(log)}, tmpdir=tmpdir)
+    check(p.returncode != 0
+          and "RSEM input lies inside stale output path" in (p.stdout + p.stderr),
+          "rsem symlinked index-inside-output guard did not fail closed: %r"
+          % (p.stdout + p.stderr)[-700:])
+    check((stat_idx / "genome.grp").read_text() == "PROTECTED_INDEX\n",
+          "rsem symlinked index-inside-output guard deleted the index")
+    check_tmpdir_empty(tmpdir, "rsem guard index symlink inside stat")
+    print("  rsem symlinked-index-inside-.stat-output guard PASS")
+
     for mode, err_tok in [
         ("fail", "stub rsem failure diagnostic"),
         ("empty", "RSEM output missing or empty for S1: S1.genes.results"),
-        ("no_stat", "RSEM output missing or empty for S1: S1.stat"),
-        ("zero_stat", "RSEM output missing or empty for S1: S1.stat"),
+        ("no_stat", "RSEM .stat directory missing for S1: S1.stat"),
+        ("no_cnt", "RSEM .stat count file missing or empty for S1: S1.stat/S1.cnt"),
+        ("zero_cnt", "RSEM .stat count file missing or empty for S1: S1.stat/S1.cnt"),
+        ("stat_file", "RSEM .stat directory missing for S1: S1.stat"),
         ("zero_genes", "RSEM output missing or empty for S1: S1.genes.results"),
         ("no_isoforms", "RSEM output missing or empty for S1: S1.isoforms.results"),
     ]:
@@ -1254,11 +1373,7 @@ def rsem_section():
         tmpdir = new_tmpdir("rsem_fail_" + mode)
         log = TMP / ("rsem_fail_%s.log" % mode)
         log.write_text("")
-        for out in ("results/star_rsem/S1.genes.results",
-                    "results/star_rsem/S1.isoforms.results",
-                    "results/star_rsem/S1.stat",
-                    "results/star_rsem/log/S1.log"):
-            write(w / out, "STALE\n")
+        seed_stale_rsem_outputs(w)
         p = run_shell(w, base_cmd,
                       {"STUB_RSEM_LOG": str(log), "STUB_RSEM_MODE": mode},
                       tmpdir=tmpdir)
@@ -1283,8 +1398,7 @@ def rsem_section():
     tmpdir = new_tmpdir("rsem_missing_index")
     log = TMP / "rsem_missing_index.log"
     log.write_text("")
-    write(w / "results/star_rsem/S1.genes.results", "STALE\n")
-    write(w / "results/star_rsem/S1.stat", "STALE\n")
+    seed_stale_rsem_outputs(w)
     p = run_shell(w, base_cmd, {"STUB_RSEM_LOG": str(log)}, tmpdir=tmpdir)
     check(p.returncode != 0 and "RSEM index files not found" in (p.stdout + p.stderr),
           "rsem missing .grp index did not fail closed: %r" % (p.stdout + p.stderr)[-700:])
@@ -1316,6 +1430,7 @@ def umi_section():
          "S1.umi_dedup.transcriptome.filtered.prepare_for_rsem.log"),
     ]:
         w = new_work("umi_" + label)
+        link_repo_utils(w)
         write(w / "results/star_rsem/S1.umi_dedup.transcriptome.bam",
               "UMI_INPUT_READS=17\n")
         write(w / "logs/trim_gate/S1.pass", "1\n")

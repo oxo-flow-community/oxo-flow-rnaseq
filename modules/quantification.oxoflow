@@ -945,11 +945,27 @@ output = [
 ]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rsem.{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 OUTDIR={config.out_dir}/{config.aligner}
 LOGDIR=$OUTDIR/log
-rm -f "$OUTDIR/{sample}.genes.results" "$OUTDIR/{sample}.isoforms.results" "$OUTDIR/{sample}.stat" "$LOGDIR/{sample}.log"
+STAT_OUT="$OUTDIR/{sample}.stat"
+STAT_ABS=$(stage_canonical "$STAT_OUT") || { echo "ERROR: could not resolve declared RSEM .stat output path: $STAT_OUT" >&2; exit 1; }
+for protected_input in {input[0]} {input[1]}; do
+    INPUT_ABS=$(stage_canonical "$protected_input") || { echo "ERROR: could not resolve RSEM input path: $protected_input" >&2; exit 1; }
+    case "$INPUT_ABS" in
+        "$STAT_ABS"|"$STAT_ABS"/*) echo "ERROR: RSEM input lies inside stale output path {sample}.stat: $protected_input" >&2; exit 1 ;;
+    esac
+done
+rm -f "$OUTDIR/{sample}.genes.results" "$OUTDIR/{sample}.isoforms.results" "$LOGDIR/{sample}.log"
+if [ -L "$STAT_OUT" ]; then
+    rm -f "$STAT_OUT"
+elif [ -d "$STAT_OUT" ]; then
+    rm -rf "$STAT_OUT"
+elif [ -e "$STAT_OUT" ]; then
+    rm -f "$STAT_OUT"
+fi
 INDEX=$(find -L {input[1]} -name "*.grp" | sed 's/\\.grp$//')
 [ -n "$INDEX" ] || { echo "ERROR: RSEM index files not found under {input[1]}" >&2; exit 1; }
 STRANDEDNESS="{meta.strandedness}"
@@ -965,15 +981,19 @@ if ! rsem-calculate-expression \\
     --alignments \\
     $STRAND \\
     --paired-end \\
+    --estimate-rspd \\
+    --no-bam-output \\
     {input[0]} \\
     $INDEX \\
     "$SCRATCH/{sample}" > "$SCRATCH/{sample}.log" 2>&1; then
     cat "$SCRATCH/{sample}.log" >&2 || true
     exit 1
 fi
-for f in {sample}.genes.results {sample}.isoforms.results {sample}.stat {sample}.log; do
+for f in {sample}.genes.results {sample}.isoforms.results {sample}.log; do
     [ -s "$SCRATCH/$f" ] || { echo "ERROR: RSEM output missing or empty for {sample}: $f" >&2; exit 1; }
 done
+[ -d "$SCRATCH/{sample}.stat" ] || { echo "ERROR: RSEM .stat directory missing for {sample}: {sample}.stat" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.stat/{sample}.cnt" ] || { echo "ERROR: RSEM .stat count file missing or empty for {sample}: {sample}.stat/{sample}.cnt" >&2; exit 1; }
 mkdir -p "$LOGDIR" "$OUTDIR"
 mv "$SCRATCH/{sample}.genes.results" "$SCRATCH/{sample}.isoforms.results" "$SCRATCH/{sample}.stat" "$OUTDIR/"
 mv "$SCRATCH/{sample}.log" "$LOGDIR/"
@@ -1001,11 +1021,27 @@ output = [
 ]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rsem.{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 OUTDIR={config.out_dir}/{config.aligner}
 LOGDIR=$OUTDIR/log
-rm -f "$OUTDIR/{sample}.genes.results" "$OUTDIR/{sample}.isoforms.results" "$OUTDIR/{sample}.stat" "$LOGDIR/{sample}.log"
+STAT_OUT="$OUTDIR/{sample}.stat"
+STAT_ABS=$(stage_canonical "$STAT_OUT") || { echo "ERROR: could not resolve declared RSEM .stat output path: $STAT_OUT" >&2; exit 1; }
+for protected_input in {input[0]} {input[1]}; do
+    INPUT_ABS=$(stage_canonical "$protected_input") || { echo "ERROR: could not resolve RSEM input path: $protected_input" >&2; exit 1; }
+    case "$INPUT_ABS" in
+        "$STAT_ABS"|"$STAT_ABS"/*) echo "ERROR: RSEM input lies inside stale output path {sample}.stat: $protected_input" >&2; exit 1 ;;
+    esac
+done
+rm -f "$OUTDIR/{sample}.genes.results" "$OUTDIR/{sample}.isoforms.results" "$LOGDIR/{sample}.log"
+if [ -L "$STAT_OUT" ]; then
+    rm -f "$STAT_OUT"
+elif [ -d "$STAT_OUT" ]; then
+    rm -rf "$STAT_OUT"
+elif [ -e "$STAT_OUT" ]; then
+    rm -f "$STAT_OUT"
+fi
 INDEX=$(find -L {input[1]} -name "*.grp" | sed 's/\\.grp$//')
 [ -n "$INDEX" ] || { echo "ERROR: RSEM index files not found under {input[1]}" >&2; exit 1; }
 STRANDEDNESS="{meta.strandedness}"
@@ -1021,15 +1057,19 @@ if ! rsem-calculate-expression \\
     --alignments \\
     $STRAND \\
     --paired-end \\
+    --estimate-rspd \\
+    --no-bam-output \\
     {input[0]} \\
     $INDEX \\
     "$SCRATCH/{sample}" > "$SCRATCH/{sample}.log" 2>&1; then
     cat "$SCRATCH/{sample}.log" >&2 || true
     exit 1
 fi
-for f in {sample}.genes.results {sample}.isoforms.results {sample}.stat {sample}.log; do
+for f in {sample}.genes.results {sample}.isoforms.results {sample}.log; do
     [ -s "$SCRATCH/$f" ] || { echo "ERROR: RSEM output missing or empty for {sample}: $f" >&2; exit 1; }
 done
+[ -d "$SCRATCH/{sample}.stat" ] || { echo "ERROR: RSEM .stat directory missing for {sample}: {sample}.stat" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.stat/{sample}.cnt" ] || { echo "ERROR: RSEM .stat count file missing or empty for {sample}: {sample}.stat/{sample}.cnt" >&2; exit 1; }
 mkdir -p "$LOGDIR" "$OUTDIR"
 mv "$SCRATCH/{sample}.genes.results" "$SCRATCH/{sample}.isoforms.results" "$SCRATCH/{sample}.stat" "$OUTDIR/"
 mv "$SCRATCH/{sample}.log" "$LOGDIR/"

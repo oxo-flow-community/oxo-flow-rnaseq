@@ -624,7 +624,7 @@ being hardcoded.
 | branch / key | status | notes |
 |---|---|---|
 | default `star_salmon` | supported | FastQC, fq lint, TrimGalore, STAR, Salmon alignment-mode, tximport + SummarizedExperiment, StringTie, featureCounts, RSeQC/dupRadar/Qualimap/DESeq2 QC, bigWig, MultiQC |
-| `aligner = star_rsem` | supported | RSEM `--alignments` mode; `.stat` MultiQC contributor; read-source twins (BBSplit/SortMeRNA/Bowtie2/Ribodetector), UMI prepare + `_umi` RSEM, and `deseq2_qc_rsem` are covered offline by executed stub shells (see Test; live profile currently stale/`not_verified`) |
+| `aligner = star_rsem` | supported | RSEM `--alignments` mode with upstream `--estimate-rspd --no-bam-output`; real `.stat/` directory (`<sample>.cnt`) MultiQC contributor; read-source twins (BBSplit/SortMeRNA/Bowtie2/Ribodetector), UMI prepare + `_umi` RSEM, and `deseq2_qc_rsem` are covered offline by executed stub shells (see Test; live profile currently stale/`not_verified`) |
 | `aligner = hisat2` | supported | HISAT2 index builder requests 12 CPUs / 200 GB |
 | `aligner = bowtie2_salmon` | supported | Bowtie2 to transcriptome + Salmon on orig_bam; fixture QC plots are illustrative only |
 | `pseudo_aligner = salmon` / `kallisto` | supported | quant under `results/<pseudo_aligner>/<sample>/`; shared tx2gene/tximport/SE/DESeq2 |
@@ -694,9 +694,13 @@ with deterministic stub packages), STAR+RSEM branch coverage (the rendered
 `star_align_rsem` and read-source twin shells, `rsem_index_path_guard` /
 `rsem_index`, `rsem_calculateexpression` and `_umi`,
 `umitools_prepareforrsem`, and `deseq2_qc_rsem`: plan/twin-exclusivity gates,
-exact argv/flags, deterministic numeric table assertions, stale-output rerun
-cleanup, fail-closed missing/empty output injection, and scratch cleanup; the
-`deseq2_qc_rsem` wrapper is also exercised against the stub R packages),
+exact argv/flags (including upstream `--estimate-rspd --no-bam-output`),
+deterministic numeric table assertions, stale-output rerun cleanup for real
+`.stat/` directories plus legacy file/symlink shapes and an input-inside-output
+guard, fail-closed missing/empty output injection including `.stat/<sample>.cnt`,
+and scratch cleanup; `stage_multiqc.sh` tests cover real `.stat/` directory
+staging, missing/empty `.cnt` failures, and legacy regular-file compatibility;
+the `deseq2_qc_rsem` wrapper is also exercised against the stub R packages),
 fail-closed helper-script tests, Markdown table integrity checks, and
 failure-injection/regression checks; it exits non-zero on any failure.
 

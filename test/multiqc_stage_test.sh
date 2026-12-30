@@ -226,6 +226,69 @@ fi
 grep -F -q 'results/star_rsem/S1.stat' "$TMP/rsem_missing.err"
 echo "  missing RSEM .stat fails closed under star_rsem"
 
+run_rsem_stat_stage() {
+    local out="$1" err="$2"; shift 2
+    rm -rf "$FIX/mqc_stage"
+    (
+        cd "$FIX"
+        bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+            --aligner star_rsem --pseudo-aligner "" --with-umi false \
+            --umi-dedup-tool umitools --skip-alignment false --skip-fastqc true \
+            --skip-trimming true --skip-linting true --skip-qc true \
+            --skip-deseq2-qc false --skip-quantification-merge false \
+            --skip-pseudo-alignment false --skip-markduplicates true --samples S1 \
+            -- "${base_inputs[@]}" "$@"
+    ) >"$out" 2>"$err"
+}
+
+# Real RSEM 1.3.x .stat is a directory containing <sample>.cnt; staging must
+# preserve the directory so MultiQC's rsem module can find the cnt file.
+setup_default_fixture
+rm -rf "$FIX/results/star_rsem"
+mkdir -p "$FIX/results/star_rsem/S1.stat"
+printf '0 5 2 7\n4 1 0\n7 3\n0 0\n1 1\n2 2\nInf 2\n' > "$FIX/results/star_rsem/S1.stat/S1.cnt"
+run_rsem_stat_stage "$TMP/rsem_dir.out" "$TMP/rsem_dir.err" results/star_rsem/S1.stat
+grep -F -q 'staged ' "$TMP/rsem_dir.out"
+test -d "$FIX/mqc_stage/S1.stat"
+test -s "$FIX/mqc_stage/S1.stat/S1.cnt"
+grep -F -q '0 5 2 7' "$FIX/mqc_stage/S1.stat/S1.cnt"
+echo "  RSEM .stat directory with <sample>.cnt staged for MultiQC"
+
+# A .stat directory without <sample>.cnt (missing or zero-byte) fails closed.
+setup_default_fixture
+rm -rf "$FIX/results/star_rsem"
+mkdir -p "$FIX/results/star_rsem/S1.stat"
+set +e
+run_rsem_stat_stage "$TMP/rsem_nocnt.out" "$TMP/rsem_nocnt.err" results/star_rsem/S1.stat
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || { echo "RSEM .stat directory without S1.cnt unexpectedly succeeded"; exit 1; }
+grep -F -q 'results/star_rsem/S1.stat/S1.cnt' "$TMP/rsem_nocnt.err"
+echo "  RSEM .stat directory missing <sample>.cnt fails closed"
+
+setup_default_fixture
+rm -rf "$FIX/results/star_rsem"
+mkdir -p "$FIX/results/star_rsem/S1.stat"
+: > "$FIX/results/star_rsem/S1.stat/S1.cnt"
+set +e
+run_rsem_stat_stage "$TMP/rsem_zerocnt.out" "$TMP/rsem_zerocnt.err" results/star_rsem/S1.stat
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || { echo "RSEM .stat directory with empty S1.cnt unexpectedly succeeded"; exit 1; }
+grep -F -q 'results/star_rsem/S1.stat/S1.cnt' "$TMP/rsem_zerocnt.err"
+echo "  RSEM .stat directory empty <sample>.cnt fails closed"
+
+# Legacy regular-file .stat remains accepted and staged for compatibility.
+setup_default_fixture
+rm -rf "$FIX/results/star_rsem"
+mkdir -p "$FIX/results/star_rsem"
+printf 'legacy stat file\n' > "$FIX/results/star_rsem/S1.stat"
+run_rsem_stat_stage "$TMP/rsem_legacy.out" "$TMP/rsem_legacy.err" results/star_rsem/S1.stat
+grep -F -q 'staged ' "$TMP/rsem_legacy.out"
+test -f "$FIX/mqc_stage/S1.stat"
+grep -F -q 'legacy stat file' "$FIX/mqc_stage/S1.stat"
+echo "  legacy regular-file RSEM .stat staged for compatibility"
+
 # Pseudo-alignment variant: salmon quant.sf required, kallisto log optional.
 setup_default_fixture
 mkdir -p "$FIX/results/salmon/S1"

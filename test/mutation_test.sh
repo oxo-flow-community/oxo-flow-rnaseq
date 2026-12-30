@@ -19,7 +19,7 @@ fail() { echo "FAIL [mutation]: $*" >&2; exit 1; }
 
 # Fail once up front if the engine is missing: every mutation case is
 # expected to exit non-zero, so an unresolvable OXO would otherwise look
-# like 46 caught mutations.
+# like 50 caught mutations.
 if ! command -v "$OXO" >/dev/null 2>&1 && [ ! -x "$OXO" ]; then
     fail "oxo-flow binary not available: $OXO"
 fi
@@ -67,7 +67,7 @@ PY
     local sweep_jobs="${AUDIT_SWEEP_JOBS:-1}"
     # Each mutation runs the test section that owns its targeted assertion
     # (the full suite still executes every section when run normally). This
-    # keeps the 46-case mutation matrix practical on ubuntu-latest without
+    # keeps the 50-case mutation matrix practical on ubuntu-latest without
     # dropping any assertion.
     local case_env=""
     case "$name" in
@@ -106,7 +106,7 @@ PY
             case_env="STAR_RSEM_ONLY=static STAR_RSEM_FAIL_FAST=1" ;;
         rsem_index_stale_rm_removed|rsem_index_output_check_removed)
             case_env="STAR_RSEM_ONLY=index STAR_RSEM_FAIL_FAST=1" ;;
-        rsem_stale_clear_removed|rsem_nonempty_check_removed)
+        rsem_stale_clear_removed|rsem_nonempty_check_removed|rsem_stat_cnt_check_removed|rsem_estimate_rspd_flag_removed)
             case_env="STAR_RSEM_ONLY=rsem STAR_RSEM_FAIL_FAST=1" ;;
         umi_nonempty_check_removed)
             case_env="STAR_RSEM_ONLY=umi STAR_RSEM_FAIL_FAST=1" ;;
@@ -578,13 +578,13 @@ assert old in t
 p.write_text(t.replace(old, ":\n", 1))
 '
 
-# 41. rsem_calculateexpression drops rule-scoped stale-output clearing.
+# 41. rsem_calculateexpression drops rule-scoped stale .stat clearing.
 run_mutation "rsem_stale_clear_removed" "test/star_rsem_test.sh" '
 p = root / "modules/quantification.oxoflow"
 t = p.read_text()
-old = "rm -f \"$OUTDIR/{sample}.genes.results\" \"$OUTDIR/{sample}.isoforms.results\" \"$OUTDIR/{sample}.stat\" \"$LOGDIR/{sample}.log\"\n"
+old = "if [ -L \"$STAT_OUT\" ]; then\n    rm -f \"$STAT_OUT\"\nelif [ -d \"$STAT_OUT\" ]; then\n    rm -rf \"$STAT_OUT\"\nelif [ -e \"$STAT_OUT\" ]; then\n    rm -f \"$STAT_OUT\"\nfi\n"
 assert old in t
-p.write_text(t.replace(old, "# stale clearing removed\n", 1))
+p.write_text(t.replace(old, "# stale .stat clearing removed\n", 1))
 '
 
 # 42. rsem_calculateexpression accepts missing/zero-size results files.
@@ -633,13 +633,50 @@ assert old in t
 p.write_text(t.replace(old, new, 1))
 '
 
+# 47. rsem_calculateexpression accepts an empty .stat directory/missing .cnt.
+run_mutation "rsem_stat_cnt_check_removed" "test/star_rsem_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "[ -s \"$SCRATCH/{sample}.stat/{sample}.cnt\" ] || { echo \"ERROR: RSEM .stat count file missing or empty for {sample}: {sample}.stat/{sample}.cnt\" >&2; exit 1; }\n"
+assert old in t
+p.write_text(t.replace(old, ":\n", 1))
+'
+
+# 48. rsem_calculateexpression drops the upstream --estimate-rspd flag.
+run_mutation "rsem_estimate_rspd_flag_removed" "test/star_rsem_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "    --estimate-rspd \\\\\n"
+assert old in t
+p.write_text(t.replace(old, "", 1))
+'
+
+# 49. stage_multiqc.sh stops validating a real RSEM .stat directory count file.
+run_mutation "stage_multiqc_stat_dir_validation_removed" "test/multiqc_stage_test.sh" '
+p = root / "scripts/stage_multiqc.sh"
+t = p.read_text()
+old = "                [ -s \"$f/$stat_cnt\" ] || die \"required MultiQC contributor is missing/empty RSEM .stat count file: $f/$stat_cnt ($REASON)\"\n"
+assert old in t
+p.write_text(t.replace(old, "                :\n", 1))
+'
+
+# 50. stage_multiqc.sh copies .stat directories as files (cannot find .cnt).
+run_mutation "stage_multiqc_stat_dir_copy_reverted" "test/multiqc_stage_test.sh" '
+p = root / "scripts/stage_multiqc.sh"
+t = p.read_text()
+old = "                cp -RL \"$f\" \"$STAGE_DIR/\"\n"
+new = "                cp -L \"$f\" \"$STAGE_DIR/\"\n"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
 while [ "${#PIDS[@]}" -gt 0 ]; do
     wait_one
 done
 # Fixed mutation-registry contract: deleting or disabling a run_mutation case
 # must fail CI rather than silently lowering the expected caught count.
-TOTAL_MUTATIONS=46
-MUTATION_SHARD_SIZE=23
+TOTAL_MUTATIONS=50
+MUTATION_SHARD_SIZE=25
 if [ "$CASE_INDEX" -ne "$TOTAL_MUTATIONS" ]; then
     fail "mutation registry has $CASE_INDEX cases, expected $TOTAL_MUTATIONS"
 fi
