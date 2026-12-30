@@ -211,8 +211,8 @@ export R_LIBS="$LIB"
 export R_LIBS_USER="$LIB"
 
 extract_rule_shell() {
-    local rule="$1" out="$2"
-    "$OXO" debug main.oxoflow > "$TMP/debug.txt" 2>&1
+    local rule="$1" out="$2" wfdir="${3:-$ROOT}"
+    ( cd "$wfdir" && "$OXO" debug main.oxoflow > "$TMP/debug.txt" 2>&1 )
     awk -v rule="$rule" '
         $0 == "── Rule: " rule " ──" { in_rule = 1; next }
         in_rule && /^── Rule: / { exit }
@@ -346,6 +346,93 @@ OUT="$W/results/star_salmon/deseq2_qc"
 grep -q '^skipped.*reason=no_quantified_samples' "$OUT/deseq2.qc.status" || fail "no-quantified-samples status wrong"
 test -s "$OUT/deseq2.plots.pdf" && test -s "$OUT/deseq2.dds.RData" || fail "empty-sample outputs missing"
 echo "  no-quantified-samples deseq2_qc graceful-skip outputs PASS"
+
+# ---------------------------------------------------------------------------
+# 1b. deseq2_qc_rsem: real R stub-package numeric run through the star_rsem
+#     rule shell (count_col 3 / id_col 1, STAR_RSEM mqc headers, skipped branch)
+# ---------------------------------------------------------------------------
+RSEM_WF="$TMP/rsem_wf"
+mkdir -p "$RSEM_WF/test"
+cp -R "$ROOT/modules" "$ROOT/scripts" "$ROOT/envs" "$ROOT/assets" "$RSEM_WF/"
+cp -R "$ROOT/test/fixtures" "$RSEM_WF/test/fixtures"
+sed 's/^aligner = .*/aligner = "star_rsem"/' "$ROOT/main.oxoflow" > "$RSEM_WF/main.oxoflow"
+extract_rule_shell "quantification::deseq2_qc_rsem" "$TMP/deseq2_rsem.shell" "$RSEM_WF"
+
+W="$TMP/rsem_normal"
+mkdir -p "$W/results/star_rsem"
+printf 'gene_id\tgene_name\tS1\tS2\nG1\tGN1\t10\t20\nG2\tGN2\t30\t60\nG3\tGN3\t50\t100\nG4\tGN4\t70\t140\n' \
+    > "$W/results/star_rsem/rsem.merged.gene_counts_length_scaled.tsv"
+run_deseq_shell "$W" "$TMP/deseq2_rsem.shell"
+OUT="$W/results/star_rsem/deseq2_qc"
+for f in deseq2.dds.RData deseq2.pca.vals.txt deseq2.plots.pdf deseq2.sample.dists.txt \
+         size_factors/deseq2.size_factors.RData star_rsem.pca.vals_mqc.tsv \
+         star_rsem.sample.dists_mqc.tsv R_sessionInfo.log deseq2.qc.status; do
+    [ -s "$OUT/$f" ] || fail "normal deseq2_qc_rsem missing/empty output $f"
+done
+grep -q '^ok' "$OUT/deseq2.qc.status" || fail "normal deseq2_qc_rsem status is not ok"
+grep -Fq "#id: 'star_rsem_deseq2_pca'" "$OUT/star_rsem.pca.vals_mqc.tsv" || fail "rsem pca mqc id header missing"
+grep -Fq "#section_name: 'STAR_RSEM DESeq2 PCA plot'" "$OUT/star_rsem.pca.vals_mqc.tsv" || fail "rsem pca mqc section header missing"
+grep -Fq "#anchor: 'star_rsem_deseq2_pca'" "$OUT/star_rsem.pca.vals_mqc.tsv" || fail "rsem pca mqc anchor missing"
+grep -Fq "#id: 'star_rsem_deseq2_clustering'" "$OUT/star_rsem.sample.dists_mqc.tsv" || fail "rsem clustering mqc id header missing"
+grep -Fq "#section_name: 'STAR_RSEM DESeq2 sample similarity'" "$OUT/star_rsem.sample.dists_mqc.tsv" || fail "rsem clustering mqc section header missing"
+"$RSCRIPT" - "$OUT" <<'RS'
+args <- commandArgs(trailingOnly = TRUE)
+out <- args[1]
+pca <- read.delim(file.path(out, "deseq2.pca.vals.txt"), check.names = FALSE)
+stopifnot(nrow(pca) == 2, ncol(pca) == 3, is.numeric(pca[[2]]), is.numeric(pca[[3]]))
+stopifnot(all(c("S1", "S2") %in% pca$sample))
+pca_mqc <- read.delim(file.path(out, "star_rsem.pca.vals_mqc.tsv"), comment.char = "#", check.names = FALSE)
+stopifnot(nrow(pca_mqc) == 2, all(c("S1", "S2") %in% pca_mqc$sample), is.numeric(pca_mqc[[2]]), is.numeric(pca_mqc[[3]]))
+dists <- read.delim(file.path(out, "deseq2.sample.dists.txt"), check.names = FALSE)
+stopifnot(nrow(dists) == 2, all(c("S1", "S2") %in% colnames(dists)))
+stopifnot(isTRUE(all.equal(dists$S1[dists$sample == "S2"], dists$S2[dists$sample == "S1"])))
+stopifnot(dists$S1[dists$sample == "S1"] == 0, dists$S2[dists$sample == "S2"] == 0)
+dists_mqc <- read.delim(file.path(out, "star_rsem.sample.dists_mqc.tsv"), comment.char = "#", check.names = FALSE)
+stopifnot(nrow(dists_mqc) == 2, all(c("S1", "S2") %in% colnames(dists_mqc)))
+load(file.path(out, "size_factors", "deseq2.size_factors.RData"))
+# gene_id/gene_name columns precede S1/S2; count_col 3 must select counts, not gene ids.
+stopifnot(isTRUE(all.equal(as.numeric(normFactors), c(1 / sqrt(2), sqrt(2)), tolerance = 1e-12)))
+stopifnot(isTRUE(all.equal(as.numeric(readLines(file.path(out, "size_factors", "S1.txt"))), 1 / sqrt(2), tolerance = 1e-6)))
+stopifnot(isTRUE(all.equal(as.numeric(readLines(file.path(out, "size_factors", "S2.txt"))), sqrt(2), tolerance = 1e-6)))
+e <- new.env()
+load(file.path(out, "deseq2.dds.RData"), envir = e)
+stopifnot(inherits(e$dds, "StubDDS"), "vst" %in% names(e$dds$assays))
+RS
+head -c 5 "$OUT/deseq2.plots.pdf" | grep -q '%PDF' || fail "normal deseq2_qc_rsem plots pdf is not a PDF"
+# Rerun over stale outputs: stale size_factors/S9.txt must be removed.
+printf 'stale\n' > "$OUT/size_factors/S9.txt"
+sleep 0.05
+run_deseq_shell "$W" "$TMP/deseq2_rsem.shell"
+[ ! -e "$OUT/size_factors/S9.txt" ] || fail "rsem stale size_factors file survived rerun"
+echo "  normal deseq2_qc_rsem numeric + header + rerun assertions PASS"
+
+W="$TMP/rsem_one_sample"
+mkdir -p "$W/results/star_rsem"
+printf 'gene_id\tgene_name\tS1\nG1\tGN1\t10\nG2\tGN2\t20\nG3\tGN3\t30\n' \
+    > "$W/results/star_rsem/rsem.merged.gene_counts_length_scaled.tsv"
+run_deseq_shell "$W" "$TMP/deseq2_rsem.shell"
+OUT="$W/results/star_rsem/deseq2_qc"
+for f in deseq2.dds.RData deseq2.pca.vals.txt deseq2.plots.pdf deseq2.sample.dists.txt \
+         size_factors/deseq2.size_factors.RData star_rsem.pca.vals_mqc.tsv \
+         star_rsem.sample.dists_mqc.tsv R_sessionInfo.log deseq2.qc.status; do
+    [ -s "$OUT/$f" ] || fail "one-sample deseq2_qc_rsem missing/empty output $f"
+done
+grep -q '^skipped' "$OUT/deseq2.qc.status" || fail "one-sample deseq2_qc_rsem status is not skipped"
+grep -q 'samples=1' "$OUT/deseq2.qc.status" || fail "one-sample deseq2_qc_rsem lacks sample count"
+grep -Fq "#id: 'star_rsem_deseq2_pca'" "$OUT/star_rsem.pca.vals_mqc.tsv" || fail "one-sample rsem mqc header missing"
+"$RSCRIPT" - "$OUT" <<'RS'
+args <- commandArgs(trailingOnly = TRUE)
+out <- args[1]
+pca <- read.delim(file.path(out, "deseq2.pca.vals.txt"))
+stopifnot(nrow(pca) == 0, identical(colnames(pca), c("sample", "PC1", "PC2")))
+pca_mqc <- read.delim(file.path(out, "star_rsem.pca.vals_mqc.tsv"), comment.char = "#")
+stopifnot(nrow(pca_mqc) == 0, identical(colnames(pca_mqc), c("sample", "PC1", "PC2")))
+dists <- read.delim(file.path(out, "deseq2.sample.dists.txt"))
+stopifnot(nrow(dists) == 0, identical(colnames(dists), "sample"))
+load(file.path(out, "size_factors", "deseq2.size_factors.RData"))
+stopifnot(is.numeric(normFactors), length(normFactors) == 1, is.finite(normFactors[[1]]))
+RS
+echo "  one-sample deseq2_qc_rsem graceful-skip outputs PASS"
 
 # ---------------------------------------------------------------------------
 # 2. summarizedexperiment.r: assay-name/file mapping + augmented transcript rowData

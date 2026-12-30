@@ -427,7 +427,7 @@ expand_inputs = [
     # BAMs, picard metrics, featureCounts summary + biotype tables, RSeQC
     # outputs, dupRadar MultiQC tables, Qualimap results (staged into <id>/
     # subdirs), UMI-tools genome-side dedup logs (with_umi+umitools only),
-    # UMI-dedup BAM stats (with_umi=true), RSEM per-sample .stat files
+    # UMI-dedup BAM stats (with_umi=true), RSEM per-sample .stat directories
     # (aligner=star_rsem only), and aligner/pseudo-specific logs (selected
     # by layout in scripts/stage_multiqc.sh). The patterns mirror the
     # upstream MultiQC channels exactly: inactive conditional contributors

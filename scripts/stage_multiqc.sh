@@ -365,12 +365,30 @@ for f in "$@"; do
         continue
     fi
 
-    if [ ! -f "$f" ]; then
-        die "required MultiQC contributor is missing: $f ($REASON)"
-    fi
-    if [ ! -s "$f" ]; then
-        die "required MultiQC contributor is empty: $f ($REASON)"
-    fi
+    case "$f" in
+        *.stat)
+            # Real RSEM 1.3.x writes <prefix>.stat/ as a directory containing
+            # <prefix>.cnt (MultiQC searches *.cnt recursively); keep accepting
+            # a non-empty legacy regular .stat file for compatibility.
+            if [ -d "$f" ]; then
+                stat_cnt="$(basename "$f" .stat).cnt"
+                [ -s "$f/$stat_cnt" ] || die "required MultiQC contributor is missing/empty RSEM .stat count file: $f/$stat_cnt ($REASON)"
+            elif [ -L "$f" ] || [ -e "$f" ]; then
+                [ -f "$f" ] || die "required MultiQC contributor is not a regular file or RSEM .stat directory: $f ($REASON)"
+                [ -s "$f" ] || die "required MultiQC contributor is empty: $f ($REASON)"
+            else
+                die "required MultiQC contributor is missing: $f ($REASON)"
+            fi
+            ;;
+        *)
+            if [ ! -f "$f" ]; then
+                die "required MultiQC contributor is missing: $f ($REASON)"
+            fi
+            if [ ! -s "$f" ]; then
+                die "required MultiQC contributor is empty: $f ($REASON)"
+            fi
+            ;;
+    esac
 
     # MultiQC 1.35's RSeQC junction_saturation parser divides by the last
     # novel-junction count and aborts the whole RSeQC module on zero (it only
@@ -413,6 +431,15 @@ for f in "$@"; do
             d="$STAGE_DIR/$(basename "$(dirname "$f")")"
             mkdir -p "$d"
             cp -L "$f" "$d/"
+            ;;
+        *.stat)
+            if [ -d "$f" ]; then
+                # Preserve the real RSEM .stat directory so MultiQC's rsem
+                # module can find <sample>.cnt inside it.
+                cp -RL "$f" "$STAGE_DIR/"
+            else
+                cp -L "$f" "$STAGE_DIR/"
+            fi
             ;;
         */kallisto_quant.log)
             cp -L "$f" "$STAGE_DIR/$(basename "$(dirname "$f")").kallisto_quant.log"

@@ -782,10 +782,21 @@ output = [
 ]
 shell = """
 set -euo pipefail
-umi_tools prepare-for-rsem --stdin={input[0]} --stdout={sample}.umi_dedup.transcriptome.filtered.bam --log={sample}.umi_dedup.transcriptome.filtered.prepare_for_rsem.log
-mkdir -p {config.out_dir}/{config.aligner}/umitools/prepare_for_quantification_log
-mv {sample}.umi_dedup.transcriptome.filtered.bam {config.out_dir}/{config.aligner}/
-mv {sample}.umi_dedup.transcriptome.filtered.prepare_for_rsem.log {config.out_dir}/{config.aligner}/umitools/prepare_for_quantification_log/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_prepareforrsem.{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+OUTDIR={config.out_dir}/{config.aligner}
+LOGDIR=$OUTDIR/umitools/prepare_for_quantification_log
+rm -f "$OUTDIR/{sample}.umi_dedup.transcriptome.filtered.bam" "$LOGDIR/{sample}.umi_dedup.transcriptome.filtered.prepare_for_rsem.log"
+if ! umi_tools prepare-for-rsem --stdin={input[0]} --stdout="$SCRATCH/{sample}.umi_dedup.transcriptome.filtered.bam" --log="$SCRATCH/{sample}.umi_dedup.transcriptome.filtered.prepare_for_rsem.log"; then
+    cat "$SCRATCH/{sample}.umi_dedup.transcriptome.filtered.prepare_for_rsem.log" >&2 || true
+    exit 1
+fi
+for f in {sample}.umi_dedup.transcriptome.filtered.bam {sample}.umi_dedup.transcriptome.filtered.prepare_for_rsem.log; do
+    [ -s "$SCRATCH/$f" ] || { echo "ERROR: umi_tools prepare-for-rsem output missing or empty for {sample}: $f" >&2; exit 1; }
+done
+mkdir -p "$OUTDIR" "$LOGDIR"
+mv "$SCRATCH/{sample}.umi_dedup.transcriptome.filtered.bam" "$OUTDIR/"
+mv "$SCRATCH/{sample}.umi_dedup.transcriptome.filtered.prepare_for_rsem.log" "$LOGDIR/"
 """
 when = "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -902,11 +913,13 @@ if [ -n "{config.rsem_index}" ]; then
     ln -s "$SRC_LINK" "$TARGET"
     exit 0
 fi
-rm -rf rsem {config.out_dir}/reference/rsem_index
-mkdir -p rsem {config.out_dir}/reference
-rsem-prepare-reference --gtf {input[1]} --num-threads 12 {input[0]} rsem/genome
-mv rsem {output[0]}
-[ -d {output[0]} ] && [ -n "$(ls -A {output[0]})" ] || { echo "ERROR: rsem-prepare-reference produced no index files" >&2; exit 1; }
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rsem_index.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -rf {config.out_dir}/reference/rsem_index
+mkdir -p "$SCRATCH/rsem" {config.out_dir}/reference
+rsem-prepare-reference --gtf {input[1]} --num-threads 12 {input[0]} "$SCRATCH/rsem/genome"
+[ -n "$(ls -A "$SCRATCH/rsem")" ] || { echo "ERROR: rsem-prepare-reference produced no index files" >&2; exit 1; }
+mv "$SCRATCH/rsem" {output[0]}
 """
 depends_on = ["rsem_index_path_guard"]
 when = "config.aligner == 'star_rsem' && !config.skip_alignment"
@@ -932,8 +945,27 @@ output = [
 ]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rsem.{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
+OUTDIR={config.out_dir}/{config.aligner}
+LOGDIR=$OUTDIR/log
+STAT_OUT="$OUTDIR/{sample}.stat"
+STAT_ABS=$(stage_canonical "$STAT_OUT") || { echo "ERROR: could not resolve declared RSEM .stat output path: $STAT_OUT" >&2; exit 1; }
+for protected_input in {input[0]} {input[1]}; do
+    INPUT_ABS=$(stage_canonical "$protected_input") || { echo "ERROR: could not resolve RSEM input path: $protected_input" >&2; exit 1; }
+    case "$INPUT_ABS" in
+        "$STAT_ABS"|"$STAT_ABS"/*) echo "ERROR: RSEM input lies inside stale output path {sample}.stat: $protected_input" >&2; exit 1 ;;
+    esac
+done
+rm -f "$OUTDIR/{sample}.genes.results" "$OUTDIR/{sample}.isoforms.results" "$LOGDIR/{sample}.log"
+if [ -L "$STAT_OUT" ]; then
+    rm -f "$STAT_OUT"
+elif [ -d "$STAT_OUT" ]; then
+    rm -rf "$STAT_OUT"
+elif [ -e "$STAT_OUT" ]; then
+    rm -f "$STAT_OUT"
+fi
 INDEX=$(find -L {input[1]} -name "*.grp" | sed 's/\\.grp$//')
 [ -n "$INDEX" ] || { echo "ERROR: RSEM index files not found under {input[1]}" >&2; exit 1; }
 STRANDEDNESS="{meta.strandedness}"
@@ -943,18 +975,28 @@ case "$STRANDEDNESS" in
     reverse) STRAND="--strandedness reverse" ;;
     *) STRAND= ;;
 esac
-rsem-calculate-expression \\
+if ! rsem-calculate-expression \\
     --num-threads 12 \\
     --temporary-folder "$SCRATCH/" \\
     --alignments \\
     $STRAND \\
     --paired-end \\
+    --estimate-rspd \\
+    --no-bam-output \\
     {input[0]} \\
     $INDEX \\
-    {sample} > {sample}.log 2>&1
-mkdir -p {config.out_dir}/{config.aligner}/log
-mv {sample}.genes.results {sample}.isoforms.results {sample}.stat {config.out_dir}/{config.aligner}/
-mv {sample}.log {config.out_dir}/{config.aligner}/log/
+    "$SCRATCH/{sample}" > "$SCRATCH/{sample}.log" 2>&1; then
+    cat "$SCRATCH/{sample}.log" >&2 || true
+    exit 1
+fi
+for f in {sample}.genes.results {sample}.isoforms.results {sample}.log; do
+    [ -s "$SCRATCH/$f" ] || { echo "ERROR: RSEM output missing or empty for {sample}: $f" >&2; exit 1; }
+done
+[ -d "$SCRATCH/{sample}.stat" ] || { echo "ERROR: RSEM .stat directory missing for {sample}: {sample}.stat" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.stat/{sample}.cnt" ] || { echo "ERROR: RSEM .stat count file missing or empty for {sample}: {sample}.stat/{sample}.cnt" >&2; exit 1; }
+mkdir -p "$LOGDIR" "$OUTDIR"
+mv "$SCRATCH/{sample}.genes.results" "$SCRATCH/{sample}.isoforms.results" "$SCRATCH/{sample}.stat" "$OUTDIR/"
+mv "$SCRATCH/{sample}.log" "$LOGDIR/"
 """
 when = "(config.aligner == 'star_rsem' && !config.skip_alignment && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -979,8 +1021,27 @@ output = [
 ]
 shell = """
 set -euo pipefail
+. scripts/stage_path_canonical.sh
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rsem.{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
+OUTDIR={config.out_dir}/{config.aligner}
+LOGDIR=$OUTDIR/log
+STAT_OUT="$OUTDIR/{sample}.stat"
+STAT_ABS=$(stage_canonical "$STAT_OUT") || { echo "ERROR: could not resolve declared RSEM .stat output path: $STAT_OUT" >&2; exit 1; }
+for protected_input in {input[0]} {input[1]}; do
+    INPUT_ABS=$(stage_canonical "$protected_input") || { echo "ERROR: could not resolve RSEM input path: $protected_input" >&2; exit 1; }
+    case "$INPUT_ABS" in
+        "$STAT_ABS"|"$STAT_ABS"/*) echo "ERROR: RSEM input lies inside stale output path {sample}.stat: $protected_input" >&2; exit 1 ;;
+    esac
+done
+rm -f "$OUTDIR/{sample}.genes.results" "$OUTDIR/{sample}.isoforms.results" "$LOGDIR/{sample}.log"
+if [ -L "$STAT_OUT" ]; then
+    rm -f "$STAT_OUT"
+elif [ -d "$STAT_OUT" ]; then
+    rm -rf "$STAT_OUT"
+elif [ -e "$STAT_OUT" ]; then
+    rm -f "$STAT_OUT"
+fi
 INDEX=$(find -L {input[1]} -name "*.grp" | sed 's/\\.grp$//')
 [ -n "$INDEX" ] || { echo "ERROR: RSEM index files not found under {input[1]}" >&2; exit 1; }
 STRANDEDNESS="{meta.strandedness}"
@@ -990,18 +1051,28 @@ case "$STRANDEDNESS" in
     reverse) STRAND="--strandedness reverse" ;;
     *) STRAND= ;;
 esac
-rsem-calculate-expression \\
+if ! rsem-calculate-expression \\
     --num-threads 12 \\
     --temporary-folder "$SCRATCH/" \\
     --alignments \\
     $STRAND \\
     --paired-end \\
+    --estimate-rspd \\
+    --no-bam-output \\
     {input[0]} \\
     $INDEX \\
-    {sample} > {sample}.log 2>&1
-mkdir -p {config.out_dir}/{config.aligner}/log
-mv {sample}.genes.results {sample}.isoforms.results {sample}.stat {config.out_dir}/{config.aligner}/
-mv {sample}.log {config.out_dir}/{config.aligner}/log/
+    "$SCRATCH/{sample}" > "$SCRATCH/{sample}.log" 2>&1; then
+    cat "$SCRATCH/{sample}.log" >&2 || true
+    exit 1
+fi
+for f in {sample}.genes.results {sample}.isoforms.results {sample}.log; do
+    [ -s "$SCRATCH/$f" ] || { echo "ERROR: RSEM output missing or empty for {sample}: $f" >&2; exit 1; }
+done
+[ -d "$SCRATCH/{sample}.stat" ] || { echo "ERROR: RSEM .stat directory missing for {sample}: {sample}.stat" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.stat/{sample}.cnt" ] || { echo "ERROR: RSEM .stat count file missing or empty for {sample}: {sample}.stat/{sample}.cnt" >&2; exit 1; }
+mkdir -p "$LOGDIR" "$OUTDIR"
+mv "$SCRATCH/{sample}.genes.results" "$SCRATCH/{sample}.isoforms.results" "$SCRATCH/{sample}.stat" "$OUTDIR/"
+mv "$SCRATCH/{sample}.log" "$LOGDIR/"
 """
 when = "(config.aligner == 'star_rsem' && !config.skip_alignment && config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1288,6 +1359,9 @@ shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/deseq2_qc.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
+OUTDIR={config.out_dir}/{config.aligner}/deseq2_qc
+rm -f "$OUTDIR/deseq2.dds.RData" "$OUTDIR/deseq2.pca.vals.txt" "$OUTDIR/deseq2.plots.pdf" "$OUTDIR/deseq2.sample.dists.txt" "$OUTDIR/{config.aligner}.pca.vals_mqc.tsv" "$OUTDIR/{config.aligner}.sample.dists_mqc.tsv" "$OUTDIR/R_sessionInfo.log" "$OUTDIR/deseq2.qc.status"
+rm -rf "$OUTDIR/size_factors"
 VST_FLAG=""
 if [ "{config.deseq2_vst}" = "true" ]; then
     VST_FLAG="--vst TRUE"
@@ -1301,6 +1375,10 @@ Rscript scripts/deseq2_qc.r \\
     --sample_suffix '' \\
     --count_col 3 \\
     $VST_FLAG
+for f in deseq2.dds.RData deseq2.pca.vals.txt deseq2.plots.pdf deseq2.sample.dists.txt R_sessionInfo.log deseq2.qc.status; do
+    [ -s "$SCRATCH/$f" ] || { echo "ERROR: deseq2_qc.r output missing or empty: $f" >&2; exit 1; }
+done
+[ -s "$SCRATCH/size_factors/deseq2.size_factors.RData" ] || { echo "ERROR: deseq2_qc size_factors RData missing" >&2; exit 1; }
 [ -s "$SCRATCH/deseq2.qc.status" ] || { echo "ERROR: deseq2_qc.r did not write deseq2.qc.status" >&2; exit 1; }
 [ -s "$SCRATCH/R_sessionInfo.log" ] || { echo "ERROR: deseq2_qc.r did not write R_sessionInfo.log" >&2; exit 1; }
 sed "s/deseq2_pca/{config.aligner}_deseq2_pca/g" <{input[1]} > "$SCRATCH/pca_header.tmp"
