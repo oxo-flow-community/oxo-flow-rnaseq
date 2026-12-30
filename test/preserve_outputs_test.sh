@@ -978,7 +978,7 @@ EOF
     for helper in core_checks.sh multiqc_stage_test.sh multiqc_publish_test.sh \
                   r_scripts_test.sh star_index_test.sh fastq_gate_test.sh \
                   trim_gate_test.sh star_rsem_test.sh branch_checks_test.sh \
-                  audit_fixes_test.sh \
+                  optional_branches_test.sh audit_fixes_test.sh \
                   audit_sweep_test.sh mutation_test.sh; do
         cat > "$sb/repo/test/$helper" <<'EOF'
 #!/usr/bin/env bash
@@ -1010,7 +1010,9 @@ EOF
         "$sb/repo/test"/r_scripts_test.sh "$sb/repo/test"/star_index_test.sh \
         "$sb/repo/test"/fastq_gate_test.sh "$sb/repo/test"/trim_gate_test.sh \
         "$sb/repo/test"/star_rsem_test.sh \
-        "$sb/repo/test"/branch_checks_test.sh "$sb/repo/test"/audit_fixes_test.sh \
+        "$sb/repo/test"/branch_checks_test.sh \
+        "$sb/repo/test"/optional_branches_test.sh \
+        "$sb/repo/test"/audit_fixes_test.sh \
         "$sb/repo/test"/audit_sweep_test.sh "$sb/repo/test"/mutation_test.sh \
         "$sb/bin/python3" "$sb/bin/mktemp"
 }

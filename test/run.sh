@@ -78,6 +78,9 @@ if want branches; then
 
   echo "==> Branch/config sweep: UMI knobs, contaminant guard, HISAT2 strand, MultiQC custom content, fail-closed scripts"
   bash test/branch_checks_test.sh "$OXO"
+
+  echo "==> Phase-2 gated branches: contaminant screening, bigWig chain, rRNA removal/BBSplit"
+  bash test/optional_branches_test.sh "$OXO"
 fi
 
 if want audit-fixes; then
