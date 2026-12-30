@@ -115,6 +115,9 @@ aligner = "star_salmon"
 contaminant_screening = ""
 contaminant_screening_input = "trimmed"
 kraken_db = ""
+# Bracken taxonomic level (upstream --bracken_precision, default 'S'; one of
+# D, P, C, O, F, G, S; invalid values fail closed in contaminant::bracken).
+bracken_precision = "S"
 save_kraken_assignments = false
 save_kraken_unassigned = false
 sylph_db = ""
