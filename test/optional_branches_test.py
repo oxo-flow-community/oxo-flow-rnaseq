@@ -59,6 +59,42 @@ _ONLY = {s.strip() for s in os.environ.get("OPTIONAL_BRANCHES_ONLY", "").split("
 SECTIONS = _ONLY or {"static", "plan", "contaminant", "bigwig", "rrna"}
 
 
+def expected_effective_threads(declared):
+    """Mirror the engine's machine clamp for `{effective_threads}`.
+
+    Rules that use `{effective_threads}` (kraken2, sylph_profile) render
+    min(declared, detected CPUs); GitHub runners detect fewer CPUs than a
+    developer host, so a literal 8 would fail on CI.  Match num_cpus::get()
+    via CPU affinity plus any tighter cgroup v2 cpu.max quota.
+    """
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except AttributeError:
+        cpus = os.cpu_count() or 1
+    try:
+        rel = None
+        for line in pathlib.Path("/proc/self/cgroup").read_text().splitlines():
+            if line.startswith("0::"):
+                rel = line[3:]
+                break
+        if rel is not None:
+            root = pathlib.Path("/sys/fs/cgroup")
+            cur = root / rel.lstrip("/")
+            while True:
+                p = cur / "cpu.max"
+                if p.exists():
+                    f = p.read_text().split()
+                    if f and f[0] != "max":
+                        quota = max(1, int(f[0]) // max(1, int(f[1])))
+                        cpus = min(cpus, quota)
+                if cur == root or cur.parent == cur:
+                    break
+                cur = cur.parent
+    except (OSError, ValueError):
+        pass
+    return str(min(declared, max(1, cpus)))
+
+
 class TestFailure(Exception):
     pass
 
@@ -1249,7 +1285,8 @@ def contaminant_section():
     if calls:
         a = calls[0]["argv"]
         check(a[:2] == ["--db", "test/fixtures/db"], "kraken2 --db wrong: %r" % a[:2])
-        check(a[2:4] == ["--threads", "8"], "kraken2 --threads wrong")
+        check(a[2:4] == ["--threads", expected_effective_threads(8)],
+              "kraken2 --threads wrong")
         check(a[4] == "--report" and a[5].startswith(str(tmp))
               and a[5].endswith("kraken2.S1.XXXXXX/S1.kraken2.report.txt") is False
               and "kraken2.S1." in a[5] and a[5].endswith("/S1.kraken2.report.txt"),
@@ -1418,7 +1455,7 @@ def contaminant_section():
     calls = read_calls("sylph")
     if calls:
         a = calls[0]["argv"]
-        check(a[:7] == ["profile", "-t", "8", "-c", "100", "-u",
+        check(a[:7] == ["profile", "-t", expected_effective_threads(8), "-c", "100", "-u",
                         "test/fixtures/sylph.db"],
               "sylph argv wrong: %r" % a[:8])
         check("-1" in a and a[a.index("-1") + 1] == "results/trimgalore/S1_trimmed_1_val_1.fq.gz",
