@@ -19,7 +19,7 @@ fail() { echo "FAIL [mutation]: $*" >&2; exit 1; }
 
 # Fail once up front if the engine is missing: every mutation case is
 # expected to exit non-zero, so an unresolvable OXO would otherwise look
-# like 66 caught mutations.
+# like 67 caught mutations.
 if ! command -v "$OXO" >/dev/null 2>&1 && [ ! -x "$OXO" ]; then
     fail "oxo-flow binary not available: $OXO"
 fi
@@ -67,7 +67,7 @@ PY
     local sweep_jobs="${AUDIT_SWEEP_JOBS:-1}"
     # Each mutation runs the test section that owns its targeted assertion
     # (the full suite still executes every section when run normally). This
-    # keeps the 66-case mutation matrix practical on ubuntu-latest without
+    # keeps the 67-case mutation matrix practical on ubuntu-latest without
     # dropping any assertion.
     local case_env=""
     case "$name" in
@@ -112,7 +112,7 @@ PY
             case_env="STAR_RSEM_ONLY=umi STAR_RSEM_FAIL_FAST=1" ;;
         deseq2_rsem_stale_clear_removed|deseq2_rsem_raw_check_removed|deseq2_rsem_header_substitution_dropped)
             case_env="STAR_RSEM_ONLY=deseq2 STAR_RSEM_FAIL_FAST=1" ;;
-        kraken2_stale_clear_removed|kraken2_report_empty_check_removed|bracken_precision_flag_hardcoded|bracken_report_w_check_weakened|sylphtax_multi_output_check_removed)
+        kraken2_stale_clear_removed|kraken2_report_empty_check_removed|kraken2_unclassified_gz_template|bracken_precision_flag_hardcoded|bracken_report_w_check_weakened|sylphtax_multi_output_check_removed)
             case_env="OPTIONAL_BRANCHES_ONLY=contaminant OPTIONAL_BRANCHES_FAIL_FAST=1" ;;
         genomecov_empty_bedgraph_rejected|bigwig_empty_output_check_removed|genomecov_stale_clear_removed)
             case_env="OPTIONAL_BRANCHES_ONLY=bigwig OPTIONAL_BRANCHES_FAIL_FAST=1" ;;
@@ -825,26 +825,33 @@ assert old in t
 p.write_text(t.replace(old, "    :\n", 1))
 '
 
+# 67. contaminant::kraken2 regresses to a .fastq.gz --unclassified-out
+# template, which real Kraken2 2.1.6 never writes (it always emits plain
+# FASTQ); the stub rejects the template and the executed optional branch fails.
+run_mutation "kraken2_unclassified_gz_template" "test/optional_branches_test.sh" '
+p = root / "modules/contaminant_screening.oxoflow"
+t = p.read_text()
+old = "    UNCLASS=\"--unclassified-out $SCRATCH/{sample}.kraken2.unclassified#.fastq\""
+new = "    UNCLASS=\"--unclassified-out $SCRATCH/{sample}.kraken2.unclassified#.fastq.gz\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
 while [ "${#PIDS[@]}" -gt 0 ]; do
     wait_one
 done
 # Fixed mutation-registry contract: deleting or disabling a run_mutation case
 # must fail CI rather than silently lowering the expected caught count.
-TOTAL_MUTATIONS=66
-MUTATION_SHARD_SIZE=33
+TOTAL_MUTATIONS=67
 if [ "$CASE_INDEX" -ne "$TOTAL_MUTATIONS" ]; then
     fail "mutation registry has $CASE_INDEX cases, expected $TOTAL_MUTATIONS"
 fi
-case "$SHARD_N" in
-    1) EXPECTED=$TOTAL_MUTATIONS ;;
-    2) EXPECTED=$MUTATION_SHARD_SIZE ;;
-    *) EXPECTED=0
-       for ((i = 1; i <= TOTAL_MUTATIONS; i++)); do
-           if [ $(( (i - 1) % SHARD_N )) -eq $((SHARD_K - 1)) ]; then
-               EXPECTED=$((EXPECTED + 1))
-           fi
-       done ;;
-esac
+EXPECTED=0
+for ((i = 1; i <= TOTAL_MUTATIONS; i++)); do
+    if [ $(( (i - 1) % SHARD_N )) -eq $((SHARD_K - 1)) ]; then
+        EXPECTED=$((EXPECTED + 1))
+    fi
+done
 if [ "$CAUGHT" -ne "$EXPECTED" ]; then
     fail "expected $EXPECTED mutations, caught $CAUGHT"
 fi

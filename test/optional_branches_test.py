@@ -38,6 +38,7 @@ OPTIONAL_BRANCHES_ONLY=static,plan,contaminant,bigwig,rrna selects sections
 """
 import gzip
 import json
+import math
 import os
 import pathlib
 import re
@@ -59,41 +60,217 @@ _ONLY = {s.strip() for s in os.environ.get("OPTIONAL_BRANCHES_ONLY", "").split("
 SECTIONS = _ONLY or {"static", "plan", "contaminant", "bigwig", "rrna"}
 
 
+def _logical_cpu_count():
+    """Match num_cpus::logical_cpus() (affinity, then online CPUs)."""
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        pass
+    try:
+        return max(1, os.cpu_count() or 1)
+    except Exception:
+        return 1
+
+
+def _parse_cgroup_subsys(text):
+    """Parse /proc/self/cgroup exactly like num_cpus::Subsys::load_cpu."""
+    found = None
+    for line in text.splitlines():
+        fields = line.split(":")
+        if len(fields) < 3:
+            continue
+        sub_systems = fields[1]
+        if sub_systems == "":
+            version = "v2"
+        else:
+            version = "v1"
+            if "cpu" not in sub_systems.split(","):
+                continue
+        if found is not None and found[0] == "v1" and version == "v2":
+            continue
+        # Use the same 3rd split field num_cpus reads (fields.next()).
+        found = (version, fields[2])
+    return found
+
+
+def _parse_mountinfo_cpu(text, version):
+    """Return (root, mount_point) for the cpu cgroup mount, like num_cpus."""
+    for line in text.splitlines():
+        fields = line.split(" ")
+        if len(fields) < 7:
+            continue
+        mnt_root, mnt_point = fields[3], fields[4]
+        try:
+            sep = fields.index("-", 5)
+        except ValueError:
+            continue
+        if sep + 1 >= len(fields):
+            continue
+        fstype = fields[sep + 1]
+        if version == "v1":
+            if fstype != "cgroup":
+                continue
+            if sep + 3 >= len(fields):
+                continue
+            super_opts = fields[sep + 3]
+            if "cpu" not in super_opts.split(","):
+                continue
+        elif version == "v2":
+            if fstype != "cgroup2":
+                continue
+        else:
+            continue
+        return mnt_root, mnt_point
+    return None
+
+
+def _cgroup_quota_cpus(cgroup_dir, version):
+    """Read only the process's own cgroup dir (num_cpus does not walk up)."""
+    d = pathlib.Path(cgroup_dir)
+    try:
+        if version == "v1":
+            quota_s = d.joinpath("cpu.cfs_quota_us").read_text().strip()
+            period_s = d.joinpath("cpu.cfs_period_us").read_text().strip()
+            if not (quota_s.isdigit() and period_s.isdigit()):
+                return None
+            quota, period = int(quota_s), int(period_s)
+        elif version == "v2":
+            raw = d.joinpath("cpu.max").read_text()
+            first = raw.splitlines()[0] if raw.splitlines() else ""
+            parts = first.split(" ")
+            if len(parts) < 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+                return None
+            quota, period = int(parts[0]), int(parts[1])
+        else:
+            return None
+    except (OSError, ValueError):
+        return None
+    if period == 0:
+        return None
+    # num_cpus uses ceil(quota_us / period_us) to saturate available CPUs.
+    return math.ceil(quota / period)
+
+
+def _detect_effective_threads(cgroup_text=None, mountinfo_text=None,
+                              fs_root="/", logical=None):
+    """Mirror num_cpus::get(): cgroup quota (own cgroup only) capped by logical CPUs."""
+    if logical is None:
+        logical = _logical_cpu_count()
+    logical = max(1, logical)
+    if cgroup_text is None or mountinfo_text is None:
+        try:
+            cgroup_text = cgroup_text if cgroup_text is not None else pathlib.Path("/proc/self/cgroup").read_text()
+            mountinfo_text = mountinfo_text if mountinfo_text is not None else pathlib.Path("/proc/self/mountinfo").read_text()
+        except OSError:
+            return logical
+    subsys = _parse_cgroup_subsys(cgroup_text)
+    if subsys is None:
+        return logical
+    version, base = subsys
+    mount = _parse_mountinfo_cpu(mountinfo_text, version)
+    if mount is None:
+        return logical
+    mnt_root, mnt_point = mount
+    try:
+        rel = pathlib.PurePosixPath(base).relative_to(pathlib.PurePosixPath(mnt_root))
+    except ValueError:
+        return logical
+    if fs_root in ("", "/"):
+        root = pathlib.Path("/")
+        mnt_path = pathlib.Path(mnt_point)
+    else:
+        root = pathlib.Path(fs_root)
+        mnt_path = root / mnt_point.lstrip("/")
+    cgroup_dir = mnt_path if str(rel) in ("", ".") else mnt_path / rel
+    quota = _cgroup_quota_cpus(cgroup_dir, version)
+    if quota is None or quota <= 0:
+        return logical
+    return max(1, min(quota, logical))
+
+
+def _effective_threads_value(declared, **kwargs):
+    return min(declared, max(1, _detect_effective_threads(**kwargs)))
+
+
 def expected_effective_threads(declared):
     """Mirror the engine's machine clamp for `{effective_threads}`.
 
     Rules that use `{effective_threads}` (kraken2, sylph_profile) render
     min(declared, detected CPUs); GitHub runners detect fewer CPUs than a
     developer host, so a literal 8 would fail on CI.  Match num_cpus::get()
-    via CPU affinity plus any tighter cgroup v2 cpu.max quota.
+    (affinity plus the process's own cgroup v1/v2 CPU quota, ceil division).
     """
-    try:
-        cpus = len(os.sched_getaffinity(0))
-    except AttributeError:
-        cpus = os.cpu_count() or 1
-    try:
-        rel = None
-        for line in pathlib.Path("/proc/self/cgroup").read_text().splitlines():
-            if line.startswith("0::"):
-                rel = line[3:]
-                break
-        if rel is not None:
-            root = pathlib.Path("/sys/fs/cgroup")
-            cur = root / rel.lstrip("/")
-            while True:
-                p = cur / "cpu.max"
-                if p.exists():
-                    f = p.read_text().split()
-                    if f and f[0] != "max":
-                        quota = max(1, int(f[0]) // max(1, int(f[1])))
-                        cpus = min(cpus, quota)
-                if cur == root or cur.parent == cur:
-                    break
-                cur = cur.parent
-    except (OSError, ValueError):
-        pass
-    return str(min(declared, max(1, cpus)))
+    return str(_effective_threads_value(declared))
 
+
+def _thread_clamp_self_test():
+    """Unit checks for the num_cpus mirror (including malformed cgroup inputs)."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="thread-clamp-") as td:
+        root = pathlib.Path(td)
+        cg = root / "sys/fs/cgroup/work"
+        cg.mkdir(parents=True)
+        cg_text = "0::/work\n"
+        mi_v2 = "30 25 0:26 / /sys/fs/cgroup rw,nosuid - cgroup2 cgroup2 rw\n"
+        (cg / "cpu.max").write_text("250000 100000\n")
+        check(_detect_effective_threads(cg_text, mi_v2, fs_root=root, logical=8) == 3,
+              "thread clamp helper: v2 quota ceiling != 3")
+        check(_detect_effective_threads(cg_text, mi_v2, fs_root=root, logical=2) == 2,
+              "thread clamp helper: v2 quota did not cap to logical")
+        # Ancestor cpu.max must be ignored (num_cpus reads the process cgroup only).
+        (root / "sys/fs/cgroup/cpu.max").write_text("100000 100000\n")
+        check(_detect_effective_threads(cg_text, mi_v2, fs_root=root, logical=8) == 3,
+              "thread clamp helper: ancestor cpu.max leaked into quota")
+        for bad in ["", "100000", "garbage 100000", "100000 0",
+                    "100000  100000", "max 100000", " 100000 100000"]:
+            (cg / "cpu.max").write_text(bad)
+            check(_parse_cgroup_subsys(cg_text) is not None,
+                  "thread clamp helper: cgroup subsys parse broke")
+            check(_detect_effective_threads(cg_text, mi_v2, fs_root=root,
+                                            logical=8) == 8,
+                  "thread clamp helper: malformed cpu.max %r did not fall back" % bad)
+        # v1 quota/period with ceiling and super_opts cpu filtering; v1 wins v2.
+        # mount root /docker maps base /docker/abc to mount_point + "abc"
+        cg1 = root / "sys/fs/cgroup/cpu,cpuacct/abc"
+        cg1.mkdir(parents=True)
+        (cg1 / "cpu.cfs_quota_us").write_text("250000\n")
+        (cg1 / "cpu.cfs_period_us").write_text("100000\n")
+        (cg1 / "cpu.max").write_text("100000 100000\n")
+        cg1_text = "11:cpu,cpuacct:/docker/abc\n0::/work\n"
+        mi_v1 = ("30 25 0:26 /docker /sys/fs/cgroup/cpu,cpuacct rw - "
+                 "cgroup cgroup rw,cpu,cpuacct\n")
+        check(_detect_effective_threads(cg1_text, mi_v1, fs_root=root, logical=8) == 3,
+              "thread clamp helper: v1 quota ceiling/wiring wrong")
+        check(_detect_effective_threads(cg1_text, mi_v1, fs_root=root, logical=2) == 2,
+              "thread clamp helper: v1 quota did not cap to logical")
+        for q, p in [("0", "100000"), ("-1", "100000"), ("100000", "0")]:
+            (cg1 / "cpu.cfs_quota_us").write_text(q + "\n")
+            (cg1 / "cpu.cfs_period_us").write_text(p + "\n")
+            check(_detect_effective_threads(cg1_text, mi_v1, fs_root=root,
+                                            logical=8) == 8,
+                  "thread clamp helper: v1 %r/%r did not fall back" % (q, p))
+        # Non-cpu v1 mount is skipped; root mismatch falls back to logical.
+        mi_no_cpu = ("30 25 0:26 /docker /sys/fs/cgroup/cpu rw - "
+                     "cgroup cgroup rw,memory\n")
+        check(_detect_effective_threads(cg1_text, mi_no_cpu, fs_root=root,
+                                        logical=8) == 8,
+              "thread clamp helper: non-cpu v1 mount accepted")
+        mi_other_root = ("30 25 0:26 /other /sys/fs/cgroup/cpu,cpuacct rw - "
+                         "cgroup cgroup rw,cpu\n")
+        check(_detect_effective_threads(cg1_text, mi_other_root, fs_root=root,
+                                        logical=8) == 8,
+              "thread clamp helper: mismatched mount root accepted")
+        # Declaration cap.
+        (cg / "cpu.max").write_text("400000 100000\n")
+        check(_effective_threads_value(3, cgroup_text=cg_text,
+                                       mountinfo_text=mi_v2, fs_root=root,
+                                       logical=8) == 3,
+              "thread clamp helper: declared cap not applied")
+        check(_effective_threads_value(8, cgroup_text="0::/missing\n",
+                                       mountinfo_text=mi_v2, fs_root=root,
+                                       logical=8) == 8,
+              "thread clamp helper: missing cgroup dir did not fall back")
+    print("  thread clamp helper unit checks PASS")
 
 class TestFailure(Exception):
     pass
@@ -246,7 +423,7 @@ def run_fail(w, cmd, label, tmpdir, token=None, env=None):
 # Stubs
 # ---------------------------------------------------------------------------
 STUB_KRAKEN2 = r'''#!/usr/bin/env python3
-import gzip, json, os, pathlib, sys
+import json, os, pathlib, sys
 led = os.environ.get("STUB_LOG_DIR")
 if led:
     with open(os.path.join(led, "kraken2.jsonl"), "a") as f:
@@ -264,9 +441,16 @@ for r in reads:
     if not p.is_file() or p.stat().st_size == 0:
         sys.stderr.write("stub kraken2: missing read %s\n" % r)
         sys.exit(2)
-def wgz(path, data):
+def wplain(path, data):
     pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
-    pathlib.Path(path).write_bytes(gzip.compress(data))
+    pathlib.Path(path).write_bytes(data)
+# Kraken2 2.1.6 writes --unclassified-out as PLAIN FASTQ even with
+# --gzip-compressed (which only decompresses inputs); emulate that contract.
+if uncl and (uncl.endswith(".gz") or "#" not in uncl):
+    sys.stderr.write(
+        "stub kraken2: --unclassified-out must be a plain .fastq '#' template "
+        "(Kraken2 2.1.6 does not gzip FASTQ output): %s\n" % uncl)
+    sys.exit(4)
 if mode == "fail":
     if report:
         pathlib.Path(report).write_text("partial report\n")
@@ -291,16 +475,71 @@ if uncl:
     def mate(suffix):
         return p.with_name(p.name.replace("#", suffix))
     if mode == "missing_unclassified":
-        wgz(mate("_1"), b"@r/1\nA\n+\nI\n")
-    elif mode == "corrupt_unclassified":
-        wgz(mate("_1"), b"@r/1\nA\n+\nI\n")
-        mate("_2").write_bytes(b"not-a-gzip-stream")
+        wplain(mate("_1"), b"@r/1\nA\n+\nI\n")
     elif mode == "empty_unclassified":
-        wgz(mate("_1"), b"")
-        wgz(mate("_2"), b"")
+        wplain(mate("_1"), b"")
+        wplain(mate("_2"), b"")
     else:
-        wgz(mate("_1"), b"@r/1\nA\n+\nI\n")
-        wgz(mate("_2"), b"@r/2\nA\n+\nI\n")
+        wplain(mate("_1"), b"@r/1\nA\n+\nI\n")
+        wplain(mate("_2"), b"@r/2\nA\n+\nI\n")
+'''
+
+STUB_PIGZ = r'''#!/usr/bin/env python3
+import gzip, json, os, pathlib, sys
+led = os.environ.get("STUB_LOG_DIR")
+if led:
+    with open(os.path.join(led, "pigz.jsonl"), "a") as f:
+        f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\n")
+args = sys.argv[1:]
+mode = os.environ.get("STUB_PIGZ_MODE", "ok")
+def test_gz(files):
+    for name in files:
+        p = pathlib.Path(name)
+        try:
+            if not p.is_file():
+                raise OSError("missing")
+            gzip.decompress(p.read_bytes())
+        except (OSError, EOFError, ValueError) as exc:
+            sys.stderr.write("stub pigz: not valid gzip: %s (%s)\n" % (name, exc))
+            return 1
+    return 0
+if "-t" in args:
+    files = [a for a in args if a != "-t"]
+    sys.exit(test_gz(files))
+threads = None
+files = []
+i = 0
+while i < len(args):
+    if args[i] == "-p" and i + 1 < len(args):
+        threads = args[i + 1]
+        i += 2
+        continue
+    if args[i].startswith("-"):
+        sys.stderr.write("stub pigz: unsupported flag %s\n" % args[i])
+        sys.exit(2)
+    files.append(args[i])
+    i += 1
+if not threads or not files:
+    sys.stderr.write("stub pigz: expected -p N and files\n")
+    sys.exit(2)
+if mode == "fail":
+    first = pathlib.Path(files[0])
+    first.with_name(first.name + ".gz").write_bytes(b"partial")
+    sys.stderr.write("stub pigz failure diagnostic\n")
+    sys.exit(3)
+for name in files:
+    p = pathlib.Path(name)
+    if not p.is_file():
+        sys.stderr.write("stub pigz: missing input %s\n" % name)
+        sys.exit(2)
+    data = p.read_bytes()
+    gz = p.with_name(p.name + ".gz")
+    if mode == "corrupt":
+        gz.write_bytes(b"not-a-gzip-stream")
+    else:
+        gz.write_bytes(gzip.compress(data))
+    p.unlink()
+sys.exit(0)
 '''
 
 STUB_BRACKEN = r'''#!/usr/bin/env python3
@@ -965,6 +1204,7 @@ def install_stubs():
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     for name, body in {
         "kraken2": STUB_KRAKEN2,
+        "pigz": STUB_PIGZ,
         "bracken": STUB_BRACKEN,
         "sylph": STUB_SYLPH,
         "sylph-tax": STUB_SYLPH_TAX,
@@ -1039,10 +1279,18 @@ def static_section():
     k = contam["kraken2"]["shell"]
     for needle in ["--gzip-compressed", "--confidence 0.05",
                    "--minimum-hit-groups 3", "--paired",
-                   "$SCRATCH/{sample}.kraken2.unclassified#.fastq.gz",
-                   'gzip -t "$SCRATCH/{sample}.kraken2.unclassified_1.fastq.gz"',
+                   "$SCRATCH/{sample}.kraken2.unclassified#.fastq",
+                   "pigz -p {effective_threads}",
+                   'pigz -t "$SCRATCH/{sample}.kraken2.unclassified_1.fastq.gz"',
                    "    --paired \\\n    {input[0]} {input[1]}"]:
         check(needle in k, "kraken2 static contract missing: %r" % needle)
+    check(".unclassified#.fastq.gz" not in k,
+          "kraken2 must request plain --unclassified-out FASTQ (Kraken2 never gzips it)")
+    check('gzip -t "$SCRATCH/{sample}.kraken2.unclassified' not in k,
+          "kraken2 must not assume Kraken2 gzips unclassified FASTQs")
+    kenv = (ROOT / "envs/kraken2.yaml").read_text()
+    for spec in ("bioconda::kraken2=2.1.6", "coreutils=9.5", "pigz=2.8"):
+        check(spec in kenv, "kraken2 env missing upstream pin: %s" % spec)
     b = contam["bracken"]
     check("-l {config.bracken_precision}" in b["shell"],
           "bracken must pass -l from config.bracken_precision")
@@ -1321,13 +1569,16 @@ def contaminant_section():
     cmd_opt = rule_cmd(CONTAM_OPT, "contaminant::kraken2_samples_S1")
     w = contam_work("kraken_opt")
     tmp = new_tmpdir("kraken_opt")
-    run_ok(w, cmd_opt, "kraken2 optional ok", tmp, {"STUB_KRAKEN2_MODE": "ok"})
     od = w / "results/contaminant_screening/kraken2"
+    seed(od / "S1.kraken2.unclassified_1.fastq.gz", "STALE\n")
+    seed(od / "S1.kraken2.unclassified_2.fastq.gz", "STALE\n")
+    seed(od / "S1.kraken2.classifiedreads.txt", "STALE\n")
+    run_ok(w, cmd_opt, "kraken2 optional ok", tmp, {"STUB_KRAKEN2_MODE": "ok"})
     check((od / "S1.kraken2.classifiedreads.txt").read_text() == "C\tread1\t1\t1\tS1\n",
-          "kraken2 classified reads content wrong")
+          "kraken2 classified reads content wrong/stale")
     check(gz_text(od / "S1.kraken2.unclassified_1.fastq.gz") == "@r/1\nA\n+\nI\n"
           and gz_text(od / "S1.kraken2.unclassified_2.fastq.gz") == "@r/2\nA\n+\nI\n",
-          "kraken2 unclassified paired FASTQ content wrong")
+          "kraken2 unclassified paired FASTQ content wrong (stale not replaced)")
     calls = read_calls("kraken2")
     if calls:
         a = calls[0]["argv"]
@@ -1335,12 +1586,32 @@ def contaminant_section():
             "/S1.kraken2.classifiedreads.txt")
               and "kraken2.S1." in a[a.index("--output") + 1],
               "kraken2 optional classified output not staged in scratch")
-        check("--unclassified-out" in a and a[a.index("--unclassified-out") + 1]
-              .endswith("/S1.kraken2.unclassified#.fastq.gz")
-              and "kraken2.S1." in a[a.index("--unclassified-out") + 1],
-              "kraken2 optional unclassified output not staged in scratch")
+        uncl_arg = a[a.index("--unclassified-out") + 1] if "--unclassified-out" in a else ""
+        check(uncl_arg.endswith("/S1.kraken2.unclassified#.fastq")
+              and "kraken2.S1." in uncl_arg,
+              "kraken2 optional unclassified output must be plain staged '#' FASTQ template: %r"
+              % uncl_arg)
+    pcalls = read_calls("pigz")
+    comp = [c for c in pcalls if "-t" not in c["argv"]]
+    tst = [c for c in pcalls if "-t" in c["argv"]]
+    check(len(comp) == 1 and len(tst) == 1,
+          "kraken2 expected one pigz compress + one pigz -t call, got %r" % [c["argv"] for c in pcalls])
+    if comp:
+        a = comp[0]["argv"]
+        check(a[:2] == ["-p", expected_effective_threads(8)]
+              and len(a) == 4
+              and a[2].endswith("/S1.kraken2.unclassified_1.fastq")
+              and a[3].endswith("/S1.kraken2.unclassified_2.fastq")
+              and "kraken2.S1." in a[2] and "kraken2.S1." in a[3],
+              "kraken2 pigz compression argv wrong: %r" % a)
+    if tst:
+        a = tst[0]["argv"]
+        check(a[0] == "-t" and len(a) == 3
+              and a[1].endswith("/S1.kraken2.unclassified_1.fastq.gz")
+              and a[2].endswith("/S1.kraken2.unclassified_2.fastq.gz"),
+              "kraken2 pigz -t argv wrong: %r" % a)
 
-    # empty valid gzip streams accepted; corrupt/missing/empty-classified fail
+    # empty plain FASTQ -> valid empty gzip streams accepted
     w = contam_work("kraken_opt_empty")
     tmp = new_tmpdir("kraken_opt_empty")
     run_ok(w, cmd_opt, "kraken2 empty unclassified gz", tmp,
@@ -1349,15 +1620,25 @@ def contaminant_section():
     for mate in ("_1", "_2"):
         f = od / ("S1.kraken2.unclassified" + mate + ".fastq.gz")
         check(f.is_file() and gz_text(f) == "", "kraken2 empty unclassified gz wrong")
-    for label, mode, token in [
-        ("corrupt_unclassified", "corrupt_unclassified", "not valid gzip"),
-        ("missing_unclassified", "missing_unclassified", "unclassified paired FASTQs missing"),
-        ("empty_classified", "empty_classified", "classified reads output missing or empty"),
+    for label, env, token in [
+        ("missing_unclassified", {"STUB_KRAKEN2_MODE": "missing_unclassified"},
+         "unclassified paired FASTQs missing"),
+        ("empty_classified", {"STUB_KRAKEN2_MODE": "empty_classified"},
+         "classified reads output missing or empty"),
+        ("pigz_fail", {"STUB_KRAKEN2_MODE": "ok", "STUB_PIGZ_MODE": "fail"},
+         "failed to compress unclassified FASTQs"),
+        ("pigz_corrupt", {"STUB_KRAKEN2_MODE": "ok", "STUB_PIGZ_MODE": "corrupt"},
+         "not valid gzip"),
     ]:
         w = contam_work("kraken_opt_" + label)
         tmp = new_tmpdir("kraken_opt_" + label)
-        run_fail(w, cmd_opt, "kraken2 optional " + label, tmp, token=token,
-                 env={"STUB_KRAKEN2_MODE": mode})
+        seed(w / "results/contaminant_screening/kraken2/S1.kraken2.unclassified_1.fastq.gz", "STALE\n")
+        seed(w / "results/contaminant_screening/kraken2/S1.kraken2.unclassified_2.fastq.gz", "STALE\n")
+        run_fail(w, cmd_opt, "kraken2 optional " + label, tmp, token=token, env=env)
+        check_outputs_absent([
+            w / "results/contaminant_screening/kraken2/S1.kraken2.unclassified_1.fastq.gz",
+            w / "results/contaminant_screening/kraken2/S1.kraken2.unclassified_2.fastq.gz",
+        ], "kraken2 optional " + label)
 
     # --- bracken S / G / invalid precision ---
     w = contam_work("bracken_s")
@@ -2466,6 +2747,7 @@ def rrna_section():
 def main():
     try:
         install_stubs()
+        _thread_clamp_self_test()
         if "static" in SECTIONS:
             static_section()
         if "plan" in SECTIONS:

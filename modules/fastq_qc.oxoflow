@@ -45,8 +45,11 @@
 #   dirs under {config.out_dir}/reference/; a non-empty user-supplied
 #   config.{bbsplit,sortmerna}_index short-circuits the build to a symlink
 #   (bowtie2_rrna has no upstream prebuilt-index param, so it always builds).
-# - The bbsplit summary.txt timestamp dance (jshell) is kept verbatim; the
-#   index is staged into index_writable like upstream's input_index staging.
+# - The bbsplit summary.txt timestamp dance is ported fail-closed: jshell
+#   resolves the staged source timestamp and the rule exits nonzero if the
+#   probe fails or prints no timestamp (upstream's sed fallback could leave
+#   an empty `last modified` field); the index is staged into index_writable
+#   like upstream's input_index staging.
 # - rrna manifest entries must be LOCAL paths: upstream resolves them through
 #   Nextflow file() (which downloads URLs); the engine does not fetch. The
 #   shipped default manifest assets/rrna-db-defaults.txt contains an upstream

@@ -20,7 +20,12 @@ description = "nf-core/rnaseq 3.28.0 contaminant screening branch (Kraken2/Brack
 # KRAKEN2 (kraken2 2.1.6). Upstream paired-end call: kraken2 --db <db>
 # --threads N --report <prefix>.kraken2.report.txt --gzip-compressed --paired
 # [--output <prefix>.kraken2.classifiedreads.txt | --output /dev/null]
-# [--unclassified-out ...]. Report feeds MultiQC.
+# [--unclassified-out <prefix>.unclassified#.fastq]. Report feeds MultiQC.
+# Kraken2 2.1.6 writes --unclassified-out files as plain FASTQ even with
+# --gzip-compressed (which only decompresses inputs); the upstream module
+# therefore requests plain .fastq files and compresses them with pigz
+# afterwards. This port does the same in rule scratch before publishing the
+# declared .fastq.gz optional outputs.
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "kraken2"
@@ -47,11 +52,16 @@ cleanup_kraken2() { rm -rf "$SCRATCH"; }
 trap cleanup_kraken2 EXIT
 mkdir -p "$OUTDIR"
 rm -f "$OUTDIR/{sample}.kraken2.report.txt"
-# save_kraken_assignments / save_kraken_unassigned mirror the upstream
-# module's readclassification_option / unclassified_option (both default
-# false = --output /dev/null, no --unclassified-out).
+# save_kraken_assignments -> per-read assignments (--output ...classifiedreads.txt)
+# and save_kraken_unassigned -> unclassified paired FASTQs (--unclassified-out),
+# matching the upstream parameter schema descriptions; both default false
+# (--output /dev/null, no --unclassified-out). Upstream 3.28.0 passes
+# save_kraken_assignments/save_kraken_unassigned positionally to the
+# KRAKEN2 module's save_output_fastqs/save_reads_assignment inputs; the port
+# keeps the schema meaning (PORTING.md row 30 records the mapping).
 # upstream single-end is not modelled (the port is paired-end only), so
-# --unclassified-out names the paired '#template' form.
+# --unclassified-out names the paired '#template' form; Kraken2 writes
+# plain FASTQ, not gzip, regardless of --gzip-compressed (input-only).
 if [ "{config.save_kraken_assignments}" = "true" ]; then
     READCLS="--output $SCRATCH/{sample}.kraken2.classifiedreads.txt"
     rm -f "$OUTDIR/{sample}.kraken2.classifiedreads.txt"
@@ -59,7 +69,7 @@ else
     READCLS="--output /dev/null"
 fi
 if [ "{config.save_kraken_unassigned}" = "true" ]; then
-    UNCLASS="--unclassified-out $SCRATCH/{sample}.kraken2.unclassified#.fastq.gz"
+    UNCLASS="--unclassified-out $SCRATCH/{sample}.kraken2.unclassified#.fastq"
     rm -f "$OUTDIR/{sample}.kraken2.unclassified_1.fastq.gz" "$OUTDIR/{sample}.kraken2.unclassified_2.fastq.gz"
 else
     UNCLASS=""
@@ -80,8 +90,10 @@ if [ "{config.save_kraken_assignments}" = "true" ]; then
     [ -s "$SCRATCH/{sample}.kraken2.classifiedreads.txt" ] || { echo "ERROR: kraken2 classified reads output missing or empty for {sample}" >&2; exit 1; }
 fi
 if [ "{config.save_kraken_unassigned}" = "true" ]; then
-    [ -e "$SCRATCH/{sample}.kraken2.unclassified_1.fastq.gz" ] && [ -e "$SCRATCH/{sample}.kraken2.unclassified_2.fastq.gz" ] || { echo "ERROR: kraken2 unclassified paired FASTQs missing for {sample}" >&2; exit 1; }
-    gzip -t "$SCRATCH/{sample}.kraken2.unclassified_1.fastq.gz" "$SCRATCH/{sample}.kraken2.unclassified_2.fastq.gz" || { echo "ERROR: kraken2 unclassified FASTQs are not valid gzip for {sample}" >&2; exit 1; }
+    [ -f "$SCRATCH/{sample}.kraken2.unclassified_1.fastq" ] && [ -f "$SCRATCH/{sample}.kraken2.unclassified_2.fastq" ] || { echo "ERROR: kraken2 unclassified paired FASTQs missing for {sample}" >&2; exit 1; }
+    pigz -p {effective_threads} "$SCRATCH/{sample}.kraken2.unclassified_1.fastq" "$SCRATCH/{sample}.kraken2.unclassified_2.fastq" || { echo "ERROR: kraken2 failed to compress unclassified FASTQs for {sample}" >&2; exit 1; }
+    [ -f "$SCRATCH/{sample}.kraken2.unclassified_1.fastq.gz" ] && [ -f "$SCRATCH/{sample}.kraken2.unclassified_2.fastq.gz" ] || { echo "ERROR: kraken2 unclassified compressed FASTQs missing for {sample}" >&2; exit 1; }
+    pigz -t "$SCRATCH/{sample}.kraken2.unclassified_1.fastq.gz" "$SCRATCH/{sample}.kraken2.unclassified_2.fastq.gz" || { echo "ERROR: kraken2 unclassified FASTQs are not valid gzip for {sample}" >&2; exit 1; }
 fi
 mv "$SCRATCH/{sample}.kraken2.report.txt" "$OUTDIR/"
 if [ "{config.save_kraken_assignments}" = "true" ]; then
@@ -153,8 +165,9 @@ conda = "envs/bracken.yaml"
 # SYLPH_PROFILE (sylph 0.9.0). Upstream call:
 #   sylph profile -t N <db> -1 R1 -2 R2 -o <prefix>.tsv
 # (meta.single_end variant: sylph profile -t N <db> <reads> -o <prefix>.tsv)
-# config.sylph_db may hold several comma-separated dbs (upstream splits and
-# passes each; the port takes the first, documenting multi-db as divergence).
+# config.sylph_db is a single database path: upstream may accept a
+# comma-separated list, but this port intentionally does not split it and
+# passes the whole config value as one DB path (documented divergence).
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "sylph_profile"
