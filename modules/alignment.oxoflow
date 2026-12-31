@@ -917,7 +917,26 @@ input = ["{config.out_dir}/{config.aligner}/{sample}.bam", "logs/trim_gate/{samp
 output = ["{config.out_dir}/{config.aligner}/{sample}.sorted.bam"]
 shell = """
 set -euo pipefail
-samtools cat {input[0]} | samtools sort -T {sample}.sorted --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_sort_hisat2.{sample}.XXXXXX")
+cleanup_samtools_sort_hisat2() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_sort_hisat2 EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -f "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+[ -s "{config.out_dir}/reference/genome.fa" ] || { echo "ERROR: reference genome missing or empty: {config.out_dir}/reference/genome.fa" >&2; exit 1; }
+REF_ABS=$(cd "$(dirname "{config.out_dir}/reference/genome.fa")" && pwd)/$(basename "{config.out_dir}/reference/genome.fa")
+samtools cat "{input[0]}" | samtools sort -T "$SCRATCH/{sample}.sorted" --threads 6 --reference "$REF_ABS" -o "$SCRATCH/{sample}.sorted.bam" -
+[ -s "$SCRATCH/{sample}.sorted.bam" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.sorted.bam" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(config.aligner == 'hisat2' && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -937,7 +956,26 @@ input = ["{config.out_dir}/{config.aligner}/{sample}.bam", "logs/trim_gate/{samp
 output = ["{config.out_dir}/{config.aligner}/{sample}.sorted.bam"]
 shell = """
 set -euo pipefail
-samtools cat {input[0]} | samtools sort -T {sample}.sorted --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_sort_bowtie2.{sample}.XXXXXX")
+cleanup_samtools_sort_bowtie2() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_sort_bowtie2 EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -f "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+[ -s "{config.out_dir}/reference/genome.fa" ] || { echo "ERROR: reference genome missing or empty: {config.out_dir}/reference/genome.fa" >&2; exit 1; }
+REF_ABS=$(cd "$(dirname "{config.out_dir}/reference/genome.fa")" && pwd)/$(basename "{config.out_dir}/reference/genome.fa")
+samtools cat "{input[0]}" | samtools sort -T "$SCRATCH/{sample}.sorted" --threads 6 --reference "$REF_ABS" -o "$SCRATCH/{sample}.sorted.bam" -
+[ -s "$SCRATCH/{sample}.sorted.bam" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.sorted.bam" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(config.aligner == 'bowtie2_salmon' && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -954,7 +992,26 @@ input = ["{config.out_dir}/{config.aligner}/{sample}.Aligned.out.bam", "logs/tri
 output = ["{config.out_dir}/{config.aligner}/{sample}.sorted.bam"]
 shell = """
 set -euo pipefail
-samtools cat {input[0]} | samtools sort -T {sample}.sorted --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_sort.{sample}.XXXXXX")
+cleanup_samtools_sort() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_sort EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -f "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+[ -s "{config.out_dir}/reference/genome.fa" ] || { echo "ERROR: reference genome missing or empty: {config.out_dir}/reference/genome.fa" >&2; exit 1; }
+REF_ABS=$(cd "$(dirname "{config.out_dir}/reference/genome.fa")" && pwd)/$(basename "{config.out_dir}/reference/genome.fa")
+samtools cat "{input[0]}" | samtools sort -T "$SCRATCH/{sample}.sorted" --threads 6 --reference "$REF_ABS" -o "$SCRATCH/{sample}.sorted.bam" -
+[ -s "$SCRATCH/{sample}.sorted.bam" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.sorted.bam" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(config.aligner == 'star_salmon' || config.aligner == 'star_rsem') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -971,7 +1028,25 @@ description = "Index sorted BAM (nf-core SAMTOOLS_INDEX)"
 input = ["{config.out_dir}/{config.aligner}/{sample}.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.sorted.bam.bai"]
 shell = """
-samtools index -@ 2 {input[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_index_sorted.{sample}.XXXXXX")
+cleanup_samtools_index_sorted() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_index_sorted EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -f "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+samtools index -@ 2 -o "$SCRATCH/index.bai" "{input[0]}"
+[ -s "$SCRATCH/index.bai" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/index.bai" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 [rules.resources]
 threads = 2
@@ -991,10 +1066,28 @@ input = [
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.sorted.bam.stats"]
 shell = """
-# the .bai is a declared input for invalidation, NOT a region —
-# (live: passing it positionally made samtools treat it as a region:
-# "Region '...bam.bai' specifies an unknown reference name")
-samtools stats --threads 1 --reference {config.out_dir}/reference/genome.fa {input[0]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_stats_sorted.{sample}.XXXXXX")
+cleanup_samtools_stats_sorted() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_stats_sorted EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+[ -s "{config.out_dir}/reference/genome.fa" ] || { echo "ERROR: reference genome missing or empty: {config.out_dir}/reference/genome.fa" >&2; exit 1; }
+REF_ABS=$(cd "$(dirname "{config.out_dir}/reference/genome.fa")" && pwd)/$(basename "{config.out_dir}/reference/genome.fa")
+samtools stats --threads 1 --reference "$REF_ABS" "{input[0]}" > "$SCRATCH/{sample}.stats"
+[ -s "$SCRATCH/{sample}.stats" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.stats" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 [rules.resources]
 threads = 1
@@ -1013,7 +1106,26 @@ input = [
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.sorted.bam.flagstat"]
 shell = """
-samtools flagstat --threads 1 {input[0]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_flagstat_sorted.{sample}.XXXXXX")
+cleanup_samtools_flagstat_sorted() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_flagstat_sorted EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+samtools flagstat --threads 1 "{input[0]}" > "$SCRATCH/{sample}.flagstat"
+[ -s "$SCRATCH/{sample}.flagstat" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.flagstat" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 [rules.resources]
 threads = 1
@@ -1032,7 +1144,26 @@ input = [
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.sorted.bam.idxstats"]
 shell = """
-samtools idxstats --threads 0 {input[0]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_idxstats_sorted.{sample}.XXXXXX")
+cleanup_samtools_idxstats_sorted() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_idxstats_sorted EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+samtools idxstats --threads 0 "{input[0]}" > "$SCRATCH/{sample}.idxstats"
+[ -s "$SCRATCH/{sample}.idxstats" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.idxstats" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 [rules.resources]
 threads = 1
@@ -1093,8 +1224,30 @@ output = [
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_markduplicates.{sample}.XXXXXX")
-trap 'rm -rf "$SCRATCH"' EXIT
-picard -Xmx{effective_memory_mb}m MarkDuplicates --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$SCRATCH" --INPUT {input[0]} --OUTPUT {output[0]} --REFERENCE_SEQUENCE {input[1]} --METRICS_FILE {output[1]}
+cleanup_picard_markduplicates() { rm -rf "$SCRATCH"; }
+trap cleanup_picard_markduplicates EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+mkdir -p "$(dirname "{output[1]}")"
+clear_rule_output "{output[1]}"
+PICARD_IN_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+PICARD_REF_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+picard -Xmx{effective_memory_mb}m MarkDuplicates --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$SCRATCH" --INPUT "$PICARD_IN_ABS" --OUTPUT "$SCRATCH/{sample}.markdup.sorted.bam" --REFERENCE_SEQUENCE "$PICARD_REF_ABS" --METRICS_FILE "$SCRATCH/{sample}.markdup.sorted.metrics.txt"
+[ -s "$SCRATCH/{sample}.markdup.sorted.bam" ] || { echo "ERROR: Picard produced no output BAM for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.markdup.sorted.metrics.txt" ] || { echo "ERROR: Picard produced no metrics file for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.markdup.sorted.bam" "{output[0]}"
+mv "$SCRATCH/{sample}.markdup.sorted.metrics.txt" "{output[1]}"
+[ -s "{output[0]}" ] && [ -s "{output[1]}" ] || { echo "ERROR: Picard outputs not published for {sample}" >&2; exit 1; }
 """
 when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1112,7 +1265,25 @@ description = "Index markdup BAM (nf-core SAMTOOLS_INDEX)"
 input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam.bai"]
 shell = """
-samtools index -@ 2 {input[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_index_markdup.{sample}.XXXXXX")
+cleanup_samtools_index_markdup() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_index_markdup EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -f "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+samtools index -@ 2 -o "$SCRATCH/index.bai" "{input[0]}"
+[ -s "$SCRATCH/index.bai" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/index.bai" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1131,10 +1302,28 @@ input = [
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.markdup.sorted.bam.stats"]
 shell = """
-# the .bai is a declared input for invalidation, NOT a region —
-# (live: passing it positionally made samtools treat it as a region:
-# "Region '...bam.bai' specifies an unknown reference name")
-samtools stats --threads 1 --reference {config.out_dir}/reference/genome.fa {input[0]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_stats_markdup.{sample}.XXXXXX")
+cleanup_samtools_stats_markdup() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_stats_markdup EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+[ -s "{config.out_dir}/reference/genome.fa" ] || { echo "ERROR: reference genome missing or empty: {config.out_dir}/reference/genome.fa" >&2; exit 1; }
+REF_ABS=$(cd "$(dirname "{config.out_dir}/reference/genome.fa")" && pwd)/$(basename "{config.out_dir}/reference/genome.fa")
+samtools stats --threads 1 --reference "$REF_ABS" "{input[0]}" > "$SCRATCH/{sample}.stats"
+[ -s "$SCRATCH/{sample}.stats" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.stats" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1153,7 +1342,26 @@ input = [
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.markdup.sorted.bam.flagstat"]
 shell = """
-samtools flagstat --threads 1 {input[0]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_flagstat_markdup.{sample}.XXXXXX")
+cleanup_samtools_flagstat_markdup() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_flagstat_markdup EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+samtools flagstat --threads 1 "{input[0]}" > "$SCRATCH/{sample}.flagstat"
+[ -s "$SCRATCH/{sample}.flagstat" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.flagstat" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1172,7 +1380,26 @@ input = [
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.markdup.sorted.bam.idxstats"]
 shell = """
-samtools idxstats --threads 0 {input[0]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_idxstats_markdup.{sample}.XXXXXX")
+cleanup_samtools_idxstats_markdup() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_idxstats_markdup EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+samtools idxstats --threads 0 "{input[0]}" > "$SCRATCH/{sample}.idxstats"
+[ -s "$SCRATCH/{sample}.idxstats" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.idxstats" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1210,7 +1437,26 @@ input = [
 ]
 output = ["{config.out_dir}/{config.aligner}/{sample}.primary.bam"]
 shell = """
-samtools view --threads 1 -F 0x900 -b -o {output[0]} {input[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_view_primary.{sample}.XXXXXX")
+cleanup_samtools_view_primary() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_view_primary EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+samtools view --threads 1 -F 0x900 -b -o "$SCRATCH/{sample}.primary.bam" "{input[0]}"
+[ -s "$SCRATCH/{sample}.primary.bam" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.primary.bam" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1225,7 +1471,25 @@ description = "Index primary-filtered BAM (nf-core SAMTOOLS_INDEX_PRIMARY)"
 input = ["{config.out_dir}/{config.aligner}/{sample}.primary.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.primary.bam.bai"]
 shell = """
-samtools index -@ 2 {input[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_index_primary.{sample}.XXXXXX")
+cleanup_samtools_index_primary() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_index_primary EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -f "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+samtools index -@ 2 -o "$SCRATCH/index.bai" "{input[0]}"
+[ -s "$SCRATCH/index.bai" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/index.bai" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1284,9 +1548,19 @@ output = [
 ]
 shell = """
 set -euo pipefail
-# Per-sample scratch: matplotlib config and umi_tools temp files must not share cwd
-SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome.{sample}.XXXXXX")
-trap 'rm -rf "$SCRATCH"' EXIT
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome_primary.{sample}.XXXXXX")
+cleanup_umitools_genome_primary() { rm -rf "$SCRATCH"; }
+trap cleanup_umitools_genome_primary EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
 case "{config.umitools_grouping_method}" in
     unique|percentile|cluster|adjacency|directional) ;;
     *) echo "ERROR: unsupported umitools_grouping_method: {config.umitools_grouping_method}" >&2; exit 1 ;;
@@ -1294,10 +1568,22 @@ esac
 UMI_SEP_FLAG=""
 if [ -n "{config.umitools_umi_separator}" ]; then UMI_SEP_FLAG="--umi-separator={config.umitools_umi_separator}"; fi
 UMI_METHOD="{config.umitools_grouping_method}"
-MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.markdup.sorted.bam -L {sample}.umi_dedup.sorted.log --paired --unpaired-reads=discard --chimeric-pairs=discard --method="$UMI_METHOD" $UMI_SEP_FLAG --random-seed=100
-mkdir -p {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log
-mv {sample}.markdup.sorted.bam {config.out_dir}/{config.aligner}/
-mv {sample}.umi_dedup.sorted.log {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/
+BAM_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+if [ "bai" = "bai" ]; then
+    BAI_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+    ln -s "$BAI_ABS" "$SCRATCH/input.bam.bai"
+fi
+ln -s "$BAM_ABS" "$SCRATCH/input.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam")"
+clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log"
+( cd "$SCRATCH" && MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I "$SCRATCH/input.bam" -S "{sample}.markdup.sorted.bam" -L "{sample}.umi_dedup.sorted.log" --paired --unpaired-reads=discard --chimeric-pairs=discard --method="$UMI_METHOD" $UMI_SEP_FLAG --random-seed=100 )
+[ -s "$SCRATCH/{sample}.markdup.sorted.bam" ] || { echo "ERROR: umi_tools produced no BAM for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.umi_dedup.sorted.log" ] || { echo "ERROR: umi_tools produced no log for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.markdup.sorted.bam" "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mv "$SCRATCH/{sample}.umi_dedup.sorted.log" "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log"
+[ -s "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam" ] && [ -s "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log" ] || { echo "ERROR: UMI dedup outputs not published for {sample}" >&2; exit 1; }
 """
 when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only && !config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1323,9 +1609,19 @@ output = [
 ]
 shell = """
 set -euo pipefail
-# Per-sample scratch: matplotlib config and umi_tools temp files must not share cwd
-SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome.{sample}.XXXXXX")
-trap 'rm -rf "$SCRATCH"' EXIT
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome_stats.{sample}.XXXXXX")
+cleanup_umitools_genome_stats() { rm -rf "$SCRATCH"; }
+trap cleanup_umitools_genome_stats EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
 case "{config.umitools_grouping_method}" in
     unique|percentile|cluster|adjacency|directional) ;;
     *) echo "ERROR: unsupported umitools_grouping_method: {config.umitools_grouping_method}" >&2; exit 1 ;;
@@ -1333,11 +1629,34 @@ esac
 UMI_SEP_FLAG=""
 if [ -n "{config.umitools_umi_separator}" ]; then UMI_SEP_FLAG="--umi-separator={config.umitools_umi_separator}"; fi
 UMI_METHOD="{config.umitools_grouping_method}"
-MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.markdup.sorted.bam -L {sample}.umi_dedup.sorted.log --output-stats {sample}.umi_dedup.sorted --paired --unpaired-reads=discard --chimeric-pairs=discard --method="$UMI_METHOD" $UMI_SEP_FLAG --random-seed=100
-mkdir -p {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log
-mv {sample}.markdup.sorted.bam {config.out_dir}/{config.aligner}/
-mv {sample}.umi_dedup.sorted.log {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/
-mv {sample}.umi_dedup.sorted_edit_distance.tsv {sample}.umi_dedup.sorted_per_umi.tsv {sample}.umi_dedup.sorted_per_position.tsv {config.out_dir}/{config.aligner}/umitools/
+BAM_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+if [ "bai" = "bai" ]; then
+    BAI_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+    ln -s "$BAI_ABS" "$SCRATCH/input.bam.bai"
+fi
+ln -s "$BAM_ABS" "$SCRATCH/input.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam")"
+clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_edit_distance.tsv")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_edit_distance.tsv"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_umi.tsv")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_umi.tsv"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_position.tsv")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_position.tsv"
+( cd "$SCRATCH" && MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I "$SCRATCH/input.bam" -S "{sample}.markdup.sorted.bam" -L "{sample}.umi_dedup.sorted.log" --output-stats "{sample}.umi_dedup.sorted" --paired --unpaired-reads=discard --chimeric-pairs=discard --method="$UMI_METHOD" $UMI_SEP_FLAG --random-seed=100 )
+[ -s "$SCRATCH/{sample}.markdup.sorted.bam" ] || { echo "ERROR: umi_tools produced no BAM for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.umi_dedup.sorted.log" ] || { echo "ERROR: umi_tools produced no log for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.umi_dedup.sorted_edit_distance.tsv" ] || { echo "ERROR: umi_tools produced no edit_distance.tsv output for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.umi_dedup.sorted_per_umi.tsv" ] || { echo "ERROR: umi_tools produced no per_umi.tsv output for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.umi_dedup.sorted_per_position.tsv" ] || { echo "ERROR: umi_tools produced no per_position.tsv output for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.markdup.sorted.bam" "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mv "$SCRATCH/{sample}.umi_dedup.sorted.log" "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log"
+mv "$SCRATCH/{sample}.umi_dedup.sorted_edit_distance.tsv" "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_edit_distance.tsv"
+mv "$SCRATCH/{sample}.umi_dedup.sorted_per_umi.tsv" "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_umi.tsv"
+mv "$SCRATCH/{sample}.umi_dedup.sorted_per_position.tsv" "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_position.tsv"
+[ -s "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam" ] && [ -s "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log" ] || { echo "ERROR: UMI dedup outputs not published for {sample}" >&2; exit 1; }
 """
 when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && !config.umitools_dedup_primary_only && config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1363,9 +1682,19 @@ output = [
 ]
 shell = """
 set -euo pipefail
-# Per-sample scratch: matplotlib config and umi_tools temp files must not share cwd
-SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome.{sample}.XXXXXX")
-trap 'rm -rf "$SCRATCH"' EXIT
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome_primary_stats.{sample}.XXXXXX")
+cleanup_umitools_genome_primary_stats() { rm -rf "$SCRATCH"; }
+trap cleanup_umitools_genome_primary_stats EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
 case "{config.umitools_grouping_method}" in
     unique|percentile|cluster|adjacency|directional) ;;
     *) echo "ERROR: unsupported umitools_grouping_method: {config.umitools_grouping_method}" >&2; exit 1 ;;
@@ -1373,11 +1702,34 @@ esac
 UMI_SEP_FLAG=""
 if [ -n "{config.umitools_umi_separator}" ]; then UMI_SEP_FLAG="--umi-separator={config.umitools_umi_separator}"; fi
 UMI_METHOD="{config.umitools_grouping_method}"
-MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.markdup.sorted.bam -L {sample}.umi_dedup.sorted.log --output-stats {sample}.umi_dedup.sorted --paired --unpaired-reads=discard --chimeric-pairs=discard --method="$UMI_METHOD" $UMI_SEP_FLAG --random-seed=100
-mkdir -p {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log
-mv {sample}.markdup.sorted.bam {config.out_dir}/{config.aligner}/
-mv {sample}.umi_dedup.sorted.log {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/
-mv {sample}.umi_dedup.sorted_edit_distance.tsv {sample}.umi_dedup.sorted_per_umi.tsv {sample}.umi_dedup.sorted_per_position.tsv {config.out_dir}/{config.aligner}/umitools/
+BAM_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+if [ "bai" = "bai" ]; then
+    BAI_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+    ln -s "$BAI_ABS" "$SCRATCH/input.bam.bai"
+fi
+ln -s "$BAM_ABS" "$SCRATCH/input.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam")"
+clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_edit_distance.tsv")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_edit_distance.tsv"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_umi.tsv")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_umi.tsv"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_position.tsv")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_position.tsv"
+( cd "$SCRATCH" && MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I "$SCRATCH/input.bam" -S "{sample}.markdup.sorted.bam" -L "{sample}.umi_dedup.sorted.log" --output-stats "{sample}.umi_dedup.sorted" --paired --unpaired-reads=discard --chimeric-pairs=discard --method="$UMI_METHOD" $UMI_SEP_FLAG --random-seed=100 )
+[ -s "$SCRATCH/{sample}.markdup.sorted.bam" ] || { echo "ERROR: umi_tools produced no BAM for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.umi_dedup.sorted.log" ] || { echo "ERROR: umi_tools produced no log for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.umi_dedup.sorted_edit_distance.tsv" ] || { echo "ERROR: umi_tools produced no edit_distance.tsv output for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.umi_dedup.sorted_per_umi.tsv" ] || { echo "ERROR: umi_tools produced no per_umi.tsv output for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.umi_dedup.sorted_per_position.tsv" ] || { echo "ERROR: umi_tools produced no per_position.tsv output for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.markdup.sorted.bam" "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mv "$SCRATCH/{sample}.umi_dedup.sorted.log" "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log"
+mv "$SCRATCH/{sample}.umi_dedup.sorted_edit_distance.tsv" "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_edit_distance.tsv"
+mv "$SCRATCH/{sample}.umi_dedup.sorted_per_umi.tsv" "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_umi.tsv"
+mv "$SCRATCH/{sample}.umi_dedup.sorted_per_position.tsv" "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_position.tsv"
+[ -s "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam" ] && [ -s "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log" ] || { echo "ERROR: UMI dedup outputs not published for {sample}" >&2; exit 1; }
 """
 when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only && config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1437,7 +1789,25 @@ description = "Index UMI-deduped BAM (nf-core SAMTOOLS_INDEX in BAM_DEDUP_STATS_
 input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam.bai"]
 shell = """
-samtools index -@ 2 {input[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_index_dedup.{sample}.XXXXXX")
+cleanup_samtools_index_dedup() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_index_dedup EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -f "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+samtools index -@ 2 -o "$SCRATCH/index.bai" "{input[0]}"
+[ -s "$SCRATCH/index.bai" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/index.bai" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1456,7 +1826,28 @@ input = [
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.umi_dedup.sorted.bam.stats"]
 shell = """
-samtools stats --threads 1 --reference {config.out_dir}/reference/genome.fa {input[0]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_stats_dedup.{sample}.XXXXXX")
+cleanup_samtools_stats_dedup() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_stats_dedup EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+[ -s "{config.out_dir}/reference/genome.fa" ] || { echo "ERROR: reference genome missing or empty: {config.out_dir}/reference/genome.fa" >&2; exit 1; }
+REF_ABS=$(cd "$(dirname "{config.out_dir}/reference/genome.fa")" && pwd)/$(basename "{config.out_dir}/reference/genome.fa")
+samtools stats --threads 1 --reference "$REF_ABS" "{input[0]}" > "$SCRATCH/{sample}.stats"
+[ -s "$SCRATCH/{sample}.stats" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.stats" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1475,7 +1866,26 @@ input = [
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.umi_dedup.sorted.bam.flagstat"]
 shell = """
-samtools flagstat --threads 1 {input[0]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_flagstat_dedup.{sample}.XXXXXX")
+cleanup_samtools_flagstat_dedup() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_flagstat_dedup EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+samtools flagstat --threads 1 "{input[0]}" > "$SCRATCH/{sample}.flagstat"
+[ -s "$SCRATCH/{sample}.flagstat" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.flagstat" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1494,7 +1904,26 @@ input = [
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.umi_dedup.sorted.bam.idxstats"]
 shell = """
-samtools idxstats --threads 0 {input[0]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_idxstats_dedup.{sample}.XXXXXX")
+cleanup_samtools_idxstats_dedup() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_idxstats_dedup EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+samtools idxstats --threads 0 "{input[0]}" > "$SCRATCH/{sample}.idxstats"
+[ -s "$SCRATCH/{sample}.idxstats" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.idxstats" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]

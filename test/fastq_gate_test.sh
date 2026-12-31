@@ -449,22 +449,23 @@ done
 STUB
 chmod +x "$TMP/bin/fastqc"
 W="$TMP/fqc_work"
-mkdir -p "$W/results/bbsplit" "$W/results/fastqc/filtered"
+mkdir -p "$W/results/bbsplit" "$W/results/fastqc/filtered" "$W/logs/trim_gate" "$W/tmp"
 printf 'p1\n' > "$W/results/bbsplit/S1_primary_1.fastq.gz"
 printf 'p2\n' > "$W/results/bbsplit/S1_primary_2.fastq.gz"
-ln -s /nonexistent/stale "$W/S1_filtered_1.fastq.gz"
+printf '1\n' > "$W/logs/trim_gate/S1.pass"
+for f in S1_filtered_1_fastqc.html S1_filtered_1_fastqc.zip S1_filtered_2_fastqc.html S1_filtered_2_fastqc.zip; do
+    printf 'STALE\n' > "$W/results/fastqc/filtered/$f"
+done
 export STUB_FASTQC_LOG="$TMP/fastqc.log"; : > "$STUB_FASTQC_LOG"
-( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/fqc.shell" ) > "$W/run.log" 2>&1 \
+( cd "$W" && TMPDIR="$W/tmp" PATH="$TMP/bin:$PATH" bash "$TMP/fqc.shell" ) > "$W/run.log" 2>&1 \
     || { cat "$W/run.log" >&2; fail "fastqc_filtered_bbsplit shell failed"; }
-[ "$(readlink "$W/S1_filtered_1.fastq.gz")" = "$W/results/bbsplit/S1_primary_1.fastq.gz" ] \
-    || fail "filtered FastQC R1 link stale/wrong"
-[ "$(readlink "$W/S1_filtered_2.fastq.gz")" = "$W/results/bbsplit/S1_primary_2.fastq.gz" ] \
-    || fail "filtered FastQC R2 link stale/wrong"
 for f in S1_filtered_1_fastqc.html S1_filtered_1_fastqc.zip S1_filtered_2_fastqc.html S1_filtered_2_fastqc.zip; do
     [ -s "$W/results/fastqc/filtered/$f" ] || fail "filtered FastQC output missing: $f"
+    [ "$(cat "$W/results/fastqc/filtered/$f")" != "STALE" ] || fail "filtered FastQC stale output survived: $f"
 done
+[ -z "$(ls -A "$W/tmp")" ] || fail "fastqc_filtered_bbsplit scratch directory leaked"
 grep -F -q 'S1_filtered_1.fastq.gz S1_filtered_2.fastq.gz' "$STUB_FASTQC_LOG" || fail "fastqc args wrong"
-echo "  fastqc_filtered_bbsplit shell symlink refresh + output publish PASS"
+echo "  fastqc_filtered_bbsplit shell scratch links + stale-output publish PASS"
 
 # cat_reads executed multi-pair merge (arrays/quoting + sorted concat).
 V="$TMP/cat_variant"

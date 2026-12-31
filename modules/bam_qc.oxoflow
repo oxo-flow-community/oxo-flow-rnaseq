@@ -74,7 +74,29 @@ output = [
     "{config.out_dir}/{config.aligner}/featurecounts/{sample}.biotype_counts_rrna_mqc.tsv",
 ]
 shell = """
-python scripts/mqc_features_stat.py {input[0]} {input[1]} {sample} {config.out_dir}/{config.aligner}/featurecounts
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/biotype_multiqc.{sample}.XXXXXX")
+cleanup_biotype_multiqc() { rm -rf "$SCRATCH"; }
+trap cleanup_biotype_multiqc EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+OUTDIR="{config.out_dir}/{config.aligner}/featurecounts"
+mkdir -p "$OUTDIR"
+clear_rule_output "$OUTDIR/{sample}.biotype_counts_mqc.tsv"
+clear_rule_output "$OUTDIR/{sample}.biotype_counts_rrna_mqc.tsv"
+python scripts/mqc_features_stat.py "{input[0]}" "{input[1]}" "{sample}" "$SCRATCH"
+[ -s "$SCRATCH/{sample}.biotype_counts_mqc.tsv" ] || { echo "ERROR: mqc_features_stat.py produced no biotype counts for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.biotype_counts_rrna_mqc.tsv" ] || { echo "ERROR: mqc_features_stat.py produced no rRNA table for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.biotype_counts_mqc.tsv" "$SCRATCH/{sample}.biotype_counts_rrna_mqc.tsv" "$OUTDIR/"
+[ -s "$OUTDIR/{sample}.biotype_counts_mqc.tsv" ] && [ -s "$OUTDIR/{sample}.biotype_counts_rrna_mqc.tsv" ] || { echo "ERROR: biotype outputs not published for {sample}" >&2; exit 1; }
 """
 when = "(!config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -94,7 +116,26 @@ input = [
 ]
 output = ["{config.out_dir}/{config.aligner}/rseqc/bam_stat/{sample}.bam_stat.txt"]
 shell = """
-bam_stat.py -i {input[0]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rseqc_bam_stat.{sample}.XXXXXX")
+cleanup_rseqc_bam_stat() { rm -rf "$SCRATCH"; }
+trap cleanup_rseqc_bam_stat EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+bam_stat.py -i "{input[0]}" > "$SCRATCH/{sample}.bam_stat.txt"
+[ -s "$SCRATCH/{sample}.bam_stat.txt" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.bam_stat.txt" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(!config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -115,7 +156,27 @@ input = [
 ]
 output = ["{config.out_dir}/{config.aligner}/rseqc/infer_experiment/{sample}.infer_experiment.txt"]
 shell = """
-infer_experiment.py -i {input[0]} -r {input[2]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rseqc_infer_experiment.{sample}.XXXXXX")
+cleanup_rseqc_infer_experiment() { rm -rf "$SCRATCH"; }
+trap cleanup_rseqc_infer_experiment EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -s "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: input missing or empty: {input[3]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+infer_experiment.py -i "{input[0]}" -r "{input[2]}" > "$SCRATCH/{sample}.infer_experiment.txt"
+[ -s "$SCRATCH/{sample}.infer_experiment.txt" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.infer_experiment.txt" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(!config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -146,12 +207,47 @@ output = [
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rseqc_inner_distance.{sample}.XXXXXX")
-trap 'rm -rf "$SCRATCH"' EXIT
-inner_distance.py -i {input[0]} -r {input[2]} -o {config.out_dir}/{config.aligner}/rseqc/inner_distance/{sample} > "$SCRATCH/stdout.txt"
-head -n 2 "$SCRATCH/stdout.txt" > {config.out_dir}/{config.aligner}/rseqc/inner_distance/txt/{sample}.inner_distance_mean.txt
-mv {config.out_dir}/{config.aligner}/rseqc/inner_distance/{sample}.inner_distance.txt {config.out_dir}/{config.aligner}/rseqc/inner_distance/{sample}.inner_distance_freq.txt {config.out_dir}/{config.aligner}/rseqc/inner_distance/txt/
-mv {config.out_dir}/{config.aligner}/rseqc/inner_distance/{sample}.inner_distance_plot.r {config.out_dir}/{config.aligner}/rseqc/inner_distance/rscript/
-mv {config.out_dir}/{config.aligner}/rseqc/inner_distance/{sample}.inner_distance_plot.pdf {config.out_dir}/{config.aligner}/rseqc/inner_distance/pdf/
+cleanup_rseqc_inner_distance() { rm -rf "$SCRATCH"; }
+trap cleanup_rseqc_inner_distance EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -s "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: input missing or empty: {input[3]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+PREFIX_DIR="{config.out_dir}/{config.aligner}/rseqc/inner_distance"
+mkdir -p "$PREFIX_DIR/txt" "$PREFIX_DIR/pdf" "$PREFIX_DIR/rscript"
+PREFIX="$PREFIX_DIR/{sample}"
+clear_rule_output "$PREFIX_DIR/txt/{sample}.inner_distance.txt"
+clear_rule_output "$PREFIX_DIR/txt/{sample}.inner_distance_freq.txt"
+clear_rule_output "$PREFIX_DIR/txt/{sample}.inner_distance_mean.txt"
+clear_rule_output "$PREFIX_DIR/pdf/{sample}.inner_distance_plot.pdf"
+clear_rule_output "$PREFIX_DIR/rscript/{sample}.inner_distance_plot.r"
+clear_rule_output "$PREFIX.inner_distance.txt"
+clear_rule_output "$PREFIX.inner_distance_freq.txt"
+clear_rule_output "$PREFIX.inner_distance_plot.r"
+clear_rule_output "$PREFIX.inner_distance_plot.pdf"
+BAM_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+BED_ABS=$(cd "$(dirname "{input[2]}")" && pwd)/$(basename "{input[2]}")
+PREFIX_ABS=$(cd "$PREFIX_DIR" && pwd)/$(basename "$PREFIX")
+( cd "$SCRATCH" && inner_distance.py -i "$BAM_ABS" -r "$BED_ABS" -o "$PREFIX_ABS" > "$SCRATCH/stdout.txt" )
+head -n 2 "$SCRATCH/stdout.txt" > "$SCRATCH/{sample}.inner_distance_mean.txt"
+[ -s "$SCRATCH/{sample}.inner_distance_mean.txt" ] || { echo "ERROR: inner_distance.py produced no mean output for {sample}" >&2; exit 1; }
+[ -s "$PREFIX_ABS.inner_distance.txt" ] || { echo "ERROR: inner_distance.py produced no distance table for {sample}" >&2; exit 1; }
+[ -s "$PREFIX_ABS.inner_distance_freq.txt" ] || { echo "ERROR: inner_distance.py produced no frequency table for {sample}" >&2; exit 1; }
+[ -s "$PREFIX_ABS.inner_distance_plot.r" ] || { echo "ERROR: inner_distance.py produced no plotting script for {sample}" >&2; exit 1; }
+[ -s "$PREFIX_ABS.inner_distance_plot.pdf" ] || { echo "ERROR: inner_distance.py produced no plot PDF for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.inner_distance_mean.txt" "$PREFIX_DIR/txt/{sample}.inner_distance_mean.txt"
+mv "$PREFIX_ABS.inner_distance.txt" "$PREFIX_DIR/txt/{sample}.inner_distance.txt"
+mv "$PREFIX_ABS.inner_distance_freq.txt" "$PREFIX_DIR/txt/{sample}.inner_distance_freq.txt"
+mv "$PREFIX_ABS.inner_distance_plot.r" "$PREFIX_DIR/rscript/{sample}.inner_distance_plot.r"
+mv "$PREFIX_ABS.inner_distance_plot.pdf" "$PREFIX_DIR/pdf/{sample}.inner_distance_plot.pdf"
+[ -s "$PREFIX_DIR/txt/{sample}.inner_distance.txt" ] && [ -s "$PREFIX_DIR/txt/{sample}.inner_distance_freq.txt" ] && [ -s "$PREFIX_DIR/txt/{sample}.inner_distance_mean.txt" ] && [ -s "$PREFIX_DIR/rscript/{sample}.inner_distance_plot.r" ] && [ -s "$PREFIX_DIR/pdf/{sample}.inner_distance_plot.pdf" ] || { echo "ERROR: inner_distance outputs not published for {sample}" >&2; exit 1; }
 """
 when = "(!config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -188,17 +284,61 @@ output = [
 ]
 shell = """
 set -euo pipefail
-junction_annotation.py -i {input[0]} -r {input[2]} -o {config.out_dir}/{config.aligner}/rseqc/junction_annotation/{sample} 2>| >(grep -v 'E::idx_find_and_load' | tee {config.out_dir}/{config.aligner}/rseqc/junction_annotation/log/{sample}.junction_annotation.log >&2)
-mv {config.out_dir}/{config.aligner}/rseqc/junction_annotation/{sample}.junction.xls {config.out_dir}/{config.aligner}/rseqc/junction_annotation/xls/
-mv {config.out_dir}/{config.aligner}/rseqc/junction_annotation/{sample}.junction.bed {config.out_dir}/{config.aligner}/rseqc/junction_annotation/bed/
-mv {config.out_dir}/{config.aligner}/rseqc/junction_annotation/{sample}.junction.Interact.bed {config.out_dir}/{config.aligner}/rseqc/junction_annotation/bed/
-mv {config.out_dir}/{config.aligner}/rseqc/junction_annotation/{sample}.junction_plot.r {config.out_dir}/{config.aligner}/rseqc/junction_annotation/rscript/
-# the emitted R script embeds the full -o prefix in its pdf() paths, so
-# it must run from the workflow ROOT (live: running it from the output
-# subdir double-prefixed the path — 'cannot open file')
-Rscript {config.out_dir}/{config.aligner}/rseqc/junction_annotation/rscript/{sample}.junction_plot.r
-mv {config.out_dir}/{config.aligner}/rseqc/junction_annotation/{sample}.splice_events.pdf {config.out_dir}/{config.aligner}/rseqc/junction_annotation/pdf/
-mv {config.out_dir}/{config.aligner}/rseqc/junction_annotation/{sample}.splice_junction.pdf {config.out_dir}/{config.aligner}/rseqc/junction_annotation/pdf/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rseqc_junction_annotation.{sample}.XXXXXX")
+cleanup_rseqc_junction_annotation() { rm -rf "$SCRATCH"; }
+trap cleanup_rseqc_junction_annotation EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -s "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: input missing or empty: {input[3]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+PREFIX_DIR="{config.out_dir}/{config.aligner}/rseqc/junction_annotation"
+mkdir -p "$PREFIX_DIR/bed" "$PREFIX_DIR/log" "$PREFIX_DIR/pdf" "$PREFIX_DIR/rscript" "$PREFIX_DIR/xls"
+PREFIX="$PREFIX_DIR/{sample}"
+clear_rule_output "$PREFIX_DIR/bed/{sample}.junction.bed"
+clear_rule_output "$PREFIX_DIR/bed/{sample}.junction.Interact.bed"
+clear_rule_output "$PREFIX_DIR/log/{sample}.junction_annotation.log"
+clear_rule_output "$PREFIX_DIR/pdf/{sample}.splice_events.pdf"
+clear_rule_output "$PREFIX_DIR/pdf/{sample}.splice_junction.pdf"
+clear_rule_output "$PREFIX_DIR/rscript/{sample}.junction_plot.r"
+clear_rule_output "$PREFIX_DIR/xls/{sample}.junction.xls"
+clear_rule_output "$PREFIX.junction.xls"
+clear_rule_output "$PREFIX.junction.bed"
+clear_rule_output "$PREFIX.junction.Interact.bed"
+clear_rule_output "$PREFIX.junction_plot.r"
+clear_rule_output "$PREFIX.splice_events.pdf"
+clear_rule_output "$PREFIX.splice_junction.pdf"
+BAM_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+BED_ABS=$(cd "$(dirname "{input[2]}")" && pwd)/$(basename "{input[2]}")
+PREFIX_ABS=$(cd "$PREFIX_DIR" && pwd)/$(basename "$PREFIX")
+if ! ( cd "$SCRATCH" && junction_annotation.py -i "$BAM_ABS" -r "$BED_ABS" -o "$PREFIX_ABS" ) > "$SCRATCH/stdout.txt" 2> "$SCRATCH/stderr.txt"; then
+    sed "/E::idx_find_and_load/d" "$SCRATCH/stderr.txt" > "$SCRATCH/{sample}.junction_annotation.log"
+    cat "$SCRATCH/{sample}.junction_annotation.log" >&2
+    echo "ERROR: junction_annotation.py failed for {sample}" >&2
+    exit 1
+fi
+sed "/E::idx_find_and_load/d" "$SCRATCH/stderr.txt" > "$SCRATCH/{sample}.junction_annotation.log"
+cat "$SCRATCH/{sample}.junction_annotation.log" >&2
+[ -s "$PREFIX_ABS.junction.xls" ] || { echo "ERROR: junction_annotation.py produced no junction.xls for {sample}" >&2; exit 1; }
+[ -f "$PREFIX_ABS.junction.bed" ] || { echo "ERROR: junction_annotation.py produced no junction.bed for {sample}" >&2; exit 1; }
+[ -s "$PREFIX_ABS.junction.Interact.bed" ] || { echo "ERROR: junction_annotation.py produced no junction.Interact.bed for {sample}" >&2; exit 1; }
+[ -s "$PREFIX_ABS.junction_plot.r" ] || { echo "ERROR: junction_annotation.py produced no junction_plot.r for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.junction_annotation.log" "$PREFIX_DIR/log/{sample}.junction_annotation.log"
+mv "$PREFIX_ABS.junction.xls" "$PREFIX_DIR/xls/{sample}.junction.xls"
+mv "$PREFIX_ABS.junction.bed" "$PREFIX_DIR/bed/{sample}.junction.bed"
+mv "$PREFIX_ABS.junction.Interact.bed" "$PREFIX_DIR/bed/{sample}.junction.Interact.bed"
+mv "$PREFIX_ABS.junction_plot.r" "$PREFIX_DIR/rscript/{sample}.junction_plot.r"
+Rscript "$PREFIX_DIR/rscript/{sample}.junction_plot.r"
+[ -s "$PREFIX_ABS.splice_events.pdf" ] && [ -s "$PREFIX_ABS.splice_junction.pdf" ] || { echo "ERROR: junction annotation plot PDFs missing for {sample}" >&2; exit 1; }
+mv "$PREFIX_ABS.splice_events.pdf" "$PREFIX_DIR/pdf/{sample}.splice_events.pdf"
+mv "$PREFIX_ABS.splice_junction.pdf" "$PREFIX_DIR/pdf/{sample}.splice_junction.pdf"
+[ -s "$PREFIX_DIR/xls/{sample}.junction.xls" ] && [ -f "$PREFIX_DIR/bed/{sample}.junction.bed" ] && [ -s "$PREFIX_DIR/bed/{sample}.junction.Interact.bed" ] && [ -f "$PREFIX_DIR/log/{sample}.junction_annotation.log" ] && [ -s "$PREFIX_DIR/rscript/{sample}.junction_plot.r" ] && [ -s "$PREFIX_DIR/pdf/{sample}.splice_events.pdf" ] && [ -s "$PREFIX_DIR/pdf/{sample}.splice_junction.pdf" ] || { echo "ERROR: junction_annotation outputs not published for {sample}" >&2; exit 1; }
 """
 when = "(!config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -224,15 +364,37 @@ output = [
 ]
 shell = """
 set -euo pipefail
-junction_saturation.py -i {input[0]} -r {input[2]} -o {config.out_dir}/{config.aligner}/rseqc/junction_saturation/{sample}
-mv {config.out_dir}/{config.aligner}/rseqc/junction_saturation/{sample}.junctionSaturation_plot.r {config.out_dir}/{config.aligner}/rseqc/junction_saturation/rscript/
-# the python only emits the plotting script — the pdf is produced by
-# running it. The .r embeds the full -o prefix in its pdf() path, so it
-# must run from the workflow ROOT (live: running from the output subdir
-# double-prefixed the path — 'cannot open file').
-Rscript {config.out_dir}/{config.aligner}/rseqc/junction_saturation/rscript/{sample}.junctionSaturation_plot.r
-# the R script writes <prefix>.junctionSaturation_plot.pdf (not junction_saturation.pdf)
-mv {config.out_dir}/{config.aligner}/rseqc/junction_saturation/{sample}.junctionSaturation_plot.pdf {config.out_dir}/{config.aligner}/rseqc/junction_saturation/pdf/{sample}.junctionSaturation_plot.pdf
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rseqc_junction_saturation.{sample}.XXXXXX")
+cleanup_rseqc_junction_saturation() { rm -rf "$SCRATCH"; }
+trap cleanup_rseqc_junction_saturation EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -s "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: input missing or empty: {input[3]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+PREFIX_DIR="{config.out_dir}/{config.aligner}/rseqc/junction_saturation"
+mkdir -p "$PREFIX_DIR/pdf" "$PREFIX_DIR/rscript"
+PREFIX="$PREFIX_DIR/{sample}"
+clear_rule_output "$PREFIX_DIR/pdf/{sample}.junctionSaturation_plot.pdf"
+clear_rule_output "$PREFIX_DIR/rscript/{sample}.junctionSaturation_plot.r"
+clear_rule_output "$PREFIX.junctionSaturation_plot.r"
+clear_rule_output "$PREFIX.junctionSaturation_plot.pdf"
+BAM_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+BED_ABS=$(cd "$(dirname "{input[2]}")" && pwd)/$(basename "{input[2]}")
+PREFIX_ABS=$(cd "$PREFIX_DIR" && pwd)/$(basename "$PREFIX")
+( cd "$SCRATCH" && junction_saturation.py -i "$BAM_ABS" -r "$BED_ABS" -o "$PREFIX_ABS" ) > "$SCRATCH/stdout.txt" 2> "$SCRATCH/stderr.txt"
+[ -s "$PREFIX_ABS.junctionSaturation_plot.r" ] || { echo "ERROR: junction_saturation.py produced no plotting script for {sample}" >&2; exit 1; }
+mv "$PREFIX_ABS.junctionSaturation_plot.r" "$PREFIX_DIR/rscript/{sample}.junctionSaturation_plot.r"
+Rscript "$PREFIX_DIR/rscript/{sample}.junctionSaturation_plot.r"
+[ -s "$PREFIX_ABS.junctionSaturation_plot.pdf" ] || { echo "ERROR: junction_saturation plot PDF missing for {sample}" >&2; exit 1; }
+mv "$PREFIX_ABS.junctionSaturation_plot.pdf" "$PREFIX_DIR/pdf/{sample}.junctionSaturation_plot.pdf"
+[ -s "$PREFIX_DIR/rscript/{sample}.junctionSaturation_plot.r" ] && [ -s "$PREFIX_DIR/pdf/{sample}.junctionSaturation_plot.pdf" ] || { echo "ERROR: junction_saturation outputs not published for {sample}" >&2; exit 1; }
 """
 when = "(!config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -253,7 +415,27 @@ input = [
 ]
 output = ["{config.out_dir}/{config.aligner}/rseqc/read_distribution/{sample}.read_distribution.txt"]
 shell = """
-read_distribution.py -i {input[0]} -r {input[2]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rseqc_read_distribution.{sample}.XXXXXX")
+cleanup_rseqc_read_distribution() { rm -rf "$SCRATCH"; }
+trap cleanup_rseqc_read_distribution EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -s "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: input missing or empty: {input[3]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+read_distribution.py -i "{input[0]}" -r "{input[2]}" > "$SCRATCH/{sample}.read_distribution.txt"
+[ -s "$SCRATCH/{sample}.read_distribution.txt" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.read_distribution.txt" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(!config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -281,10 +463,42 @@ output = [
 ]
 shell = """
 set -euo pipefail
-read_duplication.py -i {input[0]} -o {config.out_dir}/{config.aligner}/rseqc/read_duplication/{sample}
-mv {config.out_dir}/{config.aligner}/rseqc/read_duplication/{sample}.seq.DupRate.xls {config.out_dir}/{config.aligner}/rseqc/read_duplication/{sample}.pos.DupRate.xls {config.out_dir}/{config.aligner}/rseqc/read_duplication/xls/
-mv {config.out_dir}/{config.aligner}/rseqc/read_duplication/{sample}.DupRate_plot.r {config.out_dir}/{config.aligner}/rseqc/read_duplication/rscript/
-mv {config.out_dir}/{config.aligner}/rseqc/read_duplication/{sample}.DupRate_plot.pdf {config.out_dir}/{config.aligner}/rseqc/read_duplication/pdf/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/rseqc_read_duplication.{sample}.XXXXXX")
+cleanup_rseqc_read_duplication() { rm -rf "$SCRATCH"; }
+trap cleanup_rseqc_read_duplication EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+PREFIX_DIR="{config.out_dir}/{config.aligner}/rseqc/read_duplication"
+mkdir -p "$PREFIX_DIR/pdf" "$PREFIX_DIR/rscript" "$PREFIX_DIR/xls"
+PREFIX="$PREFIX_DIR/{sample}"
+clear_rule_output "$PREFIX_DIR/pdf/{sample}.DupRate_plot.pdf"
+clear_rule_output "$PREFIX_DIR/rscript/{sample}.DupRate_plot.r"
+clear_rule_output "$PREFIX_DIR/xls/{sample}.pos.DupRate.xls"
+clear_rule_output "$PREFIX_DIR/xls/{sample}.seq.DupRate.xls"
+clear_rule_output "$PREFIX.seq.DupRate.xls"
+clear_rule_output "$PREFIX.pos.DupRate.xls"
+clear_rule_output "$PREFIX.DupRate_plot.r"
+clear_rule_output "$PREFIX.DupRate_plot.pdf"
+BAM_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+PREFIX_ABS=$(cd "$PREFIX_DIR" && pwd)/$(basename "$PREFIX")
+( cd "$SCRATCH" && read_duplication.py -i "$BAM_ABS" -o "$PREFIX_ABS" ) > "$SCRATCH/stdout.txt" 2> "$SCRATCH/stderr.txt"
+[ -s "$PREFIX_ABS.seq.DupRate.xls" ] || { echo "ERROR: read_duplication.py produced no seq DupRate table for {sample}" >&2; exit 1; }
+[ -s "$PREFIX_ABS.pos.DupRate.xls" ] || { echo "ERROR: read_duplication.py produced no pos DupRate table for {sample}" >&2; exit 1; }
+[ -s "$PREFIX_ABS.DupRate_plot.r" ] || { echo "ERROR: read_duplication.py produced no plotting script for {sample}" >&2; exit 1; }
+[ -s "$PREFIX_ABS.DupRate_plot.pdf" ] || { echo "ERROR: read_duplication.py produced no plot PDF for {sample}" >&2; exit 1; }
+mv "$PREFIX_ABS.seq.DupRate.xls" "$PREFIX_DIR/xls/{sample}.seq.DupRate.xls"
+mv "$PREFIX_ABS.pos.DupRate.xls" "$PREFIX_DIR/xls/{sample}.pos.DupRate.xls"
+mv "$PREFIX_ABS.DupRate_plot.r" "$PREFIX_DIR/rscript/{sample}.DupRate_plot.r"
+mv "$PREFIX_ABS.DupRate_plot.pdf" "$PREFIX_DIR/pdf/{sample}.DupRate_plot.pdf"
+[ -s "$PREFIX_DIR/xls/{sample}.seq.DupRate.xls" ] && [ -s "$PREFIX_DIR/xls/{sample}.pos.DupRate.xls" ] && [ -s "$PREFIX_DIR/rscript/{sample}.DupRate_plot.r" ] && [ -s "$PREFIX_DIR/pdf/{sample}.DupRate_plot.pdf" ] || { echo "ERROR: read_duplication outputs not published for {sample}" >&2; exit 1; }
 """
 when = "(!config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -319,34 +533,62 @@ output = [
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/dupradar.{sample}.XXXXXX")
-trap 'rm -rf "$SCRATCH"' EXIT
+cleanup_dupradar() { rm -rf "$SCRATCH"; }
+trap cleanup_dupradar EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+[ -s "scripts/dupradar.r" ] || { echo "ERROR: input missing or empty: scripts/dupradar.r" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+DUP_DIR="{config.out_dir}/{config.aligner}/dupradar"
+mkdir -p "$DUP_DIR/box_plot" "$DUP_DIR/gene_data" "$DUP_DIR/histogram" "$DUP_DIR/intercepts_slope" "$DUP_DIR/multiqc" "$DUP_DIR/scatter_plot"
+clear_rule_output "$DUP_DIR/box_plot/{sample}_duprateExpBoxplot.pdf"
+clear_rule_output "$DUP_DIR/gene_data/{sample}_dupMatrix.txt"
+clear_rule_output "$DUP_DIR/histogram/{sample}_expressionHist.pdf"
+clear_rule_output "$DUP_DIR/intercepts_slope/{sample}_intercept_slope.txt"
+clear_rule_output "$DUP_DIR/multiqc/{sample}_dup_intercept_mqc.txt"
+clear_rule_output "$DUP_DIR/multiqc/{sample}_duprateExpDensCurve_mqc.txt"
+clear_rule_output "$DUP_DIR/scatter_plot/{sample}_duprateExpDens.pdf"
+clear_rule_output "$DUP_DIR/{sample}.R_sessionInfo.log"
 export TMP_DIR="$SCRATCH"
-BAM_ABS=$(cd "$(dirname {input[0]})" && pwd) || exit 1
-BAM_ABS="$BAM_ABS/$(basename {input[0]})"
-GTF_ABS=$(cd "$(dirname {input[1]})" && pwd) || exit 1
-GTF_ABS="$GTF_ABS/$(basename {input[1]})"
-SCRIPT_ABS=$(cd "$(dirname scripts/dupradar.r)" && pwd) || exit 1
-SCRIPT_ABS="$SCRIPT_ABS/$(basename scripts/dupradar.r)"
+BAM_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+GTF_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+SCRIPT_ABS=$(cd "$(dirname scripts/dupradar.r)" && pwd)/$(basename scripts/dupradar.r)
 export BAM="$BAM_ABS"
 export GTF="$GTF_ABS"
-export PREFIX={sample}
+export PREFIX="{sample}"
 export THREADS=1
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
-    forward) export STRANDED=1;;
-    reverse) export STRANDED=2;;
-    *) export STRANDED=0;;
+    forward) export STRANDED=1 ;;
+    reverse) export STRANDED=2 ;;
+    *) export STRANDED=0 ;;
 esac
 export PAIRED=true
 ( cd "$SCRATCH" && Rscript "$SCRIPT_ABS" )
-mv "$SCRATCH"/{sample}_dupMatrix.txt {config.out_dir}/{config.aligner}/dupradar/gene_data/
-mv "$SCRATCH"/{sample}_duprateExpDens.pdf {config.out_dir}/{config.aligner}/dupradar/scatter_plot/
-mv "$SCRATCH"/{sample}_duprateExpBoxplot.pdf {config.out_dir}/{config.aligner}/dupradar/box_plot/
-mv "$SCRATCH"/{sample}_expressionHist.pdf {config.out_dir}/{config.aligner}/dupradar/histogram/
-mv "$SCRATCH"/{sample}_intercept_slope.txt {config.out_dir}/{config.aligner}/dupradar/intercepts_slope/
-mv "$SCRATCH"/{sample}_dup_intercept_mqc.txt "$SCRATCH"/{sample}_duprateExpDensCurve_mqc.txt {config.out_dir}/{config.aligner}/dupradar/multiqc/
-mv "$SCRATCH"/{sample}.R_sessionInfo.log {config.out_dir}/{config.aligner}/dupradar/
+[ -s "$SCRATCH/{sample}_dupMatrix.txt" ] || { echo "ERROR: dupradar produced no dupMatrix for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_duprateExpDens.pdf" ] || { echo "ERROR: dupradar produced no density plot for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_duprateExpBoxplot.pdf" ] || { echo "ERROR: dupradar produced no boxplot for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_expressionHist.pdf" ] || { echo "ERROR: dupradar produced no expression histogram for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_intercept_slope.txt" ] || { echo "ERROR: dupradar produced no intercept/slope table for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_dup_intercept_mqc.txt" ] || { echo "ERROR: dupradar produced no intercept mqc table for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_duprateExpDensCurve_mqc.txt" ] || { echo "ERROR: dupradar produced no density curve table for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.R_sessionInfo.log" ] || { echo "ERROR: dupradar produced no R session log for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}_dupMatrix.txt" "$DUP_DIR/gene_data/{sample}_dupMatrix.txt"
+mv "$SCRATCH/{sample}_duprateExpDens.pdf" "$DUP_DIR/scatter_plot/{sample}_duprateExpDens.pdf"
+mv "$SCRATCH/{sample}_duprateExpBoxplot.pdf" "$DUP_DIR/box_plot/{sample}_duprateExpBoxplot.pdf"
+mv "$SCRATCH/{sample}_expressionHist.pdf" "$DUP_DIR/histogram/{sample}_expressionHist.pdf"
+mv "$SCRATCH/{sample}_intercept_slope.txt" "$DUP_DIR/intercepts_slope/{sample}_intercept_slope.txt"
+mv "$SCRATCH/{sample}_dup_intercept_mqc.txt" "$SCRATCH/{sample}_duprateExpDensCurve_mqc.txt" "$DUP_DIR/multiqc/"
+mv "$SCRATCH/{sample}.R_sessionInfo.log" "$DUP_DIR/{sample}.R_sessionInfo.log"
+[ -s "$DUP_DIR/gene_data/{sample}_dupMatrix.txt" ] && [ -s "$DUP_DIR/{sample}.R_sessionInfo.log" ] && [ -s "$DUP_DIR/multiqc/{sample}_dup_intercept_mqc.txt" ] || { echo "ERROR: dupradar outputs not published for {sample}" >&2; exit 1; }
 """
 when = "(!config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -364,7 +606,26 @@ input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/
 output = ["{config.out_dir}/{config.aligner}/qualimap/{sample}.namesorted.bam"]
 shell = """
 set -euo pipefail
-samtools cat {input[0]} | samtools sort -n -T {sample}.namesorted --threads 6 --reference {config.out_dir}/reference/genome.fa -o {output[0]} -
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_sort_qualimap.{sample}.XXXXXX")
+cleanup_samtools_sort_qualimap() { rm -rf "$SCRATCH"; }
+trap cleanup_samtools_sort_qualimap EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+[ -s "{config.out_dir}/reference/genome.fa" ] || { echo "ERROR: reference genome missing or empty: {config.out_dir}/reference/genome.fa" >&2; exit 1; }
+REF_ABS=$(cd "$(dirname "{config.out_dir}/reference/genome.fa")" && pwd)/$(basename "{config.out_dir}/reference/genome.fa")
+samtools cat "{input[0]}" | samtools sort -n -T "$SCRATCH/{sample}.namesorted" --threads 6 --reference "$REF_ABS" -o "$SCRATCH/{sample}.namesorted.bam" -
+[ -s "$SCRATCH/{sample}.namesorted.bam" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.namesorted.bam" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(!config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -391,20 +652,38 @@ input = [
 output = ["{config.out_dir}/{config.aligner}/qualimap/{sample}/rnaseq_qc_results.txt"]
 shell = """
 set -euo pipefail
-unset DISPLAY
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/qualimap_rnaseq.{sample}.XXXXXX")
-trap 'rm -rf "$SCRATCH"' EXIT
+cleanup_qualimap_rnaseq() { rm -rf "$SCRATCH"; }
+trap cleanup_qualimap_rnaseq EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+QUAL_DIR="{config.out_dir}/{config.aligner}/qualimap/{sample}"
+QUAL_PARENT="{config.out_dir}/{config.aligner}/qualimap"
+case "{sample}" in */*|..|.) echo "ERROR: unsafe sample id for qualimap output: {sample}" >&2; exit 1 ;; esac
+mkdir -p "$QUAL_PARENT"
+clear_rule_output "$QUAL_DIR"
+unset DISPLAY
 export _JAVA_OPTIONS="-Djava.io.tmpdir=$SCRATCH"
 XMX=$(( {effective_memory_mb} * 8 / 10 ))
 STRANDEDNESS="{meta.strandedness}"
 if [ -z "$STRANDEDNESS" ] || [ "$STRANDEDNESS" = "auto" ]; then STRANDEDNESS="{config.strandedness}"; fi
 case "$STRANDEDNESS" in
-    forward) P=strand-specific-forward;;
-    reverse) P=strand-specific-reverse;;
-    *) P=non-strand-specific;;
+    forward) P=strand-specific-forward ;;
+    reverse) P=strand-specific-reverse ;;
+    *) P=non-strand-specific ;;
 esac
-rm -rf {config.out_dir}/{config.aligner}/qualimap/{sample}
-qualimap --java-mem-size=${XMX}M rnaseq --sorted -bam {input[0]} -gtf {input[1]} -p $P -pe -outdir {config.out_dir}/{config.aligner}/qualimap/{sample}
+qualimap --java-mem-size=${XMX}M rnaseq --sorted -bam "{input[0]}" -gtf "{input[1]}" -p $P -pe -outdir "$SCRATCH/qualimap_out"
+[ -s "$SCRATCH/qualimap_out/rnaseq_qc_results.txt" ] || { echo "ERROR: qualimap produced no rnaseq_qc_results.txt for {sample}" >&2; exit 1; }
+mv "$SCRATCH/qualimap_out" "$QUAL_DIR"
+[ -s "$QUAL_DIR/rnaseq_qc_results.txt" ] || { echo "ERROR: qualimap outputs not published for {sample}" >&2; exit 1; }
 """
 when = "(!config.skip_qc) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
