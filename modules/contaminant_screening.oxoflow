@@ -20,7 +20,12 @@ description = "nf-core/rnaseq 3.28.0 contaminant screening branch (Kraken2/Brack
 # KRAKEN2 (kraken2 2.1.6). Upstream paired-end call: kraken2 --db <db>
 # --threads N --report <prefix>.kraken2.report.txt --gzip-compressed --paired
 # [--output <prefix>.kraken2.classifiedreads.txt | --output /dev/null]
-# [--unclassified-out ...]. Report feeds MultiQC.
+# [--unclassified-out <prefix>.unclassified#.fastq]. Report feeds MultiQC.
+# Kraken2 2.1.6 writes --unclassified-out files as plain FASTQ even with
+# --gzip-compressed (which only decompresses inputs); the upstream module
+# therefore requests plain .fastq files and compresses them with pigz
+# afterwards. This port does the same in rule scratch before publishing the
+# declared .fastq.gz optional outputs.
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "kraken2"
@@ -41,26 +46,38 @@ if [ "{config.contaminant_screening_input}" != "trimmed" ]; then
     echo "ERROR: contaminant_screening_input={config.contaminant_screening_input} is not supported by this port (only 'trimmed' is wired; upstream 'unmapped' needs STAR Unmapped.out reads)" >&2
     exit 1
 fi
-mkdir -p {config.out_dir}/contaminant_screening/kraken2
-# save_kraken_assignments / save_kraken_unassigned mirror the upstream
-# module's readclassification_option / unclassified_option (both default
-# false = --output /dev/null, no --unclassified-out).
+OUTDIR={config.out_dir}/contaminant_screening/kraken2
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/kraken2.{sample}.XXXXXX")
+cleanup_kraken2() { rm -rf "$SCRATCH"; }
+trap cleanup_kraken2 EXIT
+mkdir -p "$OUTDIR"
+rm -f "$OUTDIR/{sample}.kraken2.report.txt"
+# save_kraken_assignments -> per-read assignments (--output ...classifiedreads.txt)
+# and save_kraken_unassigned -> unclassified paired FASTQs (--unclassified-out),
+# matching the upstream parameter schema descriptions; both default false
+# (--output /dev/null, no --unclassified-out). Upstream 3.28.0 passes
+# save_kraken_assignments/save_kraken_unassigned positionally to the
+# KRAKEN2 module's save_output_fastqs/save_reads_assignment inputs; the port
+# keeps the schema meaning (PORTING.md row 30 records the mapping).
 # upstream single-end is not modelled (the port is paired-end only), so
-# --unclassified-out names the paired '#template' form.
+# --unclassified-out names the paired '#template' form; Kraken2 writes
+# plain FASTQ, not gzip, regardless of --gzip-compressed (input-only).
 if [ "{config.save_kraken_assignments}" = "true" ]; then
-    READCLS="--output {config.out_dir}/contaminant_screening/kraken2/{sample}.kraken2.classifiedreads.txt"
+    READCLS="--output $SCRATCH/{sample}.kraken2.classifiedreads.txt"
+    rm -f "$OUTDIR/{sample}.kraken2.classifiedreads.txt"
 else
     READCLS="--output /dev/null"
 fi
 if [ "{config.save_kraken_unassigned}" = "true" ]; then
-    UNCLASS="--unclassified-out {config.out_dir}/contaminant_screening/kraken2/{sample}.kraken2.unclassified#.fastq.gz"
+    UNCLASS="--unclassified-out $SCRATCH/{sample}.kraken2.unclassified#.fastq"
+    rm -f "$OUTDIR/{sample}.kraken2.unclassified_1.fastq.gz" "$OUTDIR/{sample}.kraken2.unclassified_2.fastq.gz"
 else
     UNCLASS=""
 fi
 kraken2 \\
     --db {input[2]} \\
     --threads {effective_threads} \\
-    --report {sample}.kraken2.report.txt \\
+    --report "$SCRATCH/{sample}.kraken2.report.txt" \\
     --gzip-compressed \\
     --confidence 0.05 \\
     --minimum-hit-groups 3 \\
@@ -68,7 +85,23 @@ kraken2 \\
     $UNCLASS \\
     --paired \\
     {input[0]} {input[1]}
-mv {sample}.kraken2.report.txt {config.out_dir}/contaminant_screening/kraken2/
+[ -s "$SCRATCH/{sample}.kraken2.report.txt" ] || { echo "ERROR: kraken2 report missing or empty for {sample}" >&2; exit 1; }
+if [ "{config.save_kraken_assignments}" = "true" ]; then
+    [ -s "$SCRATCH/{sample}.kraken2.classifiedreads.txt" ] || { echo "ERROR: kraken2 classified reads output missing or empty for {sample}" >&2; exit 1; }
+fi
+if [ "{config.save_kraken_unassigned}" = "true" ]; then
+    [ -f "$SCRATCH/{sample}.kraken2.unclassified_1.fastq" ] && [ -f "$SCRATCH/{sample}.kraken2.unclassified_2.fastq" ] || { echo "ERROR: kraken2 unclassified paired FASTQs missing for {sample}" >&2; exit 1; }
+    pigz -p {effective_threads} "$SCRATCH/{sample}.kraken2.unclassified_1.fastq" "$SCRATCH/{sample}.kraken2.unclassified_2.fastq" || { echo "ERROR: kraken2 failed to compress unclassified FASTQs for {sample}" >&2; exit 1; }
+    [ -f "$SCRATCH/{sample}.kraken2.unclassified_1.fastq.gz" ] && [ -f "$SCRATCH/{sample}.kraken2.unclassified_2.fastq.gz" ] || { echo "ERROR: kraken2 unclassified compressed FASTQs missing for {sample}" >&2; exit 1; }
+    pigz -t "$SCRATCH/{sample}.kraken2.unclassified_1.fastq.gz" "$SCRATCH/{sample}.kraken2.unclassified_2.fastq.gz" || { echo "ERROR: kraken2 unclassified FASTQs are not valid gzip for {sample}" >&2; exit 1; }
+fi
+mv "$SCRATCH/{sample}.kraken2.report.txt" "$OUTDIR/"
+if [ "{config.save_kraken_assignments}" = "true" ]; then
+    mv "$SCRATCH/{sample}.kraken2.classifiedreads.txt" "$OUTDIR/"
+fi
+if [ "{config.save_kraken_unassigned}" = "true" ]; then
+    mv "$SCRATCH/{sample}.kraken2.unclassified_1.fastq.gz" "$SCRATCH/{sample}.kraken2.unclassified_2.fastq.gz" "$OUTDIR/"
+fi
 """
 
 [rules.resources]
@@ -79,8 +112,10 @@ memory = "24G"
 conda = "envs/kraken2.yaml"
 
 # ---------------------------------------------------------------------------
-# BRACKEN (bracken 3.1). Upstream call:
-#   bracken -d <db> -i <kraken report> -o <prefix>.tsv
+# BRACKEN (bracken 3.1). Upstream call: ext.args = -l <bracken_precision>
+# (schema default 'S' = species) plus
+#   bracken -l <level> -d <db> -i <kraken report> -o <prefix>.tsv
+#           -w <prefix>.kraken2.report_bracken.txt
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "bracken"
@@ -90,16 +125,33 @@ input = [
     "{config.kraken_db}",
     "logs/trim_gate/{sample}.pass",
 ]
-output = ["{config.out_dir}/contaminant_screening/bracken/{sample}.tsv"]
-description = "BRACKEN: re-estimate abundace at the genus level from Kraken2 report (upstream BRACKEN; config.kraken_db)"
+output = [
+    "{config.out_dir}/contaminant_screening/bracken/{sample}.tsv",
+    "{config.out_dir}/contaminant_screening/bracken/{sample}.kraken2.report_bracken.txt",
+]
+description = "BRACKEN: re-estimate abundance at the configured taxonomic level (bracken_precision, default S/species) from a Kraken2 report (upstream BRACKEN; config.kraken_db)"
 shell = """
 set -euo pipefail
-mkdir -p {config.out_dir}/contaminant_screening/bracken
+OUTDIR={config.out_dir}/contaminant_screening/bracken
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bracken.{sample}.XXXXXX")
+cleanup_bracken() { rm -rf "$SCRATCH"; }
+trap cleanup_bracken EXIT
+case "{config.bracken_precision}" in
+    D|P|C|O|F|G|S) ;;
+    *) echo "ERROR: bracken_precision={config.bracken_precision} is not a valid Bracken taxonomic level (D/P/C/O/F/G/S)" >&2; exit 1 ;;
+esac
+[ -s {input[0]} ] || { echo "ERROR: kraken2 report missing or empty for {sample}: {input[0]}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+rm -f "$OUTDIR/{sample}.tsv" "$OUTDIR/{sample}.kraken2.report_bracken.txt"
 bracken \\
+    -l {config.bracken_precision} \\
     -d {input[1]} \\
     -i {input[0]} \\
-    -o {sample}.tsv
-mv {sample}.tsv {config.out_dir}/contaminant_screening/bracken/
+    -o "$SCRATCH/{sample}.tsv" \\
+    -w "$SCRATCH/{sample}.kraken2.report_bracken.txt"
+[ -s "$SCRATCH/{sample}.tsv" ] || { echo "ERROR: bracken report missing or empty for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.kraken2.report_bracken.txt" ] || { echo "ERROR: bracken kraken-style report missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.tsv" "$SCRATCH/{sample}.kraken2.report_bracken.txt" "$OUTDIR/"
 """
 
 [rules.resources]
@@ -113,8 +165,9 @@ conda = "envs/bracken.yaml"
 # SYLPH_PROFILE (sylph 0.9.0). Upstream call:
 #   sylph profile -t N <db> -1 R1 -2 R2 -o <prefix>.tsv
 # (meta.single_end variant: sylph profile -t N <db> <reads> -o <prefix>.tsv)
-# config.sylph_db may hold several comma-separated dbs (upstream splits and
-# passes each; the port takes the first, documenting multi-db as divergence).
+# config.sylph_db is a single database path: upstream may accept a
+# comma-separated list, but this port intentionally does not split it and
+# passes the whole config value as one DB path (documented divergence).
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "sylph_profile"
@@ -133,7 +186,13 @@ if [ "{config.contaminant_screening_input}" != "trimmed" ]; then
     echo "ERROR: contaminant_screening_input={config.contaminant_screening_input} is not supported by this port (only 'trimmed' is wired; upstream 'unmapped' needs STAR Unmapped.out reads)" >&2
     exit 1
 fi
-mkdir -p {config.out_dir}/contaminant_screening/sylph
+OUTDIR={config.out_dir}/contaminant_screening/sylph
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sylph_profile.{sample}.XXXXXX")
+cleanup_sylph_profile() { rm -rf "$SCRATCH"; }
+trap cleanup_sylph_profile EXIT
+[ -e "{input[2]}" ] || { echo "ERROR: sylph_db missing: {input[2]}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+rm -f "$OUTDIR/{sample}.tsv"
 sylph profile \\
     -t {effective_threads} \\
     -c 100 \\
@@ -141,8 +200,9 @@ sylph profile \\
     {input[2]} \\
     -1 {input[0]} \\
     -2 {input[1]} \\
-    -o {sample}.tsv
-mv {sample}.tsv {config.out_dir}/contaminant_screening/sylph/
+    -o "$SCRATCH/{sample}.tsv"
+[ -s "$SCRATCH/{sample}.tsv" ] || { echo "ERROR: sylph profile missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.tsv" "$OUTDIR/"
 """
 
 [rules.resources]
@@ -153,8 +213,10 @@ memory = "24G"
 conda = "envs/sylph.yaml"
 
 # ---------------------------------------------------------------------------
-# SYLPHTAX_TAXPROF (sylph-tax 1.2.0). Upstream call:
-#   sylph-tax taxprof <taxonomy-config> <profile.tsv> -o <prefix>.taxprof.tsv
+# SYLPHTAX_TAXPROF (sylph-tax 1.2.0). Upstream module exports
+# SYLPH_TAXONOMY_CONFIG=<taxonomy config.json> and runs
+#   sylph-tax taxprof <profile.tsv> -t <taxonomy config.json>
+# producing <profile>.sylphmpa in the working directory.
 # config.sylph_taxonomy = taxonomy config.json (sylph-tax build --output).
 # ---------------------------------------------------------------------------
 [[rules]]
@@ -169,18 +231,31 @@ output = ["{config.out_dir}/contaminant_screening/sylph/{sample}.sylphmpa"]
 description = "SYLPHTAX_TAXPROF: taxonomic profiling from Sylph profile (upstream SYLPHTAX_TAXPROF; config.sylph_taxonomy = taxonomy config.json)"
 shell = """
 set -euo pipefail
+OUTDIR={config.out_dir}/contaminant_screening/sylph
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sylphtax_taxprof.{sample}.XXXXXX")
-trap 'rm -rf "$SCRATCH"' EXIT
-mkdir -p {config.out_dir}/contaminant_screening/sylph
+cleanup_sylphtax() { rm -rf "$SCRATCH"; }
+trap cleanup_sylphtax EXIT
+[ -s {input[0]} ] || { echo "ERROR: sylph profile input missing or empty for {sample}: {input[0]}" >&2; exit 1; }
+[ -s {input[1]} ] || { echo "ERROR: sylph_taxonomy config missing or empty: {input[1]}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+rm -f "$OUTDIR/{sample}.sylphmpa"
 PROFILE=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
-TAXONOMY=$(cd "$(dirname {config.sylph_taxonomy})" && pwd)/$(basename {config.sylph_taxonomy})
+TAXONOMY=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
 export SYLPH_TAXONOMY_CONFIG="$TAXONOMY"
 ( cd "$SCRATCH" && sylph-tax \\
     taxprof \\
     "$PROFILE" \\
     -t "$TAXONOMY" )
-mv "$SCRATCH"/*.sylphmpa {sample}.sylphmpa
-mv {sample}.sylphmpa {config.out_dir}/contaminant_screening/sylph/
+COUNT=0
+RESULT=""
+for f in "$SCRATCH"/*.sylphmpa; do
+    [ -e "$f" ] || continue
+    COUNT=$((COUNT + 1))
+    RESULT="$f"
+done
+[ "$COUNT" -eq 1 ] || { echo "ERROR: sylph-tax produced $COUNT .sylphmpa files for {sample} (expected 1)" >&2; exit 1; }
+[ -s "$RESULT" ] || { echo "ERROR: sylph-tax output missing or empty for {sample}" >&2; exit 1; }
+mv "$RESULT" "$OUTDIR/{sample}.sylphmpa"
 """
 
 [rules.resources]

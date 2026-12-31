@@ -19,7 +19,7 @@ fail() { echo "FAIL [mutation]: $*" >&2; exit 1; }
 
 # Fail once up front if the engine is missing: every mutation case is
 # expected to exit non-zero, so an unresolvable OXO would otherwise look
-# like 50 caught mutations.
+# like 67 caught mutations.
 if ! command -v "$OXO" >/dev/null 2>&1 && [ ! -x "$OXO" ]; then
     fail "oxo-flow binary not available: $OXO"
 fi
@@ -67,7 +67,7 @@ PY
     local sweep_jobs="${AUDIT_SWEEP_JOBS:-1}"
     # Each mutation runs the test section that owns its targeted assertion
     # (the full suite still executes every section when run normally). This
-    # keeps the 50-case mutation matrix practical on ubuntu-latest without
+    # keeps the 67-case mutation matrix practical on ubuntu-latest without
     # dropping any assertion.
     local case_env=""
     case "$name" in
@@ -112,6 +112,12 @@ PY
             case_env="STAR_RSEM_ONLY=umi STAR_RSEM_FAIL_FAST=1" ;;
         deseq2_rsem_stale_clear_removed|deseq2_rsem_raw_check_removed|deseq2_rsem_header_substitution_dropped)
             case_env="STAR_RSEM_ONLY=deseq2 STAR_RSEM_FAIL_FAST=1" ;;
+        kraken2_stale_clear_removed|kraken2_report_empty_check_removed|kraken2_unclassified_gz_template|bracken_precision_flag_hardcoded|bracken_report_w_check_weakened|sylphtax_multi_output_check_removed)
+            case_env="OPTIONAL_BRANCHES_ONLY=contaminant OPTIONAL_BRANCHES_FAIL_FAST=1" ;;
+        genomecov_empty_bedgraph_rejected|bigwig_empty_output_check_removed|genomecov_stale_clear_removed)
+            case_env="OPTIONAL_BRANCHES_ONLY=bigwig OPTIONAL_BRANCHES_FAIL_FAST=1" ;;
+        sortmerna_gzip_check_removed|sortmerna_stale_clear_removed|bowtie2_very_sensitive_flag_dropped|bowtie2_empty_bam_check_removed|ribodetector_err_correction_flag_dropped|bbsplit_stale_clear_removed|ribodetector_length_rounding_reverted|rrna_fastas_entry_guard_removed)
+            case_env="OPTIONAL_BRANCHES_ONLY=rrna OPTIONAL_BRANCHES_FAIL_FAST=1" ;;
     esac
     set +e
     env $case_env AUDIT_SWEEP_JOBS="$sweep_jobs" AUDIT_SWEEP_FAIL_FAST=1 \
@@ -670,26 +676,182 @@ assert old in t
 p.write_text(t.replace(old, new, 1))
 '
 
+# 51. contaminant::kraken2 drops rule-scoped stale report clearing.
+run_mutation "kraken2_stale_clear_removed" "test/optional_branches_test.sh" '
+p = root / "modules/contaminant_screening.oxoflow"
+t = p.read_text()
+old = "rm -f \"$OUTDIR/{sample}.kraken2.report.txt\"\n"
+assert old in t
+p.write_text(t.replace(old, "# stale clearing removed\n", 1))
+'
+
+# 52. contaminant::kraken2 accepts a missing/empty report.
+run_mutation "kraken2_report_empty_check_removed" "test/optional_branches_test.sh" '
+p = root / "modules/contaminant_screening.oxoflow"
+t = p.read_text()
+old = "[ -s \"$SCRATCH/{sample}.kraken2.report.txt\" ] || { echo \"ERROR: kraken2 report missing or empty for {sample}\" >&2; exit 1; }\n"
+assert old in t
+p.write_text(t.replace(old, ":\n", 1))
+'
+
+# 53. contaminant::bracken hardcodes -l S instead of config.bracken_precision.
+run_mutation "bracken_precision_flag_hardcoded" "test/optional_branches_test.sh" '
+p = root / "modules/contaminant_screening.oxoflow"
+t = p.read_text()
+old = "    -l {config.bracken_precision} \\\\\n"
+assert old in t
+p.write_text(t.replace(old, "    -l S \\\\\n", 1))
+'
+
+# 54. contaminant::bracken weakens the -w report validation from non-empty to exists.
+run_mutation "bracken_report_w_check_weakened" "test/optional_branches_test.sh" '
+p = root / "modules/contaminant_screening.oxoflow"
+t = p.read_text()
+old = "[ -s \"$SCRATCH/{sample}.kraken2.report_bracken.txt\" ]"
+new = "[ -f \"$SCRATCH/{sample}.kraken2.report_bracken.txt\" ]"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 55. contaminant::sylphtax_taxprof stops requiring exactly one .sylphmpa output.
+run_mutation "sylphtax_multi_output_check_removed" "test/optional_branches_test.sh" '
+p = root / "modules/contaminant_screening.oxoflow"
+t = p.read_text()
+old = "[ \"$COUNT\" -eq 1 ] || { echo \"ERROR: sylph-tax produced $COUNT .sylphmpa files for {sample} (expected 1)\" >&2; exit 1; }\n"
+assert old in t
+p.write_text(t.replace(old, ":\n", 1))
+'
+
+# 56. bigwig genomecov rejects legitimate empty bedGraph (-f weakened to -s).
+run_mutation "genomecov_empty_bedgraph_rejected" "test/optional_branches_test.sh" '
+p = root / "modules/bigwig.oxoflow"
+t = p.read_text()
+old = "[ -f \"$SCRATCH/{sample}.forward.bedGraph\" ]"
+new = "[ -s \"$SCRATCH/{sample}.forward.bedGraph\" ]"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 57. bigwig bigWig rule accepts missing/empty bigWig (-s weakened to -f).
+run_mutation "bigwig_empty_output_check_removed" "test/optional_branches_test.sh" '
+p = root / "modules/bigwig.oxoflow"
+t = p.read_text()
+old = "[ -s \"$SCRATCH/{sample}.forward.bigWig\" ]"
+new = "[ -f \"$SCRATCH/{sample}.forward.bigWig\" ]"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 58. bigwig genomecov_fw drops rule-scoped stale bedGraph clearing.
+run_mutation "genomecov_stale_clear_removed" "test/optional_branches_test.sh" '
+p = root / "modules/bigwig.oxoflow"
+t = p.read_text()
+old = "rm -f \"$OUTDIR/{sample}.forward.bedGraph\"\n"
+assert old in t
+p.write_text(t.replace(old, "# stale clearing removed\n", 1))
+'
+
+# 59. fastq_qc sortmerna stops validating gzip integrity of its FASTQ outputs.
+run_mutation "sortmerna_gzip_check_removed" "test/optional_branches_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+old = "    gzip -t \"$SCRATCH/$f\" || { echo \"ERROR: sortmerna output is not valid gzip for {sample}: $f\" >&2; exit 1; }\n"
+assert old in t
+p.write_text(t.replace(old, "    :\n", 1))
+'
+
+# 60. fastq_qc sortmerna drops rule-scoped stale output clearing.
+run_mutation "sortmerna_stale_clear_removed" "test/optional_branches_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+old = "rm -f \"$OUT_DIR/{sample}_1.non_rRNA.fastq.gz\" \"$OUT_DIR/{sample}_2.non_rRNA.fastq.gz\" \"$OUT_DIR/{sample}.sortmerna.log\"\n"
+assert old in t
+p.write_text(t.replace(old, "# stale clearing removed\n", 1))
+'
+
+# 61. fastq_qc bowtie2_align_rrna drops the upstream --very-sensitive-local flag.
+run_mutation "bowtie2_very_sensitive_flag_dropped" "test/optional_branches_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+old = "    --very-sensitive-local \\\\\n"
+assert old in t
+p.write_text(t.replace(old, "", 1))
+'
+
+# 62. fastq_qc bowtie2_align_rrna accepts a missing/empty BAM (-s weakened to -f).
+run_mutation "bowtie2_empty_bam_check_removed" "test/optional_branches_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+old = "[ -s \"$SCRATCH/{sample}.bowtie2_rrna.bam\" ]"
+new = "[ -f \"$SCRATCH/{sample}.bowtie2_rrna.bam\" ]"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 63. fastq_qc ribodetector drops the upstream -e rrna flag.
+run_mutation "ribodetector_err_correction_flag_dropped" "test/optional_branches_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+old = "    -e rrna \\\\\n"
+assert old in t
+p.write_text(t.replace(old, "", 1))
+'
+
+# 64. fastq_qc bbsplit drops rule-scoped stale output clearing.
+run_mutation "bbsplit_stale_clear_removed" "test/optional_branches_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+old = "rm -f \"$OUT_DIR/{sample}_primary_1.fastq.gz\" \"$OUT_DIR/{sample}_primary_2.fastq.gz\" \"$OUT_DIR/{sample}.stats.txt\" \"$OUT_DIR/log/{sample}.log\"\n"
+assert old in t
+p.write_text(t.replace(old, "# stale clearing removed\n", 1))
+'
+
+# 65. fastq_qc ribodetector reverts upstream half-up read-length rounding.
+run_mutation "ribodetector_length_rounding_reverted" "test/optional_branches_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+old = "(sum + n / 2) / n"
+new = "sum / n"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 66. fastq_qc rrna_fastas_prepare drops the input-inside-output guard.
+run_mutation "rrna_fastas_entry_guard_removed" "test/optional_branches_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+old = "    case \"$ENTRY_CAN\" in\n        \"$TGT_CAN\"|\"$TGT_CAN\"/*) echo \"ERROR: rRNA FASTA entry lies inside the declared output path; refusing to clean it: $f\" >&2; exit 1 ;;\n    esac\n"
+assert old in t
+p.write_text(t.replace(old, "    :\n", 1))
+'
+
+# 67. contaminant::kraken2 regresses to a .fastq.gz --unclassified-out
+# template, which real Kraken2 2.1.6 never writes (it always emits plain
+# FASTQ); the stub rejects the template and the executed optional branch fails.
+run_mutation "kraken2_unclassified_gz_template" "test/optional_branches_test.sh" '
+p = root / "modules/contaminant_screening.oxoflow"
+t = p.read_text()
+old = "    UNCLASS=\"--unclassified-out $SCRATCH/{sample}.kraken2.unclassified#.fastq\""
+new = "    UNCLASS=\"--unclassified-out $SCRATCH/{sample}.kraken2.unclassified#.fastq.gz\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
 while [ "${#PIDS[@]}" -gt 0 ]; do
     wait_one
 done
 # Fixed mutation-registry contract: deleting or disabling a run_mutation case
 # must fail CI rather than silently lowering the expected caught count.
-TOTAL_MUTATIONS=50
-MUTATION_SHARD_SIZE=25
+TOTAL_MUTATIONS=67
 if [ "$CASE_INDEX" -ne "$TOTAL_MUTATIONS" ]; then
     fail "mutation registry has $CASE_INDEX cases, expected $TOTAL_MUTATIONS"
 fi
-case "$SHARD_N" in
-    1) EXPECTED=$TOTAL_MUTATIONS ;;
-    2) EXPECTED=$MUTATION_SHARD_SIZE ;;
-    *) EXPECTED=0
-       for ((i = 1; i <= TOTAL_MUTATIONS; i++)); do
-           if [ $(( (i - 1) % SHARD_N )) -eq $((SHARD_K - 1)) ]; then
-               EXPECTED=$((EXPECTED + 1))
-           fi
-       done ;;
-esac
+EXPECTED=0
+for ((i = 1; i <= TOTAL_MUTATIONS; i++)); do
+    if [ $(( (i - 1) % SHARD_N )) -eq $((SHARD_K - 1)) ]; then
+        EXPECTED=$((EXPECTED + 1))
+    fi
+done
 if [ "$CAUGHT" -ne "$EXPECTED" ]; then
     fail "expected $EXPECTED mutations, caught $CAUGHT"
 fi

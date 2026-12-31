@@ -15,6 +15,11 @@
 #   stranded libraries (upstream: combined runs for every sample, FW/REV only
 #   when meta.strandedness != 'unstranded').
 # - bedtools genomecov sort: --parallel=1 --buffer-size=3G (label 6G / 2).
+# - Fail-closed: each rule clears only its declared output, runs the tool in
+#   a private mktemp directory with an EXIT cleanup trap, and validates the
+#   staged output before publishing. An empty bedGraph/bedClip file is a
+#   legitimate zero-coverage result and is accepted; a bigWig must contain
+#   the binary header (non-empty) and a missing staged output always fails.
 
 [workflow]
 name = "bigwig"
@@ -27,7 +32,16 @@ input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/
 output = ["{config.out_dir}/{config.aligner}/{sample}.forward.bedGraph"]
 shell = """
 set -euo pipefail
-bedtools genomecov -ibam {input[0]} -split -du -strand + -bg | LC_ALL=C sort --parallel=1 --buffer-size=3G -k1,1 -k2,2n > {output[0]}
+OUTDIR={config.out_dir}/{config.aligner}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/genomecov_fw.{sample}.XXXXXX")
+cleanup_genomecov_fw() { rm -rf "$SCRATCH"; }
+trap cleanup_genomecov_fw EXIT
+[ -s {input[0]} ] || { echo "ERROR: genomecov input BAM missing or empty for {sample}: {input[0]}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+rm -f "$OUTDIR/{sample}.forward.bedGraph"
+bedtools genomecov -ibam {input[0]} -split -du -strand + -bg | LC_ALL=C sort --parallel=1 --buffer-size=3G -k1,1 -k2,2n > "$SCRATCH/{sample}.forward.bedGraph"
+[ -f "$SCRATCH/{sample}.forward.bedGraph" ] || { echo "ERROR: genomecov produced no forward bedGraph for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.forward.bedGraph" "$OUTDIR/"
 """
 when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -43,7 +57,16 @@ input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/
 output = ["{config.out_dir}/{config.aligner}/{sample}.reverse.bedGraph"]
 shell = """
 set -euo pipefail
-bedtools genomecov -ibam {input[0]} -split -du -strand - -bg | LC_ALL=C sort --parallel=1 --buffer-size=3G -k1,1 -k2,2n > {output[0]}
+OUTDIR={config.out_dir}/{config.aligner}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/genomecov_rev.{sample}.XXXXXX")
+cleanup_genomecov_rev() { rm -rf "$SCRATCH"; }
+trap cleanup_genomecov_rev EXIT
+[ -s {input[0]} ] || { echo "ERROR: genomecov input BAM missing or empty for {sample}: {input[0]}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+rm -f "$OUTDIR/{sample}.reverse.bedGraph"
+bedtools genomecov -ibam {input[0]} -split -du -strand - -bg | LC_ALL=C sort --parallel=1 --buffer-size=3G -k1,1 -k2,2n > "$SCRATCH/{sample}.reverse.bedGraph"
+[ -f "$SCRATCH/{sample}.reverse.bedGraph" ] || { echo "ERROR: genomecov produced no reverse bedGraph for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.reverse.bedGraph" "$OUTDIR/"
 """
 when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -59,7 +82,16 @@ input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/
 output = ["{config.out_dir}/{config.aligner}/{sample}.bedGraph"]
 shell = """
 set -euo pipefail
-bedtools genomecov -ibam {input[0]} -split -bg | LC_ALL=C sort --parallel=1 --buffer-size=3G -k1,1 -k2,2n > {output[0]}
+OUTDIR={config.out_dir}/{config.aligner}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/genomecov_combined.{sample}.XXXXXX")
+cleanup_genomecov_combined() { rm -rf "$SCRATCH"; }
+trap cleanup_genomecov_combined EXIT
+[ -s {input[0]} ] || { echo "ERROR: genomecov input BAM missing or empty for {sample}: {input[0]}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+rm -f "$OUTDIR/{sample}.bedGraph"
+bedtools genomecov -ibam {input[0]} -split -bg | LC_ALL=C sort --parallel=1 --buffer-size=3G -k1,1 -k2,2n > "$SCRATCH/{sample}.bedGraph"
+[ -f "$SCRATCH/{sample}.bedGraph" ] || { echo "ERROR: genomecov produced no combined bedGraph for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.bedGraph" "$OUTDIR/"
 """
 when = "(!config.skip_bigwig) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -75,7 +107,18 @@ description = "Clip forward bedGraph to chrom sizes (nf-core UCSC_BEDCLIP, prefi
 input = ["{config.out_dir}/{config.aligner}/{sample}.forward.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.clip.forward.bedGraph"]
 shell = """
-bedClip {input[0]} {input[1]} {output[0]}
+set -euo pipefail
+OUTDIR={config.out_dir}/{config.aligner}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedclip_fw.{sample}.XXXXXX")
+cleanup_bedclip_fw() { rm -rf "$SCRATCH"; }
+trap cleanup_bedclip_fw EXIT
+[ -f {input[0]} ] || { echo "ERROR: bedClip input bedGraph missing for {sample}: {input[0]}" >&2; exit 1; }
+[ -s {input[1]} ] || { echo "ERROR: chrom_sizes missing or empty: {input[1]}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+rm -f "$OUTDIR/{sample}.clip.forward.bedGraph"
+bedClip {input[0]} {input[1]} "$SCRATCH/{sample}.clip.forward.bedGraph"
+[ -f "$SCRATCH/{sample}.clip.forward.bedGraph" ] || { echo "ERROR: bedClip produced no clipped forward bedGraph for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.clip.forward.bedGraph" "$OUTDIR/"
 """
 when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -90,7 +133,18 @@ description = "Clip reverse bedGraph to chrom sizes (nf-core UCSC_BEDCLIP, prefi
 input = ["{config.out_dir}/{config.aligner}/{sample}.reverse.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.clip.reverse.bedGraph"]
 shell = """
-bedClip {input[0]} {input[1]} {output[0]}
+set -euo pipefail
+OUTDIR={config.out_dir}/{config.aligner}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedclip_rev.{sample}.XXXXXX")
+cleanup_bedclip_rev() { rm -rf "$SCRATCH"; }
+trap cleanup_bedclip_rev EXIT
+[ -f {input[0]} ] || { echo "ERROR: bedClip input bedGraph missing for {sample}: {input[0]}" >&2; exit 1; }
+[ -s {input[1]} ] || { echo "ERROR: chrom_sizes missing or empty: {input[1]}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+rm -f "$OUTDIR/{sample}.clip.reverse.bedGraph"
+bedClip {input[0]} {input[1]} "$SCRATCH/{sample}.clip.reverse.bedGraph"
+[ -f "$SCRATCH/{sample}.clip.reverse.bedGraph" ] || { echo "ERROR: bedClip produced no clipped reverse bedGraph for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.clip.reverse.bedGraph" "$OUTDIR/"
 """
 when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -105,7 +159,18 @@ description = "Clip combined bedGraph to chrom sizes (nf-core UCSC_BEDCLIP, pref
 input = ["{config.out_dir}/{config.aligner}/{sample}.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.clip.bedGraph"]
 shell = """
-bedClip {input[0]} {input[1]} {output[0]}
+set -euo pipefail
+OUTDIR={config.out_dir}/{config.aligner}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedclip_combined.{sample}.XXXXXX")
+cleanup_bedclip_combined() { rm -rf "$SCRATCH"; }
+trap cleanup_bedclip_combined EXIT
+[ -f {input[0]} ] || { echo "ERROR: bedClip input bedGraph missing for {sample}: {input[0]}" >&2; exit 1; }
+[ -s {input[1]} ] || { echo "ERROR: chrom_sizes missing or empty: {input[1]}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+rm -f "$OUTDIR/{sample}.clip.bedGraph"
+bedClip {input[0]} {input[1]} "$SCRATCH/{sample}.clip.bedGraph"
+[ -f "$SCRATCH/{sample}.clip.bedGraph" ] || { echo "ERROR: bedClip produced no clipped combined bedGraph for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.clip.bedGraph" "$OUTDIR/"
 """
 when = "(!config.skip_bigwig) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -121,7 +186,18 @@ description = "Forward-strand bigWig (nf-core UCSC_BEDGRAPHTOBIGWIG, prefix <id>
 input = ["{config.out_dir}/{config.aligner}/{sample}.clip.forward.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/bigwig/{sample}.forward.bigWig"]
 shell = """
-bedGraphToBigWig {input[0]} {input[1]} {output[0]}
+set -euo pipefail
+OUTDIR={config.out_dir}/{config.aligner}/bigwig
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bigwig_fw.{sample}.XXXXXX")
+cleanup_bigwig_fw() { rm -rf "$SCRATCH"; }
+trap cleanup_bigwig_fw EXIT
+[ -f {input[0]} ] || { echo "ERROR: bedGraphToBigWig input bedGraph missing for {sample}: {input[0]}" >&2; exit 1; }
+[ -s {input[1]} ] || { echo "ERROR: chrom_sizes missing or empty: {input[1]}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+rm -f "$OUTDIR/{sample}.forward.bigWig"
+bedGraphToBigWig {input[0]} {input[1]} "$SCRATCH/{sample}.forward.bigWig"
+[ -s "$SCRATCH/{sample}.forward.bigWig" ] || { echo "ERROR: bedGraphToBigWig produced missing or empty forward bigWig for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.forward.bigWig" "$OUTDIR/"
 """
 when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -136,7 +212,18 @@ description = "Reverse-strand bigWig (nf-core UCSC_BEDGRAPHTOBIGWIG, prefix <id>
 input = ["{config.out_dir}/{config.aligner}/{sample}.clip.reverse.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/bigwig/{sample}.reverse.bigWig"]
 shell = """
-bedGraphToBigWig {input[0]} {input[1]} {output[0]}
+set -euo pipefail
+OUTDIR={config.out_dir}/{config.aligner}/bigwig
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bigwig_rev.{sample}.XXXXXX")
+cleanup_bigwig_rev() { rm -rf "$SCRATCH"; }
+trap cleanup_bigwig_rev EXIT
+[ -f {input[0]} ] || { echo "ERROR: bedGraphToBigWig input bedGraph missing for {sample}: {input[0]}" >&2; exit 1; }
+[ -s {input[1]} ] || { echo "ERROR: chrom_sizes missing or empty: {input[1]}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+rm -f "$OUTDIR/{sample}.reverse.bigWig"
+bedGraphToBigWig {input[0]} {input[1]} "$SCRATCH/{sample}.reverse.bigWig"
+[ -s "$SCRATCH/{sample}.reverse.bigWig" ] || { echo "ERROR: bedGraphToBigWig produced missing or empty reverse bigWig for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.reverse.bigWig" "$OUTDIR/"
 """
 when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -151,7 +238,18 @@ description = "Combined bigWig (nf-core UCSC_BEDGRAPHTOBIGWIG, prefix <id>)"
 input = ["{config.out_dir}/{config.aligner}/{sample}.clip.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/bigwig/{sample}.bigWig"]
 shell = """
-bedGraphToBigWig {input[0]} {input[1]} {output[0]}
+set -euo pipefail
+OUTDIR={config.out_dir}/{config.aligner}/bigwig
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bigwig_combined.{sample}.XXXXXX")
+cleanup_bigwig_combined() { rm -rf "$SCRATCH"; }
+trap cleanup_bigwig_combined EXIT
+[ -f {input[0]} ] || { echo "ERROR: bedGraphToBigWig input bedGraph missing for {sample}: {input[0]}" >&2; exit 1; }
+[ -s {input[1]} ] || { echo "ERROR: chrom_sizes missing or empty: {input[1]}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+rm -f "$OUTDIR/{sample}.bigWig"
+bedGraphToBigWig {input[0]} {input[1]} "$SCRATCH/{sample}.bigWig"
+[ -s "$SCRATCH/{sample}.bigWig" ] || { echo "ERROR: bedGraphToBigWig produced missing or empty combined bigWig for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.bigWig" "$OUTDIR/"
 """
 when = "(!config.skip_bigwig) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]

@@ -14,7 +14,7 @@ jobs:
         # test/run.sh runs the full suite by default; CI runs the same named
         # shards in parallel so the long audit sweep and mutation pass cannot
         # starve or time out the rest of the coverage on a 2-core runner. The
-        # two mutation shards together cover all 50 mutation cases.
+        # two mutation shards together cover all 67 mutation cases.
         shard: [core, branches, audit-fixes, audit-sweep, mutation-1, mutation-2]
     steps:
       - uses: actions/checkout@v4

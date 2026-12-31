@@ -434,6 +434,12 @@ its gate key (`with_umi`, `remove_ribo_rna`, or `skip_bbsplit=false`) and see
 | `save_non_ribo_reads` | `--save_non_ribo_reads` | `false` | accepted for parity; non-rRNA reads are kept at results/ paths regardless |
 | `sortmerna_index` | `--sortmerna_index` | (empty) | empty = built; user-supplied bundle staged like `bbsplit_index` |
 
+The BBSplit `summary.txt` timestamp update is fail-closed in the port: the
+`jshell` timestamp probe must succeed and print a timestamp or the rule exits
+nonzero (upstream's `sed` fallback could write an empty `last modified`
+field). The index is staged into a writable copy (`index_writable`) like
+upstream's `input_index` staging.
+
 #### Gated branches: alternate aligners and pseudo-alignment
 
 | config key | upstream | default | notes |
@@ -451,8 +457,9 @@ its gate key (`with_umi`, `remove_ribo_rna`, or `skip_bbsplit=false`) and see
 | `contaminant_screening` | `--contaminant_screening` | (empty) | off by default; `kraken2` / `kraken2_bracken` / `sylph` branch (gated by `!skip_qc`) |
 | `contaminant_screening_input` | `--contaminant_screening_input` | `trimmed` | only `trimmed` is supported; any other value (including upstream `unmapped`) fails closed |
 | `kraken_db` | `--kraken_db` | (empty) | Kraken2 database directory (user-provided; required for `kraken2` / `kraken2_bracken`) |
-| `save_kraken_assignments` | `--save_kraken_assignments` | `false` | save per-read Kraken2 assignments |
-| `save_kraken_unassigned` | `--save_kraken_unassigned` | `false` | save Kraken2 unassigned reads |
+| `bracken_precision` | `--bracken_precision` | `S` | Bracken taxonomic level for `kraken2_bracken` (`D`, `P`, `C`, `O`, `F`, `G` or `S`; passed as `bracken -l`) |
+| `save_kraken_assignments` | `--save_kraken_assignments` | `false` | save per-read Kraken2 assignments (`--output ...kraken2.classifiedreads.txt`; mapped by the upstream parameter schema description, whereas upstream 3.28.0 passes it positionally to the KRAKEN2 module's `save_output_fastqs` input) |
+| `save_kraken_unassigned` | `--save_kraken_unassigned` | `false` | save unclassified reads as `.unclassified_1/2.fastq.gz` (Kraken2 2.1.6 writes plain `--unclassified-out ...unclassified#.fastq`; the rule compresses with upstream `pigz`, and `envs/kraken2.yaml` carries the upstream `coreutils=9.5` and `pigz=2.8` pins; upstream 3.28.0 positions this parameter at the module's `save_reads_assignment` input) |
 | `sylph_db` | `--sylph_db` | (empty) | sylph database path (single path; comma-separated lists not supported) |
 | `sylph_taxonomy` | `--sylph_taxonomy` | (empty) | sylph-tax taxonomy path |
 
@@ -701,8 +708,32 @@ guard, fail-closed missing/empty output injection including `.stat/<sample>.cnt`
 and scratch cleanup; `stage_multiqc.sh` tests cover real `.stat/` directory
 staging, missing/empty `.cnt` failures, and legacy regular-file compatibility;
 the `deseq2_qc_rsem` wrapper is also exercised against the stub R packages),
-fail-closed helper-script tests, Markdown table integrity checks, and
-failure-injection/regression checks; it exits non-zero on any failure.
+phase-2 optional/gated branch coverage (`test/optional_branches_test.sh`:
+contaminant screening, stranded bigWig chain, and rRNA-removal/BBSplit shells,
+described below), fail-closed helper-script tests, Markdown table integrity
+checks, and failure-injection/regression checks; it exits non-zero on any
+failure.
+
+The phase-2 optional/gated-branch suite (`test/optional_branches_test.sh`,
+run in the `branches` shard) executes the production rendered shells for
+`contaminant::kraken2`, `bracken`, `sylph_profile`, `sylphtax_taxprof`; the
+stranded bigWig chain (`genomecov` forward/reverse, `bedClip`,
+`bedGraphToBigWig` forward/reverse/combined); and `rrna_fastas_prepare`,
+`bbsplit`, `sortmerna` (+ BBSplit twin), `bowtie2_align_rrna` (+ BBSplit
+twin), `samtools_view_rrna`, `samtools_fastq_rrna`, and `ribodetector`
+(+ BBSplit twin). Each branch checks gate/twin exclusivity in dry-run plans,
+exact upstream argv/flags, numeric/content assertions (including legitimate
+empty gzipped FASTQ, empty bedGraph/clipped bedGraph and non-empty bigWig),
+stale-output rerun replacement, scratch cleanup, input-inside-output guards,
+and failure injection (nonzero tool exit, missing/empty/corrupt outputs,
+format errors). The Kraken2 stub emulates real Kraken2 2.1.6 output (plain
+`--unclassified-out` FASTQ, rejecting a `.fastq.gz` template), and a `pigz`
+stub verifies the compression and `-t` integrity steps; the test helper's
+`{effective_threads}` mirror follows `num_cpus`' cgroup v1/v2 quota parsing
+(mountinfo resolution, own cgroup only, ceiling division) and self-tests
+ceiling, fallback, and malformed-input cases. These are offline stub
+executions, not live verification against the real tools or conda
+environments.
 
 The STAR+RSEM checks execute the production shells with deterministic
 `STAR`, `rsem-prepare-reference`, `rsem-calculate-expression`, `umi_tools`,
@@ -713,7 +744,12 @@ the catalog's historical live-test profile predates the nf-core 3.28.0 re-port
 and still lists several RSEM and gated branches (including `star_rsem`) as
 `not_verified`, so this offline green must not be read as a live pass. The
 offline matrix also does not attempt every one of the port's 178 rules or
-every default-off branch outside this STAR+RSEM scope.
+every default-off branch: phase-2 covers the selected contaminant, bigWig and
+rRNA/BBSplit shells above, while remaining gaps include the reference index
+builders (`bbsplit_index`, `sortmerna_index`, `bowtie2_rrna_index`), aligner
+and pseudo-aligner mapping twins beyond existing audit coverage, BAM
+QC/RSeQC/dupRadar/Qualimap, UMI/dedup branches beyond existing tests, and
+other default-path shells.
 
 **Non-destructive:** before cleaning the tree, `test/run.sh` backs up any
 existing `results/`, `.oxo-flow/` and `logs/` to a sibling backup directory and
@@ -738,9 +774,9 @@ accepts named shards (`core`, `branches`, `audit-fixes`, `audit-sweep`,
 CI runs those shards as parallel `ubuntu-latest` jobs with a 45-minute per-job
 cap so the long staging and regression shards do not time out the whole suite.
 `AUDIT_SWEEP_JOBS=N` sets the staging-sweep worker count, and `MUTATION_JOBS=N`
-(with `MUTATION_SHARD=K/N` for repeated-case sharding) runs mutation cases
-concurrently; each case executes the targeted test section that owns its
-assertion.
+(with `MUTATION_SHARD=K/N` for repeated-case sharding) runs the 67 mutation
+self-test cases concurrently; each case executes the targeted test section
+that owns its assertion.
 
 ## Source
 
