@@ -360,32 +360,62 @@ output = [
 ]
 shell = """
 set -euo pipefail
-ENGINE_VERSION="$(command -v oxo-flow >/dev/null 2>&1 && oxo-flow --version | sed 's/^oxo-flow //' || true)"
-python scripts/multiqc_custom_content.py \\
-    --out-dir {config.out_dir}/multiqc \\
-    --aligner {config.aligner} \\
-    --samples {config.samples_list} \\
-    --reads-dir {config.reads_dir} \\
-    --strandedness {config.strandedness} \\
-    --strandedness-dir {config.out_dir}/multiqc/strandedness \\
-    --min-trimmed-reads {config.min_trimmed_reads} \\
-    --gate-dir logs/trim_gate \\
-    --min-mapped-reads {config.min_mapped_reads} \\
-    --stranded-threshold {config.stranded_threshold} \\
-    --unstranded-threshold {config.unstranded_threshold} \\
-    --status-header assets/multiqc/sample_status_header.txt \\
-    --summary-asset assets/multiqc/strand_check_summary.yaml \\
-    --composition-asset assets/multiqc/strand_check_composition.yaml \\
-    --engine-version "$ENGINE_VERSION" \\
-    --engine-command "oxo-flow run main.oxoflow" \\
-    --config aligner={config.aligner} \\
-    --config reads_dir={config.reads_dir} \\
-    --config out_dir={config.out_dir} \\
-    --config strandedness={config.strandedness} \\
-    --config min_trimmed_reads={config.min_trimmed_reads} \\
-    --config min_mapped_reads={config.min_mapped_reads} \\
-    --config stranded_threshold={config.stranded_threshold} \\
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_custom_content.XXXXXX")
+STAGE_OUT=""
+cleanup_multiqc_custom_content() { rm -rf "$SCRATCH"; if [ -n "$STAGE_OUT" ]; then rm -rf "$STAGE_OUT"; fi; }
+trap cleanup_multiqc_custom_content EXIT
+[ -s "assets/multiqc/multiqc_config.yml" ] || { echo "ERROR: input missing or empty: assets/multiqc/multiqc_config.yml" >&2; exit 1; }
+[ -s "assets/multiqc/sample_status_header.txt" ] || { echo "ERROR: input missing or empty: assets/multiqc/sample_status_header.txt" >&2; exit 1; }
+[ -s "assets/multiqc/strand_check_summary.yaml" ] || { echo "ERROR: input missing or empty: assets/multiqc/strand_check_summary.yaml" >&2; exit 1; }
+[ -s "assets/multiqc/strand_check_composition.yaml" ] || { echo "ERROR: input missing or empty: assets/multiqc/strand_check_composition.yaml" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+OUTDIR="{config.out_dir}/multiqc"
+OUT_ROOT="{config.out_dir}"
+mkdir -p "$OUT_ROOT"
+if [ -L "$OUTDIR" ] || { [ -e "$OUTDIR" ] && [ ! -d "$OUTDIR" ]; }; then clear_rule_output "$OUTDIR"; fi
+mkdir -p "$OUTDIR"
+for f in fail_trimmed_samples_mqc.tsv fail_mapped_samples_mqc.tsv strand_check_summary_mqc.json strand_check_composition_mqc.json name_replacement.txt multiqc_sample_merge.yml nf_core_rnaseq_software_mqc_versions.yml workflow_summary_mqc.yaml methods_description_mqc.yaml; do clear_rule_output "$OUTDIR/$f"; done
+ENGINE_VERSION=""
+if command -v oxo-flow >/dev/null 2>&1; then
+    ENGINE_VERSION="$(oxo-flow --version | sed 's/^oxo-flow //')"
+fi
+STAGE_OUT=$(mktemp -d "$OUT_ROOT/.multiqc_custom_content.XXXXXX")
+python scripts/multiqc_custom_content.py \
+    --out-dir "$STAGE_OUT" \
+    --aligner {config.aligner} \
+    --samples {config.samples_list} \
+    --reads-dir {config.reads_dir} \
+    --strandedness {config.strandedness} \
+    --strandedness-dir {config.out_dir}/multiqc/strandedness \
+    --min-trimmed-reads {config.min_trimmed_reads} \
+    --gate-dir logs/trim_gate \
+    --min-mapped-reads {config.min_mapped_reads} \
+    --stranded-threshold {config.stranded_threshold} \
+    --unstranded-threshold {config.unstranded_threshold} \
+    --status-header assets/multiqc/sample_status_header.txt \
+    --summary-asset assets/multiqc/strand_check_summary.yaml \
+    --composition-asset assets/multiqc/strand_check_composition.yaml \
+    --engine-version "$ENGINE_VERSION" \
+    --engine-command "oxo-flow run main.oxoflow" \
+    --config aligner={config.aligner} \
+    --config reads_dir={config.reads_dir} \
+    --config out_dir={config.out_dir} \
+    --config strandedness={config.strandedness} \
+    --config min_trimmed_reads={config.min_trimmed_reads} \
+    --config min_mapped_reads={config.min_mapped_reads} \
+    --config stranded_threshold={config.stranded_threshold} \
     --config unstranded_threshold={config.unstranded_threshold}
+for f in fail_trimmed_samples_mqc.tsv fail_mapped_samples_mqc.tsv strand_check_summary_mqc.json strand_check_composition_mqc.json name_replacement.txt multiqc_sample_merge.yml nf_core_rnaseq_software_mqc_versions.yml workflow_summary_mqc.yaml methods_description_mqc.yaml; do
+    [ -s "$STAGE_OUT/$f" ] || { echo "ERROR: multiqc custom content missing or empty: $f" >&2; exit 1; }
+done
+mv "$STAGE_OUT/"{fail_trimmed_samples_mqc.tsv,fail_mapped_samples_mqc.tsv,strand_check_summary_mqc.json,strand_check_composition_mqc.json,name_replacement.txt,multiqc_sample_merge.yml,nf_core_rnaseq_software_mqc_versions.yml,workflow_summary_mqc.yaml,methods_description_mqc.yaml} "$OUTDIR/"
+[ -s "$OUTDIR/fail_trimmed_samples_mqc.tsv" ] && [ -s "$OUTDIR/methods_description_mqc.yaml" ] || { echo "ERROR: multiqc custom content not published" >&2; exit 1; }
 """
 [rules.resources]
 threads = 1

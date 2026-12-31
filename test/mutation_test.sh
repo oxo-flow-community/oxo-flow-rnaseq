@@ -19,7 +19,7 @@ fail() { echo "FAIL [mutation]: $*" >&2; exit 1; }
 
 # Fail once up front if the engine is missing: every mutation case is
 # expected to exit non-zero, so an unresolvable OXO would otherwise look
-# like 67 caught mutations.
+# like 96 caught mutations.
 if ! command -v "$OXO" >/dev/null 2>&1 && [ ! -x "$OXO" ]; then
     fail "oxo-flow binary not available: $OXO"
 fi
@@ -67,7 +67,7 @@ PY
     local sweep_jobs="${AUDIT_SWEEP_JOBS:-1}"
     # Each mutation runs the test section that owns its targeted assertion
     # (the full suite still executes every section when run normally). This
-    # keeps the 67-case mutation matrix practical on ubuntu-latest without
+    # keeps the 96-case mutation matrix practical on ubuntu-latest without
     # dropping any assertion.
     local case_env=""
     case "$name" in
@@ -118,6 +118,50 @@ PY
             case_env="OPTIONAL_BRANCHES_ONLY=bigwig OPTIONAL_BRANCHES_FAIL_FAST=1" ;;
         sortmerna_gzip_check_removed|sortmerna_stale_clear_removed|bowtie2_very_sensitive_flag_dropped|bowtie2_empty_bam_check_removed|ribodetector_err_correction_flag_dropped|bbsplit_stale_clear_removed|ribodetector_length_rounding_reverted|rrna_fastas_entry_guard_removed)
             case_env="OPTIONAL_BRANCHES_ONLY=rrna OPTIONAL_BRANCHES_FAIL_FAST=1" ;;
+        phase3_bamqc_stale_clear_removed|phase3_bamqc_input_guard_weakened)
+            case_env="PHASE3_ONLY=bamqc PHASE3_RULES=rseqc_bam_stat PHASE3_FAIL_FAST=1" ;;
+        phase3_bamqc_ownership_guard_removed)
+            case_env="PHASE3_ONLY=alignment PHASE3_RULES=biotype_multiqc PHASE3_FAIL_FAST=1" ;;
+        phase3_bamqc_dupr_strand_forward)
+            case_env="PHASE3_ONLY=bamqc PHASE3_RULES=dupradar PHASE3_FAIL_FAST=1" ;;
+        phase3_bamqc_qualimap_heap_formula)
+            case_env="PHASE3_ONLY=bamqc PHASE3_RULES=qualimap_rnaseq PHASE3_FAIL_FAST=1" ;;
+        phase3_bamqc_junction_empty_bed_rejected)
+            case_env="PHASE3_ONLY=bamqc PHASE3_RULES=rseqc_junction_annotation PHASE3_FAIL_FAST=1" ;;
+        phase3_alignment_sort_ref_relative)
+            case_env="PHASE3_ONLY=alignment PHASE3_RULES=samtools_sort_hisat2 PHASE3_FAIL_FAST=1" ;;
+        phase3_alignment_umi_gate_guard_removed|phase3_alignment_umi_method_validation_removed|phase3_alignment_umi_scratch_input_bypassed)
+            case_env="PHASE3_ONLY=alignment PHASE3_RULES=bam_dedup_genome_umitools_primary PHASE3_FAIL_FAST=1" ;;
+        phase3_alignment_index_threads_mismatch)
+            case_env="PHASE3_ONLY=alignment PHASE3_RULES=samtools_index_sorted PHASE3_FAIL_FAST=1" ;;
+        phase3_fastq_fq_lint_empty_rejected)
+            case_env="PHASE3_ONLY=fastq PHASE3_RULES=fq_lint_raw PHASE3_FAIL_FAST=1" ;;
+        phase3_fastq_fastqc_threads_mismatch)
+            case_env="PHASE3_ONLY=fastq PHASE3_RULES=fastqc_raw PHASE3_FAIL_FAST=1" ;;
+        phase3_fastq_filtered_gate_removed)
+            case_env="PHASE3_ONLY=fastq PHASE3_RULES=fastqc_filtered_bbsplit PHASE3_FAIL_FAST=1" ;;
+        phase3_fastq_trimgalore_fastqc_args_dropped)
+            case_env="PHASE3_ONLY=fastq PHASE3_RULES=trimgalore PHASE3_FAIL_FAST=1" ;;
+        phase3_prepare_gffread_gz_cat)
+            case_env="PHASE3_ONLY=prepare PHASE3_RULES=gffread_gtf PHASE3_FAIL_FAST=1" ;;
+        phase3_prepare_fa_additional_gz_cat)
+            case_env="PHASE3_ONLY=prepare PHASE3_RULES=fa_additional PHASE3_FAIL_FAST=1" ;;
+        phase3_prepare_gtf_pass_stale_clear_removed)
+            case_env="PHASE3_ONLY=prepare PHASE3_RULES=gtf_filter_pass PHASE3_FAIL_FAST=1" ;;
+        phase3_quant_deseq2_vst_hardcoded)
+            case_env="PHASE3_ONLY=quant PHASE3_RULES=deseq2_qc_pseudo PHASE3_FAIL_FAST=1" ;;
+        phase3_quant_tx2gene_missing_quant_guard)
+            case_env="PHASE3_ONLY=quant PHASE3_RULES=tx2gene_pseudo PHASE3_FAIL_FAST=1" ;;
+        phase3_quant_summarized_assay_order_swapped)
+            case_env="PHASE3_ONLY=quant PHASE3_RULES=summarizedexperiment_pseudo PHASE3_FAIL_FAST=1" ;;
+        phase3_quant_umi_stats_index_beside_input)
+            case_env="PHASE3_ONLY=quant PHASE3_RULES=bam_dedup_transcriptome_umitools_stats PHASE3_FAIL_FAST=1" ;;
+        phase3_main_*)
+            case_env="PHASE3_ONLY=main PHASE3_RULES=multiqc_custom_content PHASE3_FAIL_FAST=1" ;;
+        phase3_static_strict_mode_removed)
+            case_env="PHASE3_ONLY=static PHASE3_FAIL_FAST=1" ;;
+        phase3_plan_rseqc_gate_removed)
+            case_env="PHASE3_ONLY=plan PHASE3_FAIL_FAST=1" ;;
     esac
     set +e
     env $case_env AUDIT_SWEEP_JOBS="$sweep_jobs" AUDIT_SWEEP_FAIL_FAST=1 \
@@ -837,12 +881,501 @@ assert old in t
 p.write_text(t.replace(old, new, 1))
 '
 
+# 68. phase-3 bam_qc rseqc_bam_stat drops rule-scoped stale-output clearing.
+run_mutation "phase3_bamqc_stale_clear_removed" "test/phase3_branches_test.sh" '
+p = root / "modules/bam_qc.oxoflow"
+t = p.read_text()
+rule = "rseqc_bam_stat"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "clear_rule_output \"{output[0]}\""
+assert old in block, rule
+block = block.replace(old, ":", 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 69. phase-3 bam_qc rseqc_bam_stat weakens the non-empty input guard.
+run_mutation "phase3_bamqc_input_guard_weakened" "test/phase3_branches_test.sh" '
+p = root / "modules/bam_qc.oxoflow"
+t = p.read_text()
+rule = "rseqc_bam_stat"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "[ -s \"{input[0]}\" ]"
+new = "[ -f \"{input[0]}\" ]"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 70. phase-3 bam_qc biotype_multiqc bypasses the out_dir ownership guard.
+run_mutation "phase3_bamqc_ownership_guard_removed" "test/phase3_branches_test.sh" '
+p = root / "modules/bam_qc.oxoflow"
+t = p.read_text()
+rule = "biotype_multiqc"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "*) echo \"ERROR: refusing to clear path outside out_dir: $1\" >&2; exit 1 ;;"
+new = "*) : ;;"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 71. phase-3 bam_qc dupradar forward strand maps to the wrong STRANDED code.
+run_mutation "phase3_bamqc_dupr_strand_forward" "test/phase3_branches_test.sh" '
+p = root / "modules/bam_qc.oxoflow"
+t = p.read_text()
+rule = "dupradar"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "forward) export STRANDED=1 ;;"
+new = "forward) export STRANDED=2 ;;"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 72. phase-3 bam_qc qualimap_rnaseq changes the effective-memory heap formula.
+run_mutation "phase3_bamqc_qualimap_heap_formula" "test/phase3_branches_test.sh" '
+p = root / "modules/bam_qc.oxoflow"
+t = p.read_text()
+rule = "qualimap_rnaseq"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "XMX=$(( {effective_memory_mb} * 8 / 10 ))"
+new = "XMX=$(( {effective_memory_mb} * 9 / 10 ))"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 73. phase-3 bam_qc junction_annotation rejects a legitimate empty BED.
+run_mutation "phase3_bamqc_junction_empty_bed_rejected" "test/phase3_branches_test.sh" '
+p = root / "modules/bam_qc.oxoflow"
+t = p.read_text()
+rule = "rseqc_junction_annotation"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "[ -f \"$PREFIX_ABS.junction.bed\" ] || { echo \"ERROR: junction_annotation.py produced no junction.bed for {sample}\" >&2; exit 1; }"
+new = old.replace("[ -f \"$PREFIX_ABS.junction.bed\" ]", "[ -s \"$PREFIX_ABS.junction.bed\" ]", 1)
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 74. phase-3 alignment samtools_sort_hisat2 passes a workdir-relative reference.
+run_mutation "phase3_alignment_sort_ref_relative" "test/phase3_branches_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+rule = "samtools_sort_hisat2"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "--reference \"$REF_ABS\""
+new = "--reference \"results/reference/genome.fa\""
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 75. phase-3 alignment UMI primary shell drops the trim-gate input[2] guard.
+run_mutation "phase3_alignment_umi_gate_guard_removed" "test/phase3_branches_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+rule = "bam_dedup_genome_umitools_primary"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "[ -f \"{input[2]}\" ] || { echo \"ERROR: input missing or empty: {input[2]}\" >&2; exit 1; }"
+assert old in block, rule
+block = block.replace(old, ":", 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 76. phase-3 alignment UMI primary accepts unsupported grouping methods.
+run_mutation "phase3_alignment_umi_method_validation_removed" "test/phase3_branches_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+rule = "bam_dedup_genome_umitools_primary"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "*) echo \"ERROR: unsupported umitools_grouping_method: {config.umitools_grouping_method}\" >&2; exit 1 ;;"
+assert old in block, rule
+block = block.replace(old, "*) ;;", 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 77. phase-3 alignment UMI primary reads the input beside the workdir instead
+# of the scratch symlink.
+run_mutation "phase3_alignment_umi_scratch_input_bypassed" "test/phase3_branches_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+rule = "bam_dedup_genome_umitools_primary"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "-I \"$SCRATCH/input.bam\""
+new = "-I \"$BAM_ABS\""
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 78. phase-3 alignment samtools_index_sorted changes the index thread count.
+run_mutation "phase3_alignment_index_threads_mismatch" "test/phase3_branches_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+rule = "samtools_index_sorted"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "samtools index -@ 2 -o \"$SCRATCH/index.bai\" \"{input[0]}\""
+new = "samtools index -@ 4 -o \"$SCRATCH/index.bai\" \"{input[0]}\""
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 79. phase-3 fastq fq_lint_raw rejects the tool legitimate empty output.
+run_mutation "phase3_fastq_fq_lint_empty_rejected" "test/phase3_branches_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+rule = "fq_lint_raw"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "[ -f \"$SCRATCH/{sample}.fq_lint.txt\" ]"
+new = "[ -s \"$SCRATCH/{sample}.fq_lint.txt\" ]"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 80. phase-3 fastq fastqc_raw changes the fastqc thread flag.
+run_mutation "phase3_fastq_fastqc_threads_mismatch" "test/phase3_branches_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+rule = "fastqc_raw"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "--threads 2 --memory 6000"
+new = "--threads 1 --memory 6000"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 81. phase-3 fastq fastqc_filtered_bbsplit drops the trim-gate input[2] guard.
+run_mutation "phase3_fastq_filtered_gate_removed" "test/phase3_branches_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+rule = "fastqc_filtered_bbsplit"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "[ -f \"{input[2]}\" ] || { echo \"ERROR: input missing or empty: {input[2]}\" >&2; exit 1; }"
+assert old in block, rule
+block = block.replace(old, ":", 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 82. phase-3 fastq trimgalore passes wrong internal FastQC threads.
+run_mutation "phase3_fastq_trimgalore_fastqc_args_dropped" "test/phase3_branches_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+rule = "trimgalore"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "--fastqc_args \x27-t 8\x27"
+new = "--fastqc_args \x27-t 4\x27"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 83. phase-3 prepare gffread_gtf copies gzip input without decompressing.
+run_mutation "phase3_prepare_gffread_gz_cat" "test/phase3_branches_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+rule = "gffread_gtf"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "*.gz) gzip -dc \"{input[0]}\" > \"$SCRATCH/gffread_in.gff\" ;;"
+new = "*.gz) cp \"{input[0]}\" \"$SCRATCH/gffread_in.gff\" ;;"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 84. phase-3 prepare fa_additional copies gzip additional FASTA without
+# decompressing.
+run_mutation "phase3_prepare_fa_additional_gz_cat" "test/phase3_branches_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+rule = "fa_additional"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "*.gz) gzip -dc \"{input[1]}\" >> \"$SCRATCH/genome_plain.fa\" ;;"
+new = "*.gz) cat \"{input[1]}\" >> \"$SCRATCH/genome_plain.fa\" ;;"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 85. phase-3 prepare gtf_filter_pass drops stale-output clearing.
+run_mutation "phase3_prepare_gtf_pass_stale_clear_removed" "test/phase3_branches_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+rule = "gtf_filter_pass"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "clear_rule_output \"{output[0]}\""
+assert old in block, rule
+block = block.replace(old, ":", 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 86. phase-3 quant deseq2_qc_pseudo hardcodes VST on.
+run_mutation "phase3_quant_deseq2_vst_hardcoded" "test/phase3_branches_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+rule = "deseq2_qc_pseudo"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "if [ \"{config.deseq2_vst}\" = \"true\" ]; then"
+new = "if [ \"true\" = \"true\" ]; then"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 87. phase-3 quant tx2gene_pseudo drops the quantification-directory guard.
+run_mutation "phase3_quant_tx2gene_missing_quant_guard" "test/phase3_branches_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+rule = "tx2gene_pseudo"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "[ -d \"$QUANT_DIR\" ] || { echo \"ERROR: quantification directory missing for tx2gene_pseudo: $QUANT_DIR\" >&2; exit 1; }"
+assert old in block, rule
+block = block.replace(old, ":", 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 88. phase-3 quant summarizedexperiment_pseudo swaps positional assay names.
+run_mutation "phase3_quant_summarized_assay_order_swapped" "test/phase3_branches_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+rule = "summarizedexperiment_pseudo"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "--assay-names counts,counts_length_scaled,counts_scaled,lengths,tpm"
+new = "--assay-names counts,counts_scaled,counts_length_scaled,lengths,tpm"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 89. phase-3 quant transcriptome UMI stats writes the scratch index beside
+# the input BAM instead of inside scratch.
+run_mutation "phase3_quant_umi_stats_index_beside_input" "test/phase3_branches_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+rule = "bam_dedup_transcriptome_umitools_stats"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "samtools index -@ 2 -o \"$SCRATCH/input.bam.bai\" \"$SCRATCH/input.bam\""
+new = "samtools index -@ 2 -o \"{input[0]}.bai\" \"$SCRATCH/input.bam\""
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 90. phase-3 main multiqc_custom_content leaks the staging directory on exit.
+run_mutation "phase3_main_multiqc_stage_cleanup_removed" "test/phase3_branches_test.sh" '
+p = root / "main.oxoflow"
+t = p.read_text()
+rule = "multiqc_custom_content"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "cleanup_multiqc_custom_content() { rm -rf \"$SCRATCH\"; if [ -n \"$STAGE_OUT\" ]; then rm -rf \"$STAGE_OUT\"; fi; }"
+new = "cleanup_multiqc_custom_content() { rm -rf \"$SCRATCH\"; }"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 91. phase-3 main multiqc_custom_content weakens the asset non-empty guard.
+run_mutation "phase3_main_multiqc_asset_guard_weakened" "test/phase3_branches_test.sh" '
+p = root / "main.oxoflow"
+t = p.read_text()
+rule = "multiqc_custom_content"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "[ -s \"assets/multiqc/sample_status_header.txt\" ]"
+new = "[ -f \"assets/multiqc/sample_status_header.txt\" ]"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 92. phase-3 main multiqc_custom_content stops replacing an OUTDIR symlink.
+run_mutation "phase3_main_multiqc_outdir_symlink_guard_removed" "test/phase3_branches_test.sh" '
+p = root / "main.oxoflow"
+t = p.read_text()
+rule = "multiqc_custom_content"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "if [ -L \"$OUTDIR\" ] || { [ -e \"$OUTDIR\" ] && [ ! -d \"$OUTDIR\" ]; }; then clear_rule_output \"$OUTDIR\"; fi"
+assert old in block, rule
+block = block.replace(old, ":", 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 93. phase-3 main multiqc_custom_content hardcodes the engine version.
+run_mutation "phase3_main_multiqc_engine_version_hardcoded" "test/phase3_branches_test.sh" '
+p = root / "main.oxoflow"
+t = p.read_text()
+rule = "multiqc_custom_content"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "if command -v oxo-flow >/dev/null 2>&1; then"
+new = "if false; then"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 94. phase-3 main multiqc_custom_content stages outside results/.
+run_mutation "phase3_main_multiqc_stage_out_tmp" "test/phase3_branches_test.sh" '
+p = root / "main.oxoflow"
+t = p.read_text()
+rule = "multiqc_custom_content"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "STAGE_OUT=$(mktemp -d \"$OUT_ROOT/.multiqc_custom_content.XXXXXX\")"
+new = "STAGE_OUT=$(mktemp -d \"${TMPDIR:-/tmp}/multiqc_custom_content.XXXXXX\")"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 95. phase-3 static contract rejects a shell without strict mode.
+run_mutation "phase3_static_strict_mode_removed" "test/phase3_branches_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+rule = "fastqc_raw"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "set -euo pipefail"
+new = "# strict mode removed"
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 96. phase-3 plan matrix catches a disabled rule gate.
+run_mutation "phase3_plan_rseqc_gate_removed" "test/phase3_branches_test.sh" '
+p = root / "modules/bam_qc.oxoflow"
+t = p.read_text()
+rule = "rseqc_bam_stat"
+start = t.index("name = \"" + rule + "\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "when = \"(!config.skip_qc) && ("
+new = "when = \"(false) && ("
+assert old in block, rule
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
 while [ "${#PIDS[@]}" -gt 0 ]; do
     wait_one
 done
 # Fixed mutation-registry contract: deleting or disabling a run_mutation case
 # must fail CI rather than silently lowering the expected caught count.
-TOTAL_MUTATIONS=67
+TOTAL_MUTATIONS=96
 if [ "$CASE_INDEX" -ne "$TOTAL_MUTATIONS" ]; then
     fail "mutation registry has $CASE_INDEX cases, expected $TOTAL_MUTATIONS"
 fi

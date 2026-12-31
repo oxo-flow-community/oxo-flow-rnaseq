@@ -735,6 +735,30 @@ ceiling, fallback, and malformed-input cases. These are offline stub
 executions, not live verification against the real tools or conda
 environments.
 
+The phase-3 rendered-shell branch suite (`test/phase3_branches_test.sh`,
+run in the `branches` shard; Python 3.6-compatible, standard library only)
+executes the production shells for a selected 65-rule slice of the 178-rule
+port: `bam_qc` (11: biotype MultiQC, six RSeQC rules, dupRadar,
+samtools-sort Qualimap and Qualimap RNA-seq), `alignment` (21: HISAT2/Bowtie2/
+default sorts, index/stats/flagstat/idxstats, Picard MarkDuplicates, primary
+view/index, and genome UMI dedup primary/stats/combined plus dedup
+index/stats/flagstat/idxstats), `fastq_qc` (15: fq_lint raw/trimmed/BBSplit/
+rRNA variants, FastQC raw and filtered variants, Trim Galore and UMI Trim
+Galore, seqkit stats raw/BBSplit), `prepare_genome` (3: gffread GTF,
+additional FASTA, GTF filter pass), `quantification` (14: transcriptome sorts,
+primary view/index, transcriptome UMI dedup primary/stats/combined, dedup
+stats/flagstat/idxstats, name sort, pseudo-alignment tx2gene,
+SummarizedExperiment and DESeq2 QC), and `main::multiqc_custom_content`.
+It checks 1,555 rendered rule/config shells statically, asserts the
+run/skip gate matrix across 24 dry-run configs, and executes 617 shell runs
+with deterministic tool stubs and minimal fixtures. Coverage includes success
+paths, stale-output rerun cleanup and file-vs-directory shape changes,
+missing/empty/corrupt inputs, nonzero tool failure injection, scratch
+isolation/trap cleanup, ownership and input-inside-output guards,
+absolute-path handling with spaces, numeric/format assertions on declared
+outputs, and 29 targeted mutation self-tests that revert the phase-3 fixes
+(plus earlier mutation cases; 96 total).
+
 The STAR+RSEM checks execute the production shells with deterministic
 `STAR`, `rsem-prepare-reference`, `rsem-calculate-expression`, `umi_tools`,
 `Rscript`, and R-package stubs only; they are **offline branch coverage, not
@@ -745,11 +769,12 @@ and still lists several RSEM and gated branches (including `star_rsem`) as
 `not_verified`, so this offline green must not be read as a live pass. The
 offline matrix also does not attempt every one of the port's 178 rules or
 every default-off branch: phase-2 covers the selected contaminant, bigWig and
-rRNA/BBSplit shells above, while remaining gaps include the reference index
-builders (`bbsplit_index`, `sortmerna_index`, `bowtie2_rrna_index`), aligner
-and pseudo-aligner mapping twins beyond existing audit coverage, BAM
-QC/RSeQC/dupRadar/Qualimap, UMI/dedup branches beyond existing tests, and
-other default-path shells.
+rRNA/BBSplit shells above, and phase-3 adds the 65-rule slice described above;
+remaining gaps include the reference index builders (`bbsplit_index`,
+`sortmerna_index`, `bowtie2_rrna_index`), aligner and pseudo-aligner mapping
+twins beyond existing audit coverage, and other default-path shells not
+selected into phase 2 or phase 3. Static checks inspect rendered shells; only
+the rules listed for executed suites are executed offline against stubs.
 
 **Non-destructive:** before cleaning the tree, `test/run.sh` backs up any
 existing `results/`, `.oxo-flow/` and `logs/` to a sibling backup directory and
@@ -774,7 +799,7 @@ accepts named shards (`core`, `branches`, `audit-fixes`, `audit-sweep`,
 CI runs those shards as parallel `ubuntu-latest` jobs with a 45-minute per-job
 cap so the long staging and regression shards do not time out the whole suite.
 `AUDIT_SWEEP_JOBS=N` sets the staging-sweep worker count, and `MUTATION_JOBS=N`
-(with `MUTATION_SHARD=K/N` for repeated-case sharding) runs the 67 mutation
+(with `MUTATION_SHARD=K/N` for repeated-case sharding) runs the 96 mutation
 self-test cases concurrently; each case executes the targeted test section
 that owns its assertion.
 

@@ -81,6 +81,9 @@ if want branches; then
 
   echo "==> Phase-2 gated branches: contaminant screening, bigWig chain, rRNA removal/BBSplit"
   bash test/optional_branches_test.sh "$OXO"
+
+  echo "==> Phase-3 rendered-shell branches: RNA QC, UMI, pseudo-alignment, MultiQC custom content"
+  bash test/phase3_branches_test.sh "$OXO"
 fi
 
 if want audit-fixes; then

@@ -63,7 +63,9 @@ for name, prefix, path in [
         ordered = " ".join(f"{path}{prefix}.{f}" for f in files)
         assert ordered in sh, f"{name}: matrix order mismatch: {ordered}"
         assert names in sh, f"{name}: missing {names}"
-    assert f"--rowdata {path}{prefix}.tx2gene_augmented.tsv" in sh, f"{name}: augmented rowData missing"
+    rowdata_path = f"{path}{prefix}.tx2gene_augmented.tsv"
+    assert (f"--rowdata {rowdata_path}" in sh
+            or f"--rowdata \"{rowdata_path}\"" in sh), f"{name}: augmented rowData missing"
 PY
 
 dry_json() {

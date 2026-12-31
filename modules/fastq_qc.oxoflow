@@ -117,7 +117,25 @@ description = "Lint raw FASTQs with fq (nf-core FQ_LINT, --disable-validator P00
 input = ["{config.out_dir}/read_merging/{sample}_1.merged.fastq.gz", "{config.out_dir}/read_merging/{sample}_2.merged.fastq.gz"]
 output = ["{config.out_dir}/fq_lint/raw/{sample}.fq_lint.txt"]
 shell = """
-fq lint {config.extra_fqlint_args} {input[0]} {input[1]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fq_lint_raw.{sample}.XXXXXX")
+cleanup_fq_lint_raw() { rm -rf "$SCRATCH"; }
+trap cleanup_fq_lint_raw EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+fq lint {config.extra_fqlint_args} "{input[0]}" "{input[1]}" > "$SCRATCH/{sample}.fq_lint.txt"
+[ -f "$SCRATCH/{sample}.fq_lint.txt" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.fq_lint.txt" "{output[0]}"
+[ -f "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "!config.skip_linting"
 [rules.resources]
@@ -141,15 +159,41 @@ output = [
 ]
 shell = """
 set -euo pipefail
-mkdir -p {config.out_dir}/fastqc/raw
-OLD1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
-OLD2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
-ln -sfn "$OLD1" {sample}_raw_1.fastq.gz
-ln -sfn "$OLD2" {sample}_raw_2.fastq.gz
-[ -s {sample}_raw_1.fastq.gz ] && [ -s {sample}_raw_2.fastq.gz ] || { echo "ERROR: raw FastQC input link missing for {sample}" >&2; exit 1; }
-fastqc --quiet --threads 2 --memory 6000 {sample}_raw_1.fastq.gz {sample}_raw_2.fastq.gz
-mv {sample}_raw_1_fastqc.html {sample}_raw_1_fastqc.zip {config.out_dir}/fastqc/raw/
-mv {sample}_raw_2_fastqc.html {sample}_raw_2_fastqc.zip {config.out_dir}/fastqc/raw/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fastqc_raw.{sample}.XXXXXX")
+cleanup_fastqc_raw() { rm -rf "$SCRATCH"; }
+trap cleanup_fastqc_raw EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+OUTDIR="{config.out_dir}/fastqc/raw"
+mkdir -p "$OUTDIR"
+clear_rule_output "$OUTDIR/{sample}_raw_1_fastqc.html"
+clear_rule_output "$OUTDIR/{sample}_raw_1_fastqc.zip"
+clear_rule_output "$OUTDIR/{sample}_raw_2_fastqc.html"
+clear_rule_output "$OUTDIR/{sample}_raw_2_fastqc.zip"
+IN1_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+IN2_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+ln -sfn "$IN1_ABS" "$SCRATCH/{sample}_raw_1.fastq.gz"
+ln -sfn "$IN2_ABS" "$SCRATCH/{sample}_raw_2.fastq.gz"
+( cd "$SCRATCH" && fastqc --quiet --threads 2 --memory 6000 "{sample}_raw_1.fastq.gz" "{sample}_raw_2.fastq.gz" )
+[ -s "$SCRATCH/{sample}_raw_1_fastqc.html" ] || { echo "ERROR: FastQC produced no {sample}_raw_1_fastqc.html for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_raw_1_fastqc.zip" ] || { echo "ERROR: FastQC produced no {sample}_raw_1_fastqc.zip for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_raw_2_fastqc.html" ] || { echo "ERROR: FastQC produced no {sample}_raw_2_fastqc.html for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_raw_2_fastqc.zip" ] || { echo "ERROR: FastQC produced no {sample}_raw_2_fastqc.zip for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}_raw_1_fastqc.html" "$OUTDIR/{sample}_raw_1_fastqc.html"
+[ -s "$OUTDIR/{sample}_raw_1_fastqc.html" ] || { echo "ERROR: FastQC output not published: {sample}_raw_1_fastqc.html" >&2; exit 1; }
+mv "$SCRATCH/{sample}_raw_1_fastqc.zip" "$OUTDIR/{sample}_raw_1_fastqc.zip"
+[ -s "$OUTDIR/{sample}_raw_1_fastqc.zip" ] || { echo "ERROR: FastQC output not published: {sample}_raw_1_fastqc.zip" >&2; exit 1; }
+mv "$SCRATCH/{sample}_raw_2_fastqc.html" "$OUTDIR/{sample}_raw_2_fastqc.html"
+[ -s "$OUTDIR/{sample}_raw_2_fastqc.html" ] || { echo "ERROR: FastQC output not published: {sample}_raw_2_fastqc.html" >&2; exit 1; }
+mv "$SCRATCH/{sample}_raw_2_fastqc.zip" "$OUTDIR/{sample}_raw_2_fastqc.zip"
+[ -s "$OUTDIR/{sample}_raw_2_fastqc.zip" ] || { echo "ERROR: FastQC output not published: {sample}_raw_2_fastqc.zip" >&2; exit 1; }
 """
 when = "!config.skip_fastqc"
 [rules.resources]
@@ -228,17 +272,35 @@ output = [
 ]
 shell = """
 set -euo pipefail
-mkdir -p {config.out_dir}/trimgalore {config.out_dir}/fastqc/trim
-READ1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
-READ2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
-ln -sfn "$READ1" {sample}_trimmed_1.fastq.gz
-ln -sfn "$READ2" {sample}_trimmed_2.fastq.gz
-[ -s {sample}_trimmed_1.fastq.gz ] && [ -s {sample}_trimmed_2.fastq.gz ] || { echo "ERROR: trimgalore input link missing for {sample}" >&2; exit 1; }
-trim_galore --fastqc_args '-t 8' --cores 4 --paired --gzip {sample}_trimmed_1.fastq.gz {sample}_trimmed_2.fastq.gz
-mv {sample}_trimmed_1_val_1.fq.gz {sample}_trimmed_2_val_2.fq.gz {config.out_dir}/trimgalore/
-mv {sample}_trimmed_1.fastq.gz_trimming_report.txt {sample}_trimmed_2.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/
-mv {sample}_trimmed_1_val_1_fastqc.html {sample}_trimmed_1_val_1_fastqc.zip {config.out_dir}/fastqc/trim/
-mv {sample}_trimmed_2_val_2_fastqc.html {sample}_trimmed_2_val_2_fastqc.zip {config.out_dir}/fastqc/trim/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/trimgalore.{sample}.XXXXXX")
+cleanup_trimgalore() { rm -rf "$SCRATCH"; }
+trap cleanup_trimgalore EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+TRIM_DIR="{config.out_dir}/trimgalore"
+FQC_DIR="{config.out_dir}/fastqc/trim"
+mkdir -p "$TRIM_DIR" "$FQC_DIR"
+for f in {sample}_trimmed_1_val_1.fq.gz {sample}_trimmed_2_val_2.fq.gz; do clear_rule_output "$TRIM_DIR/$f"; done
+for f in {sample}_trimmed_1.fastq.gz_trimming_report.txt {sample}_trimmed_2.fastq.gz_trimming_report.txt; do clear_rule_output "$TRIM_DIR/$f"; done
+for f in {sample}_trimmed_1_val_1_fastqc.html {sample}_trimmed_1_val_1_fastqc.zip {sample}_trimmed_2_val_2_fastqc.html {sample}_trimmed_2_val_2_fastqc.zip; do clear_rule_output "$FQC_DIR/$f"; done
+READ1=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+READ2=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+ln -sfn "$READ1" "$SCRATCH/{sample}_trimmed_1.fastq.gz"
+ln -sfn "$READ2" "$SCRATCH/{sample}_trimmed_2.fastq.gz"
+( cd "$SCRATCH" && trim_galore --fastqc_args '-t 8' --cores 4 --paired --gzip "{sample}_trimmed_1.fastq.gz" "{sample}_trimmed_2.fastq.gz" )
+for f in {sample}_trimmed_1_val_1.fq.gz {sample}_trimmed_2_val_2.fq.gz {sample}_trimmed_1.fastq.gz_trimming_report.txt {sample}_trimmed_2.fastq.gz_trimming_report.txt {sample}_trimmed_1_val_1_fastqc.html {sample}_trimmed_1_val_1_fastqc.zip {sample}_trimmed_2_val_2_fastqc.html {sample}_trimmed_2_val_2_fastqc.zip; do
+    [ -s "$SCRATCH/$f" ] || { echo "ERROR: TrimGalore produced no $f for {sample}" >&2; exit 1; }
+done
+mv "$SCRATCH/{sample}_trimmed_1_val_1.fq.gz" "$SCRATCH/{sample}_trimmed_2_val_2.fq.gz" "$SCRATCH/{sample}_trimmed_1.fastq.gz_trimming_report.txt" "$SCRATCH/{sample}_trimmed_2.fastq.gz_trimming_report.txt" "$TRIM_DIR/"
+mv "$SCRATCH/{sample}_trimmed_1_val_1_fastqc.html" "$SCRATCH/{sample}_trimmed_1_val_1_fastqc.zip" "$SCRATCH/{sample}_trimmed_2_val_2_fastqc.html" "$SCRATCH/{sample}_trimmed_2_val_2_fastqc.zip" "$FQC_DIR/"
+[ -s "$TRIM_DIR/{sample}_trimmed_1_val_1.fq.gz" ] && [ -s "$TRIM_DIR/{sample}_trimmed_2_val_2.fq.gz" ] && [ -s "$FQC_DIR/{sample}_trimmed_1_val_1_fastqc.html" ] || { echo "ERROR: TrimGalore outputs not published for {sample}" >&2; exit 1; }
 """
 when = "!config.skip_trimming && !(config.with_umi && !config.skip_umi_extract)"
 [rules.resources]
@@ -270,17 +332,35 @@ output = [
 ]
 shell = """
 set -euo pipefail
-mkdir -p {config.out_dir}/trimgalore {config.out_dir}/fastqc/trim
-READ1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
-READ2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
-ln -sfn "$READ1" {sample}_trimmed_1.fastq.gz
-ln -sfn "$READ2" {sample}_trimmed_2.fastq.gz
-[ -s {sample}_trimmed_1.fastq.gz ] && [ -s {sample}_trimmed_2.fastq.gz ] || { echo "ERROR: trimgalore_umi input link missing for {sample}" >&2; exit 1; }
-trim_galore --fastqc_args '-t 8' --cores 4 --paired --gzip {sample}_trimmed_1.fastq.gz {sample}_trimmed_2.fastq.gz
-mv {sample}_trimmed_1_val_1.fq.gz {sample}_trimmed_2_val_2.fq.gz {config.out_dir}/trimgalore/
-mv {sample}_trimmed_1.fastq.gz_trimming_report.txt {sample}_trimmed_2.fastq.gz_trimming_report.txt {config.out_dir}/trimgalore/
-mv {sample}_trimmed_1_val_1_fastqc.html {sample}_trimmed_1_val_1_fastqc.zip {config.out_dir}/fastqc/trim/
-mv {sample}_trimmed_2_val_2_fastqc.html {sample}_trimmed_2_val_2_fastqc.zip {config.out_dir}/fastqc/trim/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/trimgalore_umi.{sample}.XXXXXX")
+cleanup_trimgalore_umi() { rm -rf "$SCRATCH"; }
+trap cleanup_trimgalore_umi EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+TRIM_DIR="{config.out_dir}/trimgalore"
+FQC_DIR="{config.out_dir}/fastqc/trim"
+mkdir -p "$TRIM_DIR" "$FQC_DIR"
+for f in {sample}_trimmed_1_val_1.fq.gz {sample}_trimmed_2_val_2.fq.gz; do clear_rule_output "$TRIM_DIR/$f"; done
+for f in {sample}_trimmed_1.fastq.gz_trimming_report.txt {sample}_trimmed_2.fastq.gz_trimming_report.txt; do clear_rule_output "$TRIM_DIR/$f"; done
+for f in {sample}_trimmed_1_val_1_fastqc.html {sample}_trimmed_1_val_1_fastqc.zip {sample}_trimmed_2_val_2_fastqc.html {sample}_trimmed_2_val_2_fastqc.zip; do clear_rule_output "$FQC_DIR/$f"; done
+READ1=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+READ2=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+ln -sfn "$READ1" "$SCRATCH/{sample}_trimmed_1.fastq.gz"
+ln -sfn "$READ2" "$SCRATCH/{sample}_trimmed_2.fastq.gz"
+( cd "$SCRATCH" && trim_galore --fastqc_args '-t 8' --cores 4 --paired --gzip "{sample}_trimmed_1.fastq.gz" "{sample}_trimmed_2.fastq.gz" )
+for f in {sample}_trimmed_1_val_1.fq.gz {sample}_trimmed_2_val_2.fq.gz {sample}_trimmed_1.fastq.gz_trimming_report.txt {sample}_trimmed_2.fastq.gz_trimming_report.txt {sample}_trimmed_1_val_1_fastqc.html {sample}_trimmed_1_val_1_fastqc.zip {sample}_trimmed_2_val_2_fastqc.html {sample}_trimmed_2_val_2_fastqc.zip; do
+    [ -s "$SCRATCH/$f" ] || { echo "ERROR: TrimGalore produced no $f for {sample}" >&2; exit 1; }
+done
+mv "$SCRATCH/{sample}_trimmed_1_val_1.fq.gz" "$SCRATCH/{sample}_trimmed_2_val_2.fq.gz" "$SCRATCH/{sample}_trimmed_1.fastq.gz_trimming_report.txt" "$SCRATCH/{sample}_trimmed_2.fastq.gz_trimming_report.txt" "$TRIM_DIR/"
+mv "$SCRATCH/{sample}_trimmed_1_val_1_fastqc.html" "$SCRATCH/{sample}_trimmed_1_val_1_fastqc.zip" "$SCRATCH/{sample}_trimmed_2_val_2_fastqc.html" "$SCRATCH/{sample}_trimmed_2_val_2_fastqc.zip" "$FQC_DIR/"
+[ -s "$TRIM_DIR/{sample}_trimmed_1_val_1.fq.gz" ] && [ -s "$TRIM_DIR/{sample}_trimmed_2_val_2.fq.gz" ] && [ -s "$FQC_DIR/{sample}_trimmed_1_val_1_fastqc.html" ] || { echo "ERROR: TrimGalore outputs not published for {sample}" >&2; exit 1; }
 """
 when = "!config.skip_trimming && config.with_umi && !config.skip_umi_extract"
 [rules.resources]
@@ -391,7 +471,26 @@ input = [
 ]
 output = ["{config.out_dir}/fq_lint/trimmed/{sample}.fq_lint.txt"]
 shell = """
-fq lint {config.extra_fqlint_args} {input[0]} {input[1]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fq_lint_trimmed.{sample}.XXXXXX")
+cleanup_fq_lint_trimmed() { rm -rf "$SCRATCH"; }
+trap cleanup_fq_lint_trimmed EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+fq lint {config.extra_fqlint_args} "{input[0]}" "{input[1]}" > "$SCRATCH/{sample}.fq_lint.txt"
+[ -f "$SCRATCH/{sample}.fq_lint.txt" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.fq_lint.txt" "{output[0]}"
+[ -f "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(!config.skip_linting && !config.skip_trimming) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -619,7 +718,26 @@ input = [
 ]
 output = ["{config.out_dir}/fq_lint/bbsplit/{sample}.fq_lint.txt"]
 shell = """
-fq lint {config.extra_fqlint_args} {input[0]} {input[1]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fq_lint_bbsplit.{sample}.XXXXXX")
+cleanup_fq_lint_bbsplit() { rm -rf "$SCRATCH"; }
+trap cleanup_fq_lint_bbsplit EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+fq lint {config.extra_fqlint_args} "{input[0]}" "{input[1]}" > "$SCRATCH/{sample}.fq_lint.txt"
+[ -f "$SCRATCH/{sample}.fq_lint.txt" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.fq_lint.txt" "{output[0]}"
+[ -f "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(!config.skip_linting && !config.skip_bbsplit) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -976,7 +1094,26 @@ input = [
 ]
 output = ["{config.out_dir}/fq_lint/sortmerna/{sample}.fq_lint.txt"]
 shell = """
-fq lint {config.extra_fqlint_args} {input[0]} {input[1]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fq_lint_rrna_sortmerna.{sample}.XXXXXX")
+cleanup_fq_lint_rrna_sortmerna() { rm -rf "$SCRATCH"; }
+trap cleanup_fq_lint_rrna_sortmerna EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+fq lint {config.extra_fqlint_args} "{input[0]}" "{input[1]}" > "$SCRATCH/{sample}.fq_lint.txt"
+[ -f "$SCRATCH/{sample}.fq_lint.txt" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.fq_lint.txt" "{output[0]}"
+[ -f "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(!config.skip_linting && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1240,7 +1377,26 @@ input = [
 ]
 output = ["{config.out_dir}/fq_lint/bowtie2/{sample}.fq_lint.txt"]
 shell = """
-fq lint {config.extra_fqlint_args} {input[0]} {input[1]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fq_lint_rrna_bowtie2.{sample}.XXXXXX")
+cleanup_fq_lint_rrna_bowtie2() { rm -rf "$SCRATCH"; }
+trap cleanup_fq_lint_rrna_bowtie2 EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+fq lint {config.extra_fqlint_args} "{input[0]}" "{input[1]}" > "$SCRATCH/{sample}.fq_lint.txt"
+[ -f "$SCRATCH/{sample}.fq_lint.txt" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.fq_lint.txt" "{output[0]}"
+[ -f "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(!config.skip_linting && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1272,15 +1428,42 @@ output = [
 ]
 shell = """
 set -euo pipefail
-mkdir -p {config.out_dir}/fastqc/filtered
-OLD1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
-OLD2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
-ln -sfn "$OLD1" {sample}_filtered_1.fastq.gz
-ln -sfn "$OLD2" {sample}_filtered_2.fastq.gz
-[ -s {sample}_filtered_1.fastq.gz ] && [ -s {sample}_filtered_2.fastq.gz ] || { echo "ERROR: filtered FastQC input link missing for {sample}" >&2; exit 1; }
-fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_filtered_2.fastq.gz
-mv {sample}_filtered_1_fastqc.html {sample}_filtered_1_fastqc.zip {config.out_dir}/fastqc/filtered/
-mv {sample}_filtered_2_fastqc.html {sample}_filtered_2_fastqc.zip {config.out_dir}/fastqc/filtered/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fastqc_filtered_bbsplit.{sample}.XXXXXX")
+cleanup_fastqc_filtered_bbsplit() { rm -rf "$SCRATCH"; }
+trap cleanup_fastqc_filtered_bbsplit EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+OUTDIR="{config.out_dir}/fastqc/filtered"
+mkdir -p "$OUTDIR"
+clear_rule_output "$OUTDIR/{sample}_filtered_1_fastqc.html"
+clear_rule_output "$OUTDIR/{sample}_filtered_1_fastqc.zip"
+clear_rule_output "$OUTDIR/{sample}_filtered_2_fastqc.html"
+clear_rule_output "$OUTDIR/{sample}_filtered_2_fastqc.zip"
+IN1_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+IN2_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+ln -sfn "$IN1_ABS" "$SCRATCH/{sample}_filtered_1.fastq.gz"
+ln -sfn "$IN2_ABS" "$SCRATCH/{sample}_filtered_2.fastq.gz"
+( cd "$SCRATCH" && fastqc --quiet --threads 2 --memory 6000 "{sample}_filtered_1.fastq.gz" "{sample}_filtered_2.fastq.gz" )
+[ -s "$SCRATCH/{sample}_filtered_1_fastqc.html" ] || { echo "ERROR: FastQC produced no {sample}_filtered_1_fastqc.html for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_filtered_1_fastqc.zip" ] || { echo "ERROR: FastQC produced no {sample}_filtered_1_fastqc.zip for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_filtered_2_fastqc.html" ] || { echo "ERROR: FastQC produced no {sample}_filtered_2_fastqc.html for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_filtered_2_fastqc.zip" ] || { echo "ERROR: FastQC produced no {sample}_filtered_2_fastqc.zip for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_1_fastqc.html" "$OUTDIR/{sample}_filtered_1_fastqc.html"
+[ -s "$OUTDIR/{sample}_filtered_1_fastqc.html" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_1_fastqc.html" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_1_fastqc.zip" "$OUTDIR/{sample}_filtered_1_fastqc.zip"
+[ -s "$OUTDIR/{sample}_filtered_1_fastqc.zip" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_1_fastqc.zip" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_2_fastqc.html" "$OUTDIR/{sample}_filtered_2_fastqc.html"
+[ -s "$OUTDIR/{sample}_filtered_2_fastqc.html" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_2_fastqc.html" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_2_fastqc.zip" "$OUTDIR/{sample}_filtered_2_fastqc.zip"
+[ -s "$OUTDIR/{sample}_filtered_2_fastqc.zip" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_2_fastqc.zip" >&2; exit 1; }
 """
 when = "(!config.skip_fastqc && !config.skip_bbsplit && !config.remove_ribo_rna) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1305,15 +1488,42 @@ output = [
 ]
 shell = """
 set -euo pipefail
-mkdir -p {config.out_dir}/fastqc/filtered
-OLD1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
-OLD2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
-ln -sfn "$OLD1" {sample}_filtered_1.fastq.gz
-ln -sfn "$OLD2" {sample}_filtered_2.fastq.gz
-[ -s {sample}_filtered_1.fastq.gz ] && [ -s {sample}_filtered_2.fastq.gz ] || { echo "ERROR: filtered FastQC input link missing for {sample}" >&2; exit 1; }
-fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_filtered_2.fastq.gz
-mv {sample}_filtered_1_fastqc.html {sample}_filtered_1_fastqc.zip {config.out_dir}/fastqc/filtered/
-mv {sample}_filtered_2_fastqc.html {sample}_filtered_2_fastqc.zip {config.out_dir}/fastqc/filtered/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fastqc_filtered_sortmerna.{sample}.XXXXXX")
+cleanup_fastqc_filtered_sortmerna() { rm -rf "$SCRATCH"; }
+trap cleanup_fastqc_filtered_sortmerna EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+OUTDIR="{config.out_dir}/fastqc/filtered"
+mkdir -p "$OUTDIR"
+clear_rule_output "$OUTDIR/{sample}_filtered_1_fastqc.html"
+clear_rule_output "$OUTDIR/{sample}_filtered_1_fastqc.zip"
+clear_rule_output "$OUTDIR/{sample}_filtered_2_fastqc.html"
+clear_rule_output "$OUTDIR/{sample}_filtered_2_fastqc.zip"
+IN1_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+IN2_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+ln -sfn "$IN1_ABS" "$SCRATCH/{sample}_filtered_1.fastq.gz"
+ln -sfn "$IN2_ABS" "$SCRATCH/{sample}_filtered_2.fastq.gz"
+( cd "$SCRATCH" && fastqc --quiet --threads 2 --memory 6000 "{sample}_filtered_1.fastq.gz" "{sample}_filtered_2.fastq.gz" )
+[ -s "$SCRATCH/{sample}_filtered_1_fastqc.html" ] || { echo "ERROR: FastQC produced no {sample}_filtered_1_fastqc.html for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_filtered_1_fastqc.zip" ] || { echo "ERROR: FastQC produced no {sample}_filtered_1_fastqc.zip for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_filtered_2_fastqc.html" ] || { echo "ERROR: FastQC produced no {sample}_filtered_2_fastqc.html for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_filtered_2_fastqc.zip" ] || { echo "ERROR: FastQC produced no {sample}_filtered_2_fastqc.zip for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_1_fastqc.html" "$OUTDIR/{sample}_filtered_1_fastqc.html"
+[ -s "$OUTDIR/{sample}_filtered_1_fastqc.html" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_1_fastqc.html" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_1_fastqc.zip" "$OUTDIR/{sample}_filtered_1_fastqc.zip"
+[ -s "$OUTDIR/{sample}_filtered_1_fastqc.zip" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_1_fastqc.zip" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_2_fastqc.html" "$OUTDIR/{sample}_filtered_2_fastqc.html"
+[ -s "$OUTDIR/{sample}_filtered_2_fastqc.html" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_2_fastqc.html" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_2_fastqc.zip" "$OUTDIR/{sample}_filtered_2_fastqc.zip"
+[ -s "$OUTDIR/{sample}_filtered_2_fastqc.zip" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_2_fastqc.zip" >&2; exit 1; }
 """
 when = "(!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'sortmerna') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1338,15 +1548,42 @@ output = [
 ]
 shell = """
 set -euo pipefail
-mkdir -p {config.out_dir}/fastqc/filtered
-OLD1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
-OLD2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
-ln -sfn "$OLD1" {sample}_filtered_1.fastq.gz
-ln -sfn "$OLD2" {sample}_filtered_2.fastq.gz
-[ -s {sample}_filtered_1.fastq.gz ] && [ -s {sample}_filtered_2.fastq.gz ] || { echo "ERROR: filtered FastQC input link missing for {sample}" >&2; exit 1; }
-fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_filtered_2.fastq.gz
-mv {sample}_filtered_1_fastqc.html {sample}_filtered_1_fastqc.zip {config.out_dir}/fastqc/filtered/
-mv {sample}_filtered_2_fastqc.html {sample}_filtered_2_fastqc.zip {config.out_dir}/fastqc/filtered/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fastqc_filtered_bowtie2.{sample}.XXXXXX")
+cleanup_fastqc_filtered_bowtie2() { rm -rf "$SCRATCH"; }
+trap cleanup_fastqc_filtered_bowtie2 EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+OUTDIR="{config.out_dir}/fastqc/filtered"
+mkdir -p "$OUTDIR"
+clear_rule_output "$OUTDIR/{sample}_filtered_1_fastqc.html"
+clear_rule_output "$OUTDIR/{sample}_filtered_1_fastqc.zip"
+clear_rule_output "$OUTDIR/{sample}_filtered_2_fastqc.html"
+clear_rule_output "$OUTDIR/{sample}_filtered_2_fastqc.zip"
+IN1_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+IN2_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+ln -sfn "$IN1_ABS" "$SCRATCH/{sample}_filtered_1.fastq.gz"
+ln -sfn "$IN2_ABS" "$SCRATCH/{sample}_filtered_2.fastq.gz"
+( cd "$SCRATCH" && fastqc --quiet --threads 2 --memory 6000 "{sample}_filtered_1.fastq.gz" "{sample}_filtered_2.fastq.gz" )
+[ -s "$SCRATCH/{sample}_filtered_1_fastqc.html" ] || { echo "ERROR: FastQC produced no {sample}_filtered_1_fastqc.html for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_filtered_1_fastqc.zip" ] || { echo "ERROR: FastQC produced no {sample}_filtered_1_fastqc.zip for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_filtered_2_fastqc.html" ] || { echo "ERROR: FastQC produced no {sample}_filtered_2_fastqc.html for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_filtered_2_fastqc.zip" ] || { echo "ERROR: FastQC produced no {sample}_filtered_2_fastqc.zip for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_1_fastqc.html" "$OUTDIR/{sample}_filtered_1_fastqc.html"
+[ -s "$OUTDIR/{sample}_filtered_1_fastqc.html" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_1_fastqc.html" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_1_fastqc.zip" "$OUTDIR/{sample}_filtered_1_fastqc.zip"
+[ -s "$OUTDIR/{sample}_filtered_1_fastqc.zip" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_1_fastqc.zip" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_2_fastqc.html" "$OUTDIR/{sample}_filtered_2_fastqc.html"
+[ -s "$OUTDIR/{sample}_filtered_2_fastqc.html" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_2_fastqc.html" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_2_fastqc.zip" "$OUTDIR/{sample}_filtered_2_fastqc.zip"
+[ -s "$OUTDIR/{sample}_filtered_2_fastqc.zip" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_2_fastqc.zip" >&2; exit 1; }
 """
 when = "(!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'bowtie2') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1368,7 +1605,26 @@ input = [
 ]
 output = ["{config.out_dir}/ribodetector/{sample}.seqkit_stats.tsv"]
 shell = """
-seqkit stats --tabular --threads 2 --all {input[0]} {input[1]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/seqkit_stats.{sample}.XXXXXX")
+cleanup_seqkit_stats() { rm -rf "$SCRATCH"; }
+trap cleanup_seqkit_stats EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+seqkit stats --tabular --threads 2 --all "{input[0]}" "{input[1]}" > "$SCRATCH/{sample}.seqkit_stats.tsv"
+[ -s "$SCRATCH/{sample}.seqkit_stats.tsv" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.seqkit_stats.tsv" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector' && config.skip_bbsplit) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1390,7 +1646,26 @@ input = [
 ]
 output = ["{config.out_dir}/ribodetector/{sample}.seqkit_stats.tsv"]
 shell = """
-seqkit stats --tabular --threads 2 --all {input[0]} {input[1]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/seqkit_stats_bbsplit.{sample}.XXXXXX")
+cleanup_seqkit_stats_bbsplit() { rm -rf "$SCRATCH"; }
+trap cleanup_seqkit_stats_bbsplit EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+seqkit stats --tabular --threads 2 --all "{input[0]}" "{input[1]}" > "$SCRATCH/{sample}.seqkit_stats.tsv"
+[ -s "$SCRATCH/{sample}.seqkit_stats.tsv" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.seqkit_stats.tsv" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector' && !config.skip_bbsplit) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1538,7 +1813,26 @@ input = [
 ]
 output = ["{config.out_dir}/fq_lint/ribodetector/{sample}.fq_lint.txt"]
 shell = """
-fq lint {config.extra_fqlint_args} {input[0]} {input[1]} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fq_lint_rrna_ribodetector.{sample}.XXXXXX")
+cleanup_fq_lint_rrna_ribodetector() { rm -rf "$SCRATCH"; }
+trap cleanup_fq_lint_rrna_ribodetector EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{output[0]}")"
+clear_rule_output "{output[0]}"
+fq lint {config.extra_fqlint_args} "{input[0]}" "{input[1]}" > "$SCRATCH/{sample}.fq_lint.txt"
+[ -f "$SCRATCH/{sample}.fq_lint.txt" ] || { echo "ERROR: output missing or empty for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.fq_lint.txt" "{output[0]}"
+[ -f "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
 when = "(!config.skip_linting && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
@@ -1564,15 +1858,42 @@ output = [
 ]
 shell = """
 set -euo pipefail
-mkdir -p {config.out_dir}/fastqc/filtered
-OLD1=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
-OLD2=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
-ln -sfn "$OLD1" {sample}_filtered_1.fastq.gz
-ln -sfn "$OLD2" {sample}_filtered_2.fastq.gz
-[ -s {sample}_filtered_1.fastq.gz ] && [ -s {sample}_filtered_2.fastq.gz ] || { echo "ERROR: filtered FastQC input link missing for {sample}" >&2; exit 1; }
-fastqc --quiet --threads 2 --memory 6000 {sample}_filtered_1.fastq.gz {sample}_filtered_2.fastq.gz
-mv {sample}_filtered_1_fastqc.html {sample}_filtered_1_fastqc.zip {config.out_dir}/fastqc/filtered/
-mv {sample}_filtered_2_fastqc.html {sample}_filtered_2_fastqc.zip {config.out_dir}/fastqc/filtered/
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fastqc_filtered_ribodetector.{sample}.XXXXXX")
+cleanup_fastqc_filtered_ribodetector() { rm -rf "$SCRATCH"; }
+trap cleanup_fastqc_filtered_ribodetector EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: input missing or empty: {input[2]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+OUTDIR="{config.out_dir}/fastqc/filtered"
+mkdir -p "$OUTDIR"
+clear_rule_output "$OUTDIR/{sample}_filtered_1_fastqc.html"
+clear_rule_output "$OUTDIR/{sample}_filtered_1_fastqc.zip"
+clear_rule_output "$OUTDIR/{sample}_filtered_2_fastqc.html"
+clear_rule_output "$OUTDIR/{sample}_filtered_2_fastqc.zip"
+IN1_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+IN2_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+ln -sfn "$IN1_ABS" "$SCRATCH/{sample}_filtered_1.fastq.gz"
+ln -sfn "$IN2_ABS" "$SCRATCH/{sample}_filtered_2.fastq.gz"
+( cd "$SCRATCH" && fastqc --quiet --threads 2 --memory 6000 "{sample}_filtered_1.fastq.gz" "{sample}_filtered_2.fastq.gz" )
+[ -s "$SCRATCH/{sample}_filtered_1_fastqc.html" ] || { echo "ERROR: FastQC produced no {sample}_filtered_1_fastqc.html for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_filtered_1_fastqc.zip" ] || { echo "ERROR: FastQC produced no {sample}_filtered_1_fastqc.zip for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_filtered_2_fastqc.html" ] || { echo "ERROR: FastQC produced no {sample}_filtered_2_fastqc.html for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}_filtered_2_fastqc.zip" ] || { echo "ERROR: FastQC produced no {sample}_filtered_2_fastqc.zip for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_1_fastqc.html" "$OUTDIR/{sample}_filtered_1_fastqc.html"
+[ -s "$OUTDIR/{sample}_filtered_1_fastqc.html" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_1_fastqc.html" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_1_fastqc.zip" "$OUTDIR/{sample}_filtered_1_fastqc.zip"
+[ -s "$OUTDIR/{sample}_filtered_1_fastqc.zip" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_1_fastqc.zip" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_2_fastqc.html" "$OUTDIR/{sample}_filtered_2_fastqc.html"
+[ -s "$OUTDIR/{sample}_filtered_2_fastqc.html" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_2_fastqc.html" >&2; exit 1; }
+mv "$SCRATCH/{sample}_filtered_2_fastqc.zip" "$OUTDIR/{sample}_filtered_2_fastqc.zip"
+[ -s "$OUTDIR/{sample}_filtered_2_fastqc.zip" ] || { echo "ERROR: FastQC output not published: {sample}_filtered_2_fastqc.zip" >&2; exit 1; }
 """
 when = "(!config.skip_fastqc && config.remove_ribo_rna && config.ribo_removal_tool == 'ribodetector') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
