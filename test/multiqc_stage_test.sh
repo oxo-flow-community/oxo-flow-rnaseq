@@ -11,22 +11,26 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 FIX="$TMP/fixture"
 
-# Static wiring contract for the MultiQC consumers in main.oxoflow: both the
+# Static wiring contract for the MultiQC consumers in main.oxoflow: the
 # alignment (`multiqc`) and pseudo (`multiqc_pseudo`) rules must pass the
 # upstream HISAT2 summary log and the three contaminant-screening channels
 # (KRAKEN2 report, BRACKEN kraken-style report, SYLPHTAX .sylphmpa), and must
 # not pass the Bracken abundance .tsv (not a MultiQC channel).
+# multiqc_custom_content also declares the HISAT2 summary expand input so a
+# targeted `aligner=hisat2 skip_qc=true` closure pulls the alignment chain.
 python3 - "$ROOT/main.oxoflow" <<'PY'
 import sys
 text = open(sys.argv[1]).read()
 patterns = (
-    '{ pattern = "{config.out_dir}/{config.aligner}/log/{sample}.hisat2.summary.log", variables = { sample = "config.samples_list" } },',
-    '{ pattern = "{config.out_dir}/contaminant_screening/kraken2/{sample}.kraken2.report.txt", variables = { sample = "config.samples_list" } },',
-    '{ pattern = "{config.out_dir}/contaminant_screening/bracken/{sample}.kraken2.report_bracken.txt", variables = { sample = "config.samples_list" } },',
-    '{ pattern = "{config.out_dir}/contaminant_screening/sylph/{sample}.sylphmpa", variables = { sample = "config.samples_list" } },',
+    ('{ pattern = "{config.out_dir}/{config.aligner}/log/{sample}.hisat2.summary.log", variables = { sample = "config.samples_list" } },', 3),
+    ('{ pattern = "{config.out_dir}/contaminant_screening/kraken2/{sample}.kraken2.report.txt", variables = { sample = "config.samples_list" } },', 2),
+    ('{ pattern = "{config.out_dir}/contaminant_screening/bracken/{sample}.kraken2.report_bracken.txt", variables = { sample = "config.samples_list" } },', 2),
+    ('{ pattern = "{config.out_dir}/contaminant_screening/sylph/{sample}.sylphmpa", variables = { sample = "config.samples_list" } },', 2),
 )
-for pat in patterns:
-    assert text.count(pat) == 2, "expected in multiqc + multiqc_pseudo: %r (count=%d)" % (pat, text.count(pat))
+for pat, expected in patterns:
+    assert text.count(pat) == expected, (
+        "expected %d copies (multiqc + multiqc_pseudo%s): %r (count=%d)"
+        % (expected, " + multiqc_custom_content" if expected == 3 else "", pat, text.count(pat)))
 assert "contaminant_screening/bracken/{sample}.tsv" not in text, "Bracken abundance .tsv must not be wired into MultiQC"
 PY
 

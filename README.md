@@ -318,7 +318,12 @@ Key points:
   tximport/DESeq2 matrices; pseudo-alignment (`salmon`/`kallisto`) is not gated
   on it (`workflows/rnaseq/main.nf:414-471`). If every sample fails a gate the
   tx2gene/aggregation rules fail closed. The MultiQC `fail_mapped` table uses
-  the same threshold. The shipped fixtures map at the stub rate (90% / 95%),
+  the same threshold; `multiqc_custom_content` declares expand-input wiring
+  for the active aligner log (including `.hisat2.summary.log`, so targeted
+  `skip_qc=true` closures still run the alignment chain) and fails closed
+  when an expected HISAT2 summary is missing or malformed
+  (`skip_alignment=true` excepted).
+  The shipped fixtures map at the stub rate (90% / 95%),
   so the default `min_mapped_reads=5` keeps them; set `min_mapped_reads=0` only
   when you intentionally want all aligned samples retained.
 
@@ -740,9 +745,9 @@ An independent audit of this port against nf-core/rnaseq 3.28.0
 | STAR index omitted `--genomeSAindexNbases` / `--limitGenomeGenerateRAM` and used 8 CPUs / 16 GB | `modules/nf-core/star/genomegenerate/main.nf:6,31,48,57-58`; `conf/base.config:43-47` | compute upstream `NUM_BASES` with `samtools faidx` + `gawk` and pass both flags; 12 CPUs / 72 GB; covered by `star_index_test.sh` argv/derivation/fail-closed tests |
 | `min_mapped_reads` was only a MultiQC table threshold, not a sample filter | `workflows/rnaseq/main.nf:414-471`; `subworkflows/local/align_star/main.nf:11-24`; `subworkflows/local/align_bowtie2/main.nf:11-25`; `subworkflows/local/utils_nfcore_rnaseq_pipeline/main.nf:836-849`; `nextflow_schema.json:511-516` | added `mapped_read_gate_star/_hisat2/_bowtie2` + `scripts/mapped_gate.py`, gated 58 alignment-derived rules on `logs/mapped_gate/{sample}.pass`, filtered tx2gene/tximport/merge aggregation on both gates; pseudo-alignment stays unfiltered |
 | `tx2gene*` assumed the first samples-list quant dir existed | `subworkflows/nf-core/quant_tximport_summarizedexperiment/main.nf:41-44,63-68`; `subworkflows/nf-core/fastq_fastqc_umitools_trimgalore/main.nf:87-103` | select first lexicographically sorted sample passing trim+mapped gates (trim only for pseudo) with non-empty quant; fail closed only when none; stale output cleared |
-| MultiQC omitted HISAT2 summaries and contaminant-screening outputs | `workflows/rnaseq/main.nf:365,756,764,783-785` | added expand inputs/staging for `.hisat2.summary.log`, Kraken2 report, Bracken `.txt`, Sylph-tax `.sylphmpa` with conditional requiredness |
+| MultiQC omitted HISAT2 summaries and contaminant-screening outputs | `workflows/rnaseq/main.nf:365,756,764,783-785` | added expand inputs/staging for `.hisat2.summary.log`, Kraken2 report, Bracken `.txt`, Sylph-tax `.sylphmpa` with conditional requiredness; `multiqc_custom_content` now declares the HISAT2 summary expand input (targeted `aligner=hisat2 skip_qc=true` closures include `hisat2_index`/`hisat2_align`) and fails closed on a missing/malformed summary unless `skip_alignment=true`; covered by `trim_gate_test.py hisat2-engine` (real target engine run + numeric HISAT2 fail_mapped row), `branch_checks_test.sh` section 6, and mutation cases |
 | `salmon_index` ignored `pseudo_aligner_kmer_size` | `conf/modules/prepare_genome.config:101-118`; `modules/nf-core/salmon/index/main.nf:43-49` | guarded `-k {config.pseudo_aligner_kmer_size}` |
-| non-primary UMI dedup variants lacked scratch/clear/validation; transcriptome UMI-tools wrote an undeclared index beside the input; dead template conditionals | `subworkflows/nf-core/bam_dedup_stats_samtools_umitools/main.nf:45-54`; `subworkflows/nf-core/bam_sort_stats_samtools/main.nf:18-26`; `conf/modules/quantify_bam_salmon.config:77-84,143-150` | hardened the four non-primary genome/transcriptome UMI-tools/UMICollapse shells (scratch symlink BAM+BAI, index in scratch, `samtools quickcheck`, stale clear, non-empty validation, dynamic jar), removed dead conditionals, rerun/failure tests |
+| non-primary UMI dedup variants lacked scratch/clear/validation; transcriptome UMI-tools wrote an undeclared index beside the input; dead template conditionals | `subworkflows/nf-core/bam_dedup_stats_samtools_umitools/main.nf:45-54`; `subworkflows/nf-core/bam_sort_stats_samtools/main.nf:18-26`; `conf/modules/quantify_bam_salmon.config:77-84,143-150` | hardened the four non-primary genome/transcriptome UMI-tools/UMICollapse shells (scratch symlink BAM+BAI, index in scratch, `samtools quickcheck`, stale clear, non-empty validation, dynamic jar), removed dead conditionals; `branch_checks_test.sh` section 2 now executes stale-output rerun + tool-failure stale-clear + input/output quickcheck failure injection for all four shells, with mutation cases removing each shell's stale clear and quickcheck guards |
 | `umitools_extract_umis` ignored `umitools_extract_method`/`umitools_umi_separator` and wrote without scratch/clear/validation | `conf/modules/trimgalore.config:54-60`; `nextflow_schema.json:378-384` | exposed `umitools_extract_method` (default `string`), passed `--extract-method`/`--umi-separator` to extract, hardened scratch/clear/gzip validation |
 | `salmon_quant_libtype` was unvalidated | `conf/modules/quantify_pseudo_alignment.config:7-24` | validate all 16 upstream libtypes and fall back to `A` with the upstream warning |
 | env pin/doc mismatches (`subread=2.0.6`, `bedgraphtobigwig=469`, sylph-tax `1.2.0` text) | `modules/nf-core/subread/featurecounts/environment.yml:7`; `modules/nf-core/ucsc/bedgraphtobigwig/environment.yml:7`; `modules/nf-core/sylphtax/taxprof/environment.yml:7` | updated pins to upstream 3.28.0 (`subread=2.1.1`, `ucsc-bedgraphtobigwig=482`, `sylph-tax=1.9.0`), added port-only `samtools=1.25` note for UMI envs, corrected docs |
@@ -750,14 +755,17 @@ An independent audit of this port against nf-core/rnaseq 3.28.0
 
 Executed evidence on this branch (engine 0.38.1 local; CI pins 0.38.0):
 `trim_gate_test.py` sections `mapped-static` / `mapped-unit` / `mapped-engine` /
-`tx2gene` (58-rule exact gate set and ordering; STAR/Bowtie2/HISAT2 boundary
+`tx2gene` / `hisat2-engine` (58-rule exact gate set and ordering; STAR/Bowtie2/HISAT2 boundary
 5.00/4.99, missing-rate defaults/warning, malformed log and negative threshold
 fail-closed; target-scoped engine runs of the full fixture workflow with a 2%
 S2 sample showing S2 marker 0, no S2 quant or matrix column, S1 count 1200;
 `min_mapped_reads=0` retaining S2 count 5; `min_mapped_reads=101` failing
 closed; a `mapped_gate.py` mutation leaking S2; tx2gene/tx2gene_rsem/
 tx2gene_pseudo selection with stale first sample, mapped drop, missing/empty
-quant, missing marker and all-dropped), `star_index_test.sh` (STAR argv
+quant, missing marker and all-dropped; the `hisat2-engine` section's targeted
+`aligner=hisat2 skip_qc=true` closure/run proving `hisat2_align` precedes
+`multiqc_custom_content` and numeric HISAT2 `fail_mapped` row),
+`star_index_test.sh` (STAR argv
 derivation/RAM cap/SAindex formula/fail-closed), `audit_fixes_test.sh`
 sections 5 and 8 (salmon scratch/stale/failure and salmon index `-k` plus
 valid/invalid/empty libtype across alignment and pseudo shells),
@@ -859,7 +867,7 @@ missing/empty/corrupt inputs, nonzero tool failure injection, scratch
 isolation/trap cleanup, ownership and input-inside-output guards,
 absolute-path handling with spaces, numeric/format assertions on declared
 outputs, and 29 targeted mutation self-tests that revert the phase-3 fixes
-(plus earlier mutation cases; 121 total).
+(plus earlier mutation cases; 130 total).
 
 The STAR+RSEM checks execute the production shells with deterministic
 `STAR`, `rsem-prepare-reference`, `rsem-calculate-expression`, `umi_tools`,
@@ -901,7 +909,7 @@ accepts named shards (`core`, `branches`, `audit-fixes`, `audit-sweep`,
 CI runs those shards as parallel `ubuntu-latest` jobs with a 45-minute per-job
 cap so the long staging and regression shards do not time out the whole suite.
 `AUDIT_SWEEP_JOBS=N` sets the staging-sweep worker count, and `MUTATION_JOBS=N`
-(with `MUTATION_SHARD=K/N` for repeated-case sharding) runs the 121 mutation
+(with `MUTATION_SHARD=K/N` for repeated-case sharding) runs the 130 mutation
 self-test cases concurrently; each case executes the targeted test section
 that owns its assertion.
 

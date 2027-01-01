@@ -353,6 +353,11 @@ expand_inputs = [
     { pattern = "{config.out_dir}/trimgalore/{sample}_trimmed_1.fastq.gz_trimming_report.txt", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.Log.final.out", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.bowtie2.log", variables = { sample = "config.samples_list" } },
+    # HISAT2 alignment summary (upstream getHisat2PercentMapped, workflows/rnaseq/main.nf:365):
+    # keeping this in expand_inputs makes the DAG pull the HISAT2 alignment chain
+    # even when a targeted run only requests multiqc_custom_content (e.g. with
+    # skip_qc=true) and the fail_mapped table needs the real summary log.
+    { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.hisat2.summary.log", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/rseqc/infer_experiment/{sample}.infer_experiment.txt", variables = { sample = "config.samples_list" } },
     { pattern = "logs/trim_gate/{sample}.pass", variables = { sample = "config.samples_list" } },
 ]
@@ -398,6 +403,7 @@ STAGE_OUT=$(mktemp -d "$OUT_ROOT/.multiqc_custom_content.XXXXXX")
 python scripts/multiqc_custom_content.py \
     --out-dir "$STAGE_OUT" \
     --aligner {config.aligner} \
+    --skip-alignment "{config.skip_alignment}" \
     --samples {config.samples_list} \
     --reads-dir {config.reads_dir} \
     --strandedness {config.strandedness} \

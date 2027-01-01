@@ -208,8 +208,11 @@ if tool == "trim_galore":
     for mate in ("1_val_1", "2_val_2"):
         for ext in (".html", ".zip"):
             open("%s_trimmed_%s_fastqc%s" % (prefix, mate, ext), "w").write("stub\n")
+    n = count_reads(r2)
     for mate in ("1", "2"):
-        open("%s_trimmed_%s.fastq.gz_trimming_report.txt" % (prefix, mate), "w").write("stub report\n")
+        open("%s_trimmed_%s.fastq.gz_trimming_report.txt" % (prefix, mate), "w").write(
+            "%d sequences processed in total\n"
+            "0 sequences shorter than the length cutoff (20 bp): 0\n" % n)
 elif tool == "STAR":
     if opt("--runMode") == "genomeGenerate":
         gd = opt("--genomeDir")
@@ -233,6 +236,10 @@ elif tool == "STAR":
         open(prefix + "Aligned.out.bam", "w").write("STUB_BAM reads=%d\n" % n)
         open(prefix + "Aligned.toTranscriptome.out.bam", "w").write("STUB_BAM reads=%d\n" % n)
 elif tool == "samtools":
+    if args and args[0] == "view":
+        sys.stdin.buffer.read()
+        sys.stdout.write("STUB_BAM\n")
+        sys.exit(0)
     if len(args) < 2 or args[0] != "faidx":
         sys.stderr.write("stub samtools: unsupported args %r\n" % (args,))
         sys.exit(1)
@@ -260,6 +267,24 @@ elif tool == "samtools":
     with open(fa + ".fai", "w") as fh:
         for name, seqlen in entries:
             fh.write("%s\t%d\t0\t%d\t%d\n" % (name, seqlen, seqlen, seqlen))
+elif tool in ("hisat2_extract_splice_sites.py", "hisat2_extract_exons.py"):
+    if tool.endswith("splice_sites.py"):
+        sys.stdout.write("chr1\t10\t20\t+\t1\n")
+    else:
+        sys.stdout.write("chr1\t1\t100\t+\t1\n")
+elif tool == "hisat2-build":
+    prefix = args[-1]
+    parent = os.path.dirname(prefix)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    for i in range(1, 9):
+        open(prefix + ".%d.ht2" % i, "w").write("stub\n")
+elif tool == "hisat2":
+    summary = opt("--summary-file")
+    if summary:
+        rate = os.environ.get("STUB_HISAT2_RATE", "80.0")
+        open(summary, "w").write("Overall alignment rate: %s%%\n" % rate)
+    sys.stdout.write("HISAT2_READS\n")
 elif tool == "salmon":
     out = opt("-o")
     bam = opt("-a")
@@ -388,7 +413,9 @@ def make_sandbox(tmp):
     dispatcher = bin_dir / "_stub.py"
     dispatcher.write_text(STUB)
     py = sys.executable
-    for tool in ("trim_galore", "STAR", "salmon", "Rscript", "samtools"):
+    for tool in ("trim_galore", "STAR", "salmon", "Rscript", "samtools",
+                 "hisat2", "hisat2-build", "hisat2_extract_splice_sites.py",
+                 "hisat2_extract_exons.py"):
         wrapper = bin_dir / tool
         wrapper.write_text('#!/bin/sh\nexec "%s" "%s" "%s" "$@"\n' % (py, dispatcher, tool))
         wrapper.chmod(0o755)
@@ -585,6 +612,81 @@ def engine_all_dropped_checks(tmp):
         shutil.rmtree(base, ignore_errors=True)
 
 
+def hisat2_engine_checks(tmp):
+    """Engine-level HISAT2 fail_mapped coverage with skip_qc=true.
+
+    A targeted multiqc_custom_content closure must pull the HISAT2 alignment
+    chain (hisat2_index -> hisat2_align -> summary log) through the rule's
+    expand_inputs, and the resulting fail_mapped table must contain the real
+    HISAT2 summary row rather than silently omitting it.
+    """
+    base = pathlib.Path(tmp) / "hisat2_engine"
+    base.mkdir(parents=True, exist_ok=True)
+    sandbox, bin_dir = make_sandbox(base)
+    env = dict(os.environ)
+    env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+    env["STUB_HISAT2_RATE"] = "2.00"
+    env["OXO_FLOW_ENV_PASSTHROUGH"] = "STUB_HISAT2_RATE"
+    try:
+        dry_cmd = [
+            OXO, "dry-run", "--json", "--target", "multiqc_custom_content",
+            "main.oxoflow", "--samples", "S1",
+            "aligner=hisat2", "skip_qc=true", "min_trimmed_reads=1000",
+        ]
+        dry = subprocess.run(dry_cmd, cwd=sandbox, env=env, capture_output=True,
+                             text=True, timeout=300)
+        check(dry.returncode == 0,
+              "HISAT2 skip_qc target dry-run failed: %s\n%s"
+              % (dry.returncode, dry.stderr[-2000:]))
+        if dry.returncode == 0:
+            plan_entries = json.loads(dry.stdout)["plan"]
+            plan_names = [x["name"] for x in plan_entries]
+            plan = {x["name"]: x for x in plan_entries}
+            for name in ("prepare_genome::gtf_filter",
+                         "alignment::hisat2_splicesites",
+                         "alignment::hisat2_index",
+                         "alignment::hisat2_align_samples_S1",
+                         "multiqc_custom_content"):
+                check(name in plan and plan[name].get("status") == "run",
+                      "HISAT2 skip_qc closure missing run rule %s: %r"
+                      % (name, plan.get(name, {}).get("status")))
+            check("alignment::hisat2_align_samples_S1" in plan_names
+                  and "multiqc_custom_content" in plan_names
+                  and plan_names.index("alignment::hisat2_align_samples_S1")
+                  < plan_names.index("multiqc_custom_content"),
+                  "HISAT2 align does not precede multiqc_custom_content in plan: %r"
+                  % plan_names)
+            custom = plan.get("multiqc_custom_content", {})
+            check("results/hisat2/log/S1.hisat2.summary.log"
+                  in custom.get("inputs_expanded", []),
+                  "multiqc_custom_content closure missing HISAT2 summary log input: %r"
+                  % custom.get("inputs_expanded"))
+
+        run_cmd = [
+            OXO, "run", "main.oxoflow", "-j", "2", "--skip-env-setup",
+            "--yes", "--rerun", "-t", "multiqc_custom_content",
+            "--samples", "S1", "--arg", "min_trimmed_reads=1000",
+            "aligner=hisat2", "skip_qc=true",
+        ]
+        proc = subprocess.run(run_cmd, cwd=sandbox, env=env, capture_output=True,
+                              text=True, timeout=300)
+        check(proc.returncode == 0,
+              "HISAT2 skip_qc target engine run failed: %s\n%s"
+              % (proc.returncode, proc.stderr[-3000:]))
+        if proc.returncode != 0:
+            return
+        summary = sandbox / "results/hisat2/log/S1.hisat2.summary.log"
+        check(summary.is_file() and "Overall alignment rate: 2.00%" in summary.read_text(),
+              "HISAT2 alignment summary not produced by the targeted engine run")
+        mapped = (sandbox / "results/multiqc/fail_mapped_samples_mqc.tsv").read_text()
+        check("Sample\tHISAT2 overall alignment rate (%)" in mapped,
+              "HISAT2 fail_mapped header missing from engine output: %r" % mapped)
+        check("S1\t2.0" in mapped.splitlines(),
+              "HISAT2 fail_mapped row missing from engine output: %r" % mapped)
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def write_text_file(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -596,7 +698,9 @@ def make_stub_bin(tmp, name):
     dispatcher = bin_dir / "_stub.py"
     dispatcher.write_text(STUB)
     py = sys.executable
-    for tool in ("trim_galore", "STAR", "salmon", "Rscript", "samtools"):
+    for tool in ("trim_galore", "STAR", "salmon", "Rscript", "samtools",
+                 "hisat2", "hisat2-build", "hisat2_extract_splice_sites.py",
+                 "hisat2_extract_exons.py"):
         wrapper = bin_dir / tool
         wrapper.write_text('#!/bin/sh\nexec "%s" "%s" "%s" "$@"\n' % (py, dispatcher, tool))
         wrapper.chmod(0o755)
@@ -1618,9 +1722,11 @@ def main():
     # its targeted check without re-running unrelated engine closures.
     only = os.environ.get("TRIM_GATE_ONLY", "all")
     if only not in ("all", "static", "unit", "engine", "filters",
-                    "mapped-static", "mapped-unit", "mapped-engine", "tx2gene"):
+                    "mapped-static", "mapped-unit", "mapped-engine", "tx2gene",
+                    "hisat2-engine"):
         raise SystemExit("TRIM_GATE_ONLY must be all, static, unit, engine, filters, "
-                         "mapped-static, mapped-unit, mapped-engine or tx2gene")
+                         "mapped-static, mapped-unit, mapped-engine, tx2gene or "
+                         "hisat2-engine")
     if only in ("all", "static"):
         static_checks()
     if only in ("all", "mapped-static"):
@@ -1640,6 +1746,8 @@ def main():
             marker_filter_checks(tmp)
         if only in ("all", "tx2gene"):
             tx2gene_selection_checks(tmp)
+        if only in ("all", "hisat2-engine"):
+            hisat2_engine_checks(tmp)
     if failures:
         print("\n%d trim-gate FAILURE(S)" % len(failures))
         for f in failures:

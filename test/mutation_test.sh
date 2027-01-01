@@ -19,7 +19,7 @@ fail() { echo "FAIL [mutation]: $*" >&2; exit 1; }
 
 # Fail once up front if the engine is missing: every mutation case is
 # expected to exit non-zero, so an unresolvable OXO would otherwise look
-# like 121 caught mutations.
+# like 130 caught mutations.
 if ! command -v "$OXO" >/dev/null 2>&1 && [ ! -x "$OXO" ]; then
     fail "oxo-flow binary not available: $OXO"
 fi
@@ -67,7 +67,7 @@ PY
     local sweep_jobs="${AUDIT_SWEEP_JOBS:-1}"
     # Each mutation runs the test section that owns its targeted assertion
     # (the full suite still executes every section when run normally). This
-    # keeps the 121-case mutation matrix practical on ubuntu-latest without
+    # keeps the 130-case mutation matrix practical on ubuntu-latest without
     # dropping any assertion.
     local case_env=""
     case "$name" in
@@ -172,8 +172,12 @@ PY
             case_env="TRIM_GATE_ONLY=tx2gene" ;;
         salmon_index_kmer_flag_dropped|salmon_libtype_invalid_no_fallback)
             case_env="AUDIT_FIXES_ONLY=8" ;;
-        umi_transcriptome_index_beside_input|umitools_extract_method_flag_dropped|umitools_extract_separator_flag_dropped|umitools_extract_gzip_validation_removed|umi_quickcheck_input_removed|umi_quickcheck_output_removed)
+        umi_transcriptome_index_beside_input|umitools_extract_method_flag_dropped|umitools_extract_separator_flag_dropped|umitools_extract_gzip_validation_removed|umi_quickcheck_input_removed|umi_quickcheck_output_removed|umi_genome_umitools_stale_clear_removed|umi_transcriptome_umitools_stale_clear_removed|umi_genome_umicollapse_stale_clear_removed|umi_transcriptome_umicollapse_stale_clear_removed|umi_transcriptome_quickcheck_removed|umi_genome_umicollapse_quickcheck_removed|umi_transcriptome_umicollapse_quickcheck_removed)
             case_env="BRANCH_CHECKS_ONLY=2" ;;
+        multiqc_custom_hisat2_missing_log_skipped)
+            case_env="BRANCH_CHECKS_ONLY=6" ;;
+        multiqc_custom_hisat2_input_removed)
+            case_env="TRIM_GATE_ONLY=hisat2-engine" ;;
     esac
     set +e
     env $case_env AUDIT_SWEEP_JOBS="$sweep_jobs" AUDIT_SWEEP_FAIL_FAST=1 \
@@ -1638,12 +1642,164 @@ assert old in t
 p.write_text(t.replace(old, ":\n", 1))
 '
 
+# 122. Non-primary genome UMI-tools skips stale declared-output clearing.
+run_mutation "umi_genome_umitools_stale_clear_removed" "test/branch_checks_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+rule = "bam_dedup_genome_umitools"
+old = """clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log"
+"""
+new = """mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log")"
+"""
+start = t.index("name = \"%s\"\n" % rule)
+end = t.find("\n[[rules]]", start)
+assert end > start
+block = t[start:end]
+assert block.count(old) == 1
+p.write_text(t[:start] + block.replace(old, new, 1) + t[end:])
+'
+
+# 123. Transcriptome UMI-tools skips stale declared-output clearing.
+run_mutation "umi_transcriptome_umitools_stale_clear_removed" "test/branch_checks_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+rule = "bam_dedup_transcriptome_umitools"
+old = """clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted.log")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted.log"
+"""
+new = """mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted.log")"
+"""
+start = t.index("name = \"%s\"\n" % rule)
+end = t.find("\n[[rules]]", start)
+assert end > start
+block = t[start:end]
+assert block.count(old) == 1
+p.write_text(t[:start] + block.replace(old, new, 1) + t[end:])
+'
+
+# 124. Genome UMICollapse skips stale declared-output clearing.
+run_mutation "umi_genome_umicollapse_stale_clear_removed" "test/branch_checks_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+rule = "bam_dedup_genome_umicollapse"
+old = """clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log/{sample}.umi_dedup.sorted_UMICollapse.log")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log/{sample}.umi_dedup.sorted_UMICollapse.log"
+"""
+new = """mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log/{sample}.umi_dedup.sorted_UMICollapse.log")"
+"""
+start = t.index("name = \"%s\"\n" % rule)
+end = t.find("\n[[rules]]", start)
+assert end > start
+block = t[start:end]
+assert block.count(old) == 1
+p.write_text(t[:start] + block.replace(old, new, 1) + t[end:])
+'
+
+# 125. Transcriptome UMICollapse skips stale declared-output clearing.
+run_mutation "umi_transcriptome_umicollapse_stale_clear_removed" "test/branch_checks_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+rule = "bam_dedup_transcriptome_umicollapse"
+old = """clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umicollapse/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted_UMICollapse.log")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umicollapse/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted_UMICollapse.log"
+"""
+new = """mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umicollapse/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted_UMICollapse.log")"
+"""
+start = t.index("name = \"%s\"\n" % rule)
+end = t.find("\n[[rules]]", start)
+assert end > start
+block = t[start:end]
+assert block.count(old) == 1
+p.write_text(t[:start] + block.replace(old, new, 1) + t[end:])
+'
+
+# 126. Transcriptome UMI-tools drops both input and output samtools quickcheck.
+run_mutation "umi_transcriptome_quickcheck_removed" "test/branch_checks_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+rule = "bam_dedup_transcriptome_umitools"
+in_line = "samtools quickcheck \"$SCRATCH/input.bam\" || { echo \"ERROR: input BAM failed samtools quickcheck for {sample}\" >&2; exit 1; }\n"
+out_line = "samtools quickcheck \"$SCRATCH/{sample}.umi_dedup.transcriptome.sorted.bam\" || { echo \"ERROR: deduplicated BAM failed samtools quickcheck for {sample}\" >&2; exit 1; }\n"
+start = t.index("name = \"%s\"\n" % rule)
+end = t.find("\n[[rules]]", start)
+assert end > start
+block = t[start:end]
+assert block.count(in_line) == 1 and block.count(out_line) == 1
+block = block.replace(in_line, ":\n", 1).replace(out_line, ":\n", 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 127. Genome UMICollapse drops both input and output samtools quickcheck.
+run_mutation "umi_genome_umicollapse_quickcheck_removed" "test/branch_checks_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+rule = "bam_dedup_genome_umicollapse"
+in_line = "samtools quickcheck \"$SCRATCH/input.bam\" || { echo \"ERROR: input BAM failed samtools quickcheck for {sample}\" >&2; exit 1; }\n"
+out_line = "samtools quickcheck \"$SCRATCH/{sample}.markdup.sorted.bam\" || { echo \"ERROR: deduplicated BAM failed samtools quickcheck for {sample}\" >&2; exit 1; }\n"
+start = t.index("name = \"%s\"\n" % rule)
+end = t.find("\n[[rules]]", start)
+assert end > start
+block = t[start:end]
+assert block.count(in_line) == 1 and block.count(out_line) == 1
+block = block.replace(in_line, ":\n", 1).replace(out_line, ":\n", 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 128. Transcriptome UMICollapse drops both input and output samtools quickcheck.
+run_mutation "umi_transcriptome_umicollapse_quickcheck_removed" "test/branch_checks_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+rule = "bam_dedup_transcriptome_umicollapse"
+in_line = "samtools quickcheck \"$SCRATCH/input.bam\" || { echo \"ERROR: input BAM failed samtools quickcheck for {sample}\" >&2; exit 1; }\n"
+out_line = "samtools quickcheck \"$SCRATCH/{sample}.umi_dedup.transcriptome.sorted.bam\" || { echo \"ERROR: deduplicated BAM failed samtools quickcheck for {sample}\" >&2; exit 1; }\n"
+start = t.index("name = \"%s\"\n" % rule)
+end = t.find("\n[[rules]]", start)
+assert end > start
+block = t[start:end]
+assert block.count(in_line) == 1 and block.count(out_line) == 1
+block = block.replace(in_line, ":\n", 1).replace(out_line, ":\n", 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 129. multiqc_custom_content drops the HISAT2 summary expand_inputs wiring.
+run_mutation "multiqc_custom_hisat2_input_removed" "test/trim_gate_test.py" '
+p = root / "main.oxoflow"
+t = p.read_text()
+old = """    # HISAT2 alignment summary (upstream getHisat2PercentMapped, workflows/rnaseq/main.nf:365):
+    # keeping this in expand_inputs makes the DAG pull the HISAT2 alignment chain
+    # even when a targeted run only requests multiqc_custom_content (e.g. with
+    # skip_qc=true) and the fail_mapped table needs the real summary log.
+    { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.hisat2.summary.log", variables = { sample = "config.samples_list" } },
+"""
+assert t.count(old) == 1
+p.write_text(t.replace(old, "", 1))
+'
+
+# 130. multiqc_custom_content silently skips a missing HISAT2 summary log.
+run_mutation "multiqc_custom_hisat2_missing_log_skipped" "test/branch_checks_test.sh" '
+p = root / "scripts/multiqc_custom_content.py"
+t = p.read_text()
+old = """            if args.aligner == "hisat2" and args.skip_alignment != "true":
+                raise SystemExit(
+                    f"ERROR: missing HISAT2 alignment summary log for {sid}: {hisat2_log}"
+                )
+            continue"""
+new = """            continue"""
+assert t.count(old) == 1
+p.write_text(t.replace(old, new, 1))
+'
+
 while [ "${#PIDS[@]}" -gt 0 ]; do
     wait_one
 done
 # Fixed mutation-registry contract: deleting or disabling a run_mutation case
 # must fail CI rather than silently lowering the expected caught count.
-TOTAL_MUTATIONS=121
+TOTAL_MUTATIONS=130
 if [ "$CASE_INDEX" -ne "$TOTAL_MUTATIONS" ]; then
     fail "mutation registry has $CASE_INDEX cases, expected $TOTAL_MUTATIONS"
 fi
