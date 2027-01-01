@@ -42,10 +42,16 @@ mode=${STUB_STAR_MODE:-ok}
 if [ "$mode" = "empty" ]; then exit 0; fi
 dir=""
 prev=""
+nbases=""
 for a in "$@"; do
     if [ "$prev" = "--genomeDir" ]; then dir="$a"; fi
+    if [ "$prev" = "--genomeSAindexNbases" ]; then nbases="$a"; fi
     prev="$a"
 done
+if [ "$mode" = "strict-small" ]; then
+    [ -n "$nbases" ] || { echo "stub STAR: --genomeSAindexNbases missing (STAR default 14 too large)" >&2; exit 1; }
+    [ "$nbases" -le "${STUB_STAR_MAX_NBASES:?}" ] || { echo "stub STAR: --genomeSAindexNbases $nbases exceeds $STUB_STAR_MAX_NBASES for this genome" >&2; exit 1; }
+fi
 [ -n "$dir" ] || { echo "stub STAR: no --genomeDir" >&2; exit 1; }
 mkdir -p "$dir"
 printf 'sa' > "$dir/SA"
@@ -53,7 +59,47 @@ printf 'saindex' > "$dir/SAindex"
 printf 'params\n' > "$dir/genomeParameters.txt"
 STUB
 chmod +x "$TMP/bin/STAR"
+# Stub samtools faidx: writes <path>.fai with the requested genome length
+# (STUB_FASTA_LEN override or actual FASTA base count). Deliberately only
+# supports faidx, matching the upstream STAR index preparation call.
+cat > "$TMP/bin/samtools" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "${STUB_SAMTOOLS_LOG:?}"
+[ "${1:-}" = "faidx" ] || { echo "stub samtools: unsupported command: $*" >&2; exit 1; }
+target=""
+for a in "$@"; do target="$a"; done
+[ -s "$target" ] || { echo "stub samtools: missing fasta $target" >&2; exit 1; }
+len=${STUB_FASTA_LEN:-}
+if [ -z "$len" ]; then
+    len=$(python3 - "$target" <<'PY'
+import sys
+n = 0
+with open(sys.argv[1]) as fh:
+    for line in fh:
+        if not line.startswith(">"):
+            n += len(line.strip())
+print(n)
+PY
+)
+fi
+printf 'chr1\t%s\t0\t60\t61\n' "$len" > "${target}.fai"
+STUB
+chmod +x "$TMP/bin/samtools"
+# Stub gawk: logs the upstream program text and evaluates the same
+# min(14, int((log2(sum))/2 - 1)) formula on the .fai argument.
+cat > "$TMP/bin/gawk" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "${STUB_GAWK_LOG:?}"
+fai=""
+for a in "$@"; do fai="$a"; done
+[ -s "$fai" ] || { echo "stub gawk: missing fai $fai" >&2; exit 1; }
+awk '{sum += $2} END { if (sum <= 0) exit 1; v = (log(sum)/log(2))/2 - 1; if (v > 14) printf "%.0f\n", 14; else printf "%d\n", int(v) }' "$fai"
+STUB
+chmod +x "$TMP/bin/gawk"
 export PATH="$TMP/bin:$PATH"
+export STUB_SAMTOOLS_LOG="$TMP/samtools.log" STUB_GAWK_LOG="$TMP/gawk.log"
 
 # 1. Default config builder is config-driven, not fixture-hardcoded.
 extract_rule_shell "$ROOT/main.oxoflow" "prepare_genome::star_index" "$TMP/default.shell"
@@ -72,6 +118,18 @@ setup_work() {
         > "$w/results/reference/gtf.processed.gtf"
 }
 
+# Static rule-resource check: upstream nf-core/rnaseq 3.28.0
+# modules/nf-core/star/genomegenerate/main.nf uses process_high (conf/base.config:
+# 12 cpus / 72 GB). Keep this pinned to the upstream process label.
+python3 - "$ROOT/modules/prepare_genome.oxoflow" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+m = re.search(r'name = "star_index".*?\[rules\.resources\]\s*\nthreads = (\d+)\s*\nmemory = "([^"]+)"', text, re.S)
+assert m, "could not find star_index resources"
+assert m.group(1) == "12", f"star_index threads={m.group(1)}, expected upstream process_high 12"
+assert m.group(2) == "72G", f"star_index memory={m.group(2)}, expected upstream process_high 72G"
+PY
+
 # 2. Default build succeeds, gets the processed reference paths, and clears stale output.
 W="$TMP/default_work"
 setup_work "$W"
@@ -85,9 +143,57 @@ test ! -e "$W/results/reference/star_index/OLD_STALE" || fail "stale index file 
 grep -F -q -- '--genomeFastaFiles results/reference/genome.fa' "$STUB_STAR_LOG" || fail "STAR did not receive processed genome path"
 grep -F -q -- '--sjdbGTFfile results/reference/gtf.processed.gtf' "$STUB_STAR_LOG" || fail "STAR did not receive processed GTF path"
 threads=$(grep -oE -- '--runThreadN [0-9]+' "$STUB_STAR_LOG" | awk '{print $2}' | head -1 || true)
-[ -n "$threads" ] && [ "$threads" -ge 1 ] && [ "$threads" -le 8 ] \
-    || fail "STAR did not receive a valid thread count (declared 8, clamped to host): '$threads'"
-echo "  STAR builder uses processed config-driven reference and clears stale output PASS"
+[ -n "$threads" ] && [ "$threads" -ge 1 ] && [ "$threads" -le 12 ] \
+    || fail "STAR did not receive a valid thread count (declared 12, clamped to host): '$threads'"
+# Pre-fix behaviour: STAR itself defaults to --genomeSAindexNbases 14, which is
+# too large for small genomes (STAR fails with "EXITING because of FATAL ERROR:
+# Genome a few million bases is too small for the default --genomeSAindexNbases
+# 14"). Verify the builder computes the upstream gawk formula instead.
+grep -F -q 'log(sum)/log(2))/2 - 1 > 14' "$STUB_GAWK_LOG" \
+    || fail "builder did not invoke gawk with the upstream NUM_BASES formula"
+grep -E -q '^faidx .*/star_index\.[^/]+/genome\.fa$' "$STUB_SAMTOOLS_LOG" \
+    || fail "builder did not run samtools faidx on a scratch-staged copy of the processed genome"
+[ ! -e "$W/results/reference/genome.fa.fai" ] || fail "samtools faidx wrote a .fai beside the shared reference output"
+nbases=$(grep -oE -- '--genomeSAindexNbases [0-9]+' "$STUB_STAR_LOG" | awk '{print $2}' | head -1 || true)
+# fixture genome here is 4 bp -> log2(4)/2 - 1 = 0
+[ "$nbases" = "0" ] || fail "expected computed --genomeSAindexNbases 0 for 4 bp genome, got '$nbases'"
+limit_ram=$(grep -oE -- '--limitGenomeGenerateRAM [0-9]+' "$STUB_STAR_LOG" | awk '{print $2}' | head -1 || true)
+mem_mb=$(grep -oE '\$\(\( [0-9]+ \* 1048576 \* 9 / 10 \)\)' "$TMP/default.shell" | grep -oE '[0-9]+' | head -1 || true)
+[ -n "$mem_mb" ] || fail "builder shell has no memory-derived limitGenomeGenerateRAM expression"
+expected_ram=$(( mem_mb * 1048576 * 9 / 10 ))
+[ "$limit_ram" = "$expected_ram" ] \
+    || fail "STAR --limitGenomeGenerateRAM '$limit_ram' != 90% of effective task memory bytes ($expected_ram)"
+echo "  STAR builder uses processed config-driven reference, upstream SAindexNbases/RAM derivation, and clears stale output PASS"
+
+# 2b. SAindexNbases derivation on realistic small and large genomes:
+#     small (1,000,000 bp) -> int(log2(1e6)/2 - 1) = 8 (< default 14), while
+#     a STAR that requires <=13 bases rejects the default 14 but accepts 8;
+#     large (2^31 bp) -> capped at 14. RAM is always 90% of task memory bytes.
+W="$TMP/small_genome_work"
+setup_work "$W"
+: > "$STUB_STAR_LOG"; : > "$STUB_GAWK_LOG"; : > "$STUB_SAMTOOLS_LOG"
+( cd "$W" && STUB_FASTA_LEN=1000000 STUB_STAR_MODE=strict-small STUB_STAR_MAX_NBASES=13 \
+    bash "$TMP/default.shell" ) > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "small-genome STAR build failed (default 14 would be rejected)"; }
+nbases=$(grep -oE -- '--genomeSAindexNbases [0-9]+' "$STUB_STAR_LOG" | awk '{print $2}' | head -1 || true)
+[ "$nbases" = "8" ] || fail "1,000,000 bp genome should yield --genomeSAindexNbases 8, got '$nbases'"
+# Prove the same strict stub rejects the pre-fix implicit default 14.
+set +e
+STUB_STAR_LOG="$TMP/star14.log" PATH="$TMP/bin:$PATH" STUB_STAR_MODE=strict-small STUB_STAR_MAX_NBASES=13 \
+    STAR --genomeDir "$W/dummy" --genomeSAindexNbases 14 > "$W/star14.log" 2>&1
+rc14=$?
+set -e
+[ "$rc14" -ne 0 ] || fail "strict-small STAR stub unexpectedly accepted default --genomeSAindexNbases 14"
+grep -F -q 'exceeds 13' "$W/star14.log" || fail "strict-small STAR rejection message missing"
+[ ! -e "$W/results/reference/genome.fa.fai" ] || fail "samtools faidx wrote a .fai beside the shared reference output"
+W="$TMP/big_genome_work"
+setup_work "$W"
+: > "$STUB_STAR_LOG"; : > "$STUB_GAWK_LOG"; : > "$STUB_SAMTOOLS_LOG"
+( cd "$W" && STUB_FASTA_LEN=2147483648 bash "$TMP/default.shell" ) > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "large-genome STAR build failed"; }
+nbases=$(grep -oE -- '--genomeSAindexNbases [0-9]+' "$STUB_STAR_LOG" | awk '{print $2}' | head -1 || true)
+[ "$nbases" = "14" ] || fail "2^31 bp genome should cap --genomeSAindexNbases at 14, got '$nbases'"
+echo "  STAR builder SAindexNbases derivation (small <14, cap 14, default-14 failure mode) PASS"
 
 # 3. Failure injection: nonzero STAR and silent-no-output STAR both fail closed.
 for mode in fail empty; do

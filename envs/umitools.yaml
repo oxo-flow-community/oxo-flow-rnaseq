@@ -1,6 +1,10 @@
-# Pinned exactly to the upstream nf-core/rnaseq 3.28.0 UMITOOLS_DEDUP module
-# environment (modules/nf-core/umitools/dedup/environment.yml); the extract
-# and prepare-for-rsem modules pin the same umi_tools/pysam versions.
+# umi_tools/pysam pinned exactly to the upstream nf-core/rnaseq 3.28.0
+# UMITOOLS_DEDUP module environment (modules/nf-core/umitools/dedup/environment.yml);
+# the extract and prepare-for-rsem modules pin the same umi_tools/pysam versions.
+# Port-only addition: samtools=1.25 (same pin as envs/samtools.yaml) because the
+# port folds transcriptome BAM indexing and samtools quickcheck validation into
+# the UMI dedup rules (upstream runs SAMTOOLS_INDEX as a separate process in
+# its own samtools environment).
 name: umitools
 channels:
   - conda-forge
@@ -8,3 +12,4 @@ channels:
 dependencies:
   - bioconda::umi_tools=1.1.6
   - bioconda::pysam=0.22.0
+  - bioconda::samtools=1.25

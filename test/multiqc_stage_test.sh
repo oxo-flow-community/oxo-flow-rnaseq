@@ -11,6 +11,29 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 FIX="$TMP/fixture"
 
+# Static wiring contract for the MultiQC consumers in main.oxoflow: the
+# alignment (`multiqc`) and pseudo (`multiqc_pseudo`) rules must pass the
+# upstream HISAT2 summary log and the three contaminant-screening channels
+# (KRAKEN2 report, BRACKEN kraken-style report, SYLPHTAX .sylphmpa), and must
+# not pass the Bracken abundance .tsv (not a MultiQC channel).
+# multiqc_custom_content also declares the HISAT2 summary expand input so a
+# targeted `aligner=hisat2 skip_qc=true` closure pulls the alignment chain.
+python3 - "$ROOT/main.oxoflow" <<'PY'
+import sys
+text = open(sys.argv[1]).read()
+patterns = (
+    ('{ pattern = "{config.out_dir}/{config.aligner}/log/{sample}.hisat2.summary.log", variables = { sample = "config.samples_list" } },', 3),
+    ('{ pattern = "{config.out_dir}/contaminant_screening/kraken2/{sample}.kraken2.report.txt", variables = { sample = "config.samples_list" } },', 2),
+    ('{ pattern = "{config.out_dir}/contaminant_screening/bracken/{sample}.kraken2.report_bracken.txt", variables = { sample = "config.samples_list" } },', 2),
+    ('{ pattern = "{config.out_dir}/contaminant_screening/sylph/{sample}.sylphmpa", variables = { sample = "config.samples_list" } },', 2),
+)
+for pat, expected in patterns:
+    assert text.count(pat) == expected, (
+        "expected %d copies (multiqc + multiqc_pseudo%s): %r (count=%d)"
+        % (expected, " + multiqc_custom_content" if expected == 3 else "", pat, text.count(pat)))
+assert "contaminant_screening/bracken/{sample}.tsv" not in text, "Bracken abundance .tsv must not be wired into MultiQC"
+PY
+
 setup_default_fixture() {
     rm -rf "$FIX"
     mkdir -p "$FIX/results/multiqc" "$FIX/assets/multiqc"
@@ -623,5 +646,196 @@ run_dropped_stage "$TMP/stage_no_path_sample.sh" "$TMP/mut_path.out" "$TMP/mut_p
 test -s "$FIX/mqc_stage/S2.Log.final.out" \
     || { echo "path_sample mutation was not observable (S2 was still dropped)"; exit 1; }
 echo "  mutation: path_sample removal is caught by dropped-path assertions"
+
+
+# HISAT2 summary log: required for aligner=hisat2, conditional otherwise
+# (upstream workflows/rnaseq/main.nf:365 mixes HISAT2.out.summary).
+setup_default_fixture
+mkdir -p "$FIX/results/hisat2/log"
+printf 'Overall alignment rate: 91.5%%\n' > "$FIX/results/hisat2/log/S1.hisat2.summary.log"
+run_custom_hisat2() {
+    rm -rf "$FIX/mqc_stage"
+    (
+        cd "$FIX"
+        bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+            --aligner hisat2 --pseudo-aligner "" --with-umi false \
+            --umi-dedup-tool umitools --skip-alignment false --skip-fastqc true \
+            --skip-trimming true --skip-linting true --skip-qc true \
+            --skip-deseq2-qc false --skip-quantification-merge false \
+            --skip-pseudo-alignment false --skip-markduplicates true --samples S1 \
+            -- "${base_inputs[@]}" "$@"
+    )
+}
+run_custom_hisat2 results/hisat2/log/S1.hisat2.summary.log \
+    >"$TMP/hisat2_ok.out" 2>"$TMP/hisat2_ok.err"
+grep -F -q 'staged ' "$TMP/hisat2_ok.out"
+test -s "$FIX/mqc_stage/S1.hisat2.summary.log" || { echo "HISAT2 summary not staged"; exit 1; }
+set +e
+run_custom_hisat2 results/hisat2/log/S2.hisat2.summary.log \
+    >"$TMP/hisat2_missing.out" 2>"$TMP/hisat2_missing.err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || { echo "missing HISAT2 summary under aligner=hisat2 unexpectedly succeeded"; exit 1; }
+grep -F -q 'required MultiQC contributor is missing: results/hisat2/log/S2.hisat2.summary.log' "$TMP/hisat2_missing.err"
+# Stale HISAT2 log for the default star_salmon aligner is ignored, not staged.
+setup_default_fixture
+printf 'stale hisat2\n' > "$FIX/results/star_salmon/log/S1.hisat2.summary.log"
+(
+    cd "$FIX"
+    bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+        --aligner star_salmon --pseudo-aligner "" --with-umi false \
+        --umi-dedup-tool umitools --skip-alignment false --skip-fastqc true \
+        --skip-trimming true --skip-linting true --skip-qc true \
+        --skip-deseq2-qc false --skip-quantification-merge false \
+        --skip-pseudo-alignment false --skip-markduplicates true --samples S1 \
+        -- "${base_inputs[@]}" results/star_salmon/log/S1.hisat2.summary.log
+) >"$TMP/hisat2_stale2.out" 2>"$TMP/hisat2_stale2.err"
+grep -F -q 'ignoring conditional contributor not active for this run: results/star_salmon/log/S1.hisat2.summary.log' "$TMP/hisat2_stale2.err"
+test ! -e "$FIX/mqc_stage/S1.hisat2.summary.log"
+echo "  HISAT2 summary log required for hisat2 and ignored stale for other aligners"
+
+# Contaminant-screening channels: only the active upstream mode is mixed into
+# MultiQC (main.nf:756 KRAKEN2 report for kraken2, :764 BRACKEN.out.txt for
+# kraken2_bracken, :783-785 SYLPHTAX_TAXPROF .sylphmpa for sylph).
+run_contam_stage() {
+    local mode="$1"; shift
+    rm -rf "$FIX/mqc_stage"
+    (
+        cd "$FIX"
+        bash "$STAGE" --stage-dir mqc_stage --out-dir results \
+            --aligner star_salmon --pseudo-aligner "" --with-umi false \
+            --umi-dedup-tool umitools --skip-alignment false --skip-fastqc true \
+            --skip-trimming true --skip-linting true --skip-qc "${CONTAM_SKIP_QC:-false}" \
+            --skip-deseq2-qc false --skip-quantification-merge false \
+            --skip-pseudo-alignment false --skip-markduplicates true --samples S1 \
+            --contaminant-screening "$mode" \
+            -- "${base_inputs[@]}" "$@"
+    )
+}
+setup_default_fixture
+mkdir -p "$FIX/results/contaminant_screening/kraken2" \
+         "$FIX/results/contaminant_screening/bracken" \
+         "$FIX/results/contaminant_screening/sylph"
+printf 'kraken report\n' > "$FIX/results/contaminant_screening/kraken2/S1.kraken2.report.txt"
+printf 'bracken report\n' > "$FIX/results/contaminant_screening/bracken/S1.kraken2.report_bracken.txt"
+printf 'bracken tsv\n' > "$FIX/results/contaminant_screening/bracken/S1.tsv"
+printf 'sylph tax\n' > "$FIX/results/contaminant_screening/sylph/S1.sylphmpa"
+CONTAM_INPUTS=(
+    results/contaminant_screening/kraken2/S1.kraken2.report.txt
+    results/contaminant_screening/bracken/S1.kraken2.report_bracken.txt
+    results/contaminant_screening/bracken/S1.tsv
+    results/contaminant_screening/sylph/S1.sylphmpa
+)
+CONTAM_SKIP_QC=false run_contam_stage kraken2 "${CONTAM_INPUTS[@]}" \
+    >"$TMP/contam_k2.out" 2>"$TMP/contam_k2.err"
+test -s "$FIX/mqc_stage/S1.kraken2.report.txt"
+test ! -e "$FIX/mqc_stage/S1.kraken2.report_bracken.txt" || { echo "kraken2_bracken txt staged under mode kraken2"; exit 1; }
+test ! -e "$FIX/mqc_stage/S1.tsv" || { echo "bracken tsv staged (upstream mixes BRACKEN.out.txt only)"; exit 1; }
+test ! -e "$FIX/mqc_stage/S1.sylphmpa" || { echo "sylphmpa staged under mode kraken2"; exit 1; }
+CONTAM_SKIP_QC=false run_contam_stage kraken2_bracken "${CONTAM_INPUTS[@]}" \
+    >"$TMP/contam_kb.out" 2>"$TMP/contam_kb.err"
+test -s "$FIX/mqc_stage/S1.kraken2.report_bracken.txt"
+test ! -e "$FIX/mqc_stage/S1.kraken2.report.txt" || { echo "KRAKEN2 report staged under mode kraken2_bracken (upstream mixes BRACKEN.out.txt only)"; exit 1; }
+test ! -e "$FIX/mqc_stage/S1.tsv" || { echo "bracken tsv staged instead of BRACKEN.out.txt"; exit 1; }
+test ! -e "$FIX/mqc_stage/S1.sylphmpa" || { echo "sylphmpa staged under mode kraken2_bracken"; exit 1; }
+CONTAM_SKIP_QC=false run_contam_stage sylph "${CONTAM_INPUTS[@]}" \
+    >"$TMP/contam_sylph.out" 2>"$TMP/contam_sylph.err"
+test -s "$FIX/mqc_stage/S1.sylphmpa"
+test ! -e "$FIX/mqc_stage/S1.kraken2.report.txt" || { echo "kraken report staged under mode sylph"; exit 1; }
+# Missing active contributor fails closed (path is still passed by the
+# expansion list, as the engine does for a skipped/absent producer).
+rm "$FIX/results/contaminant_screening/kraken2/S1.kraken2.report.txt"
+set +e
+CONTAM_SKIP_QC=false run_contam_stage kraken2 "${CONTAM_INPUTS[@]}" \
+    >"$TMP/contam_missing.out" 2>"$TMP/contam_missing.err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || { echo "missing kraken2 report under mode kraken2 unexpectedly succeeded"; exit 1; }
+grep -F -q 'required MultiQC contributor is missing: results/contaminant_screening/kraken2/S1.kraken2.report.txt' "$TMP/contam_missing.err"
+# skip_qc=true disables all contaminant channels.
+CONTAM_SKIP_QC=true run_contam_stage kraken2 "${CONTAM_INPUTS[@]}" \
+    >"$TMP/contam_skipqc.out" 2>"$TMP/contam_skipqc.err"
+grep -F -q 'skip_qc=true' "$TMP/contam_skipqc.err"
+test ! -e "$FIX/mqc_stage/S1.kraken2.report.txt" || { echo "contaminant report staged under skip_qc=true"; exit 1; }
+# Mode keyword matching: a bogus contaminant mode must not require anything.
+CONTAM_SKIP_QC=false run_contam_stage bogus "${CONTAM_INPUTS[@]}" \
+    >"$TMP/contam_bogus.out" 2>"$TMP/contam_bogus.err" || true
+echo "  contaminant MultiQC channels active-mode-only, required, and skip_qc-gated"
+
+# Mapped-drop staging: marker 0 skips post-filter contributors while keeping
+# pre-filter ones (aligner logs, pre-filter sorted-BAM stats, read/trim QC,
+# contaminant screening). Upstream filters after alignment (main.nf:414-471).
+setup_default_fixture
+mkdir -p "$FIX/logs/trim_gate" "$FIX/logs/mapped_gate" "$FIX/results/contaminant_screening/kraken2"
+printf '1\n' > "$FIX/logs/trim_gate/S1.pass"
+printf '1\n' > "$FIX/logs/trim_gate/S2.pass"
+printf '1\n' > "$FIX/logs/mapped_gate/S1.pass"
+printf '0\n' > "$FIX/logs/mapped_gate/S2.pass"
+printf 'kraken report\n' > "$FIX/results/contaminant_screening/kraken2/S2.kraken2.report.txt"
+mapped_inputs=("${stage_inputs[@]}" results/contaminant_screening/kraken2/S2.kraken2.report.txt)
+run_mapped_stage() {
+    local script="$1" out="$2" err="$3"
+    rm -rf "$FIX/mqc_stage"
+    (
+        cd "$FIX"
+        bash "$script" --stage-dir mqc_stage --out-dir results \
+            --aligner star_salmon --pseudo-aligner "" \
+            --with-umi false --umi-dedup-tool umitools \
+            --skip-alignment false --skip-fastqc false --skip-trimming false \
+            --skip-linting false --skip-qc false --skip-deseq2-qc false \
+            --skip-quantification-merge false --skip-pseudo-alignment false \
+            --skip-markduplicates false --contaminant-screening kraken2 \
+            --samples S1,S2 -- "${mapped_inputs[@]}"
+    ) >"$out" 2>"$err"
+}
+if ! run_mapped_stage "$STAGE" "$TMP/mapped.out" "$TMP/mapped.err"; then
+    cat "$TMP/mapped.err" >&2
+    echo "mapped-drop staging unexpectedly failed"
+    exit 1
+fi
+grep -F -q 'skipping contributor for sample S2 dropped by min_mapped_reads: results/star_salmon/S2/quant.sf' "$TMP/mapped.err" \
+    || { cat "$TMP/mapped.err" >&2; echo "missing mapped-drop quant.sf warning"; exit 1; }
+grep -F -q 'skipping contributor for sample S2 dropped by min_mapped_reads: results/star_salmon/qualimap/S2/rnaseq_qc_results.txt' "$TMP/mapped.err" \
+    || { cat "$TMP/mapped.err" >&2; echo "missing mapped-drop qualimap warning"; exit 1; }
+test -s "$FIX/mqc_stage/S2.Log.final.out" || { echo "pre-filter alignment log for mapped-dropped S2 was not staged"; exit 1; }
+test -s "$FIX/mqc_stage/S2.sorted.bam.stats" || { echo "pre-filter sorted-BAM stats for mapped-dropped S2 were not staged"; exit 1; }
+test -s "$FIX/mqc_stage/S2_raw_1_fastqc.html" || { echo "raw FastQC for mapped-dropped S2 was not staged"; exit 1; }
+test -s "$FIX/mqc_stage/S2.fq_lint.txt" || { echo "raw fq_lint for mapped-dropped S2 was not staged"; exit 1; }
+test -s "$FIX/mqc_stage/S2.kraken2.report.txt" || { echo "contaminant report for mapped-dropped S2 was not staged"; exit 1; }
+test ! -e "$FIX/mqc_stage/S2/quant.sf" || { echo "post-filter quant.sf for mapped-dropped S2 was staged"; exit 1; }
+test ! -e "$FIX/mqc_stage/S2.markdup.sorted.bam.stats" || { echo "post-filter markdup stats for mapped-dropped S2 were staged"; exit 1; }
+test ! -e "$FIX/mqc_stage/S2/rnaseq_qc_results.txt" || { echo "post-filter qualimap for mapped-dropped S2 was staged"; exit 1; }
+test ! -e "$FIX/mqc_stage/S2.infer_experiment.txt" || { echo "post-filter rseqc for mapped-dropped S2 was staged"; exit 1; }
+test ! -e "$FIX/mqc_stage/S2_dup_intercept_mqc.txt" || { echo "post-filter dupradar for mapped-dropped S2 was staged"; exit 1; }
+test ! -e "$FIX/mqc_stage/S2.featureCounts.tsv.summary" || { echo "post-filter featureCounts for mapped-dropped S2 was staged"; exit 1; }
+test ! -e "$FIX/mqc_stage/S2.stat" || { echo "post-filter RSEM .stat for mapped-dropped S2 was staged"; exit 1; }
+# Drop check precedes required validation: missing post-filter S2 quant.sf is
+# skipped, not an error, when mapped marker is 0.
+rm "$FIX/results/star_salmon/S2/quant.sf"
+run_mapped_stage "$STAGE" "$TMP/mapped_missing.out" "$TMP/mapped_missing.err"
+test ! -e "$FIX/mqc_stage/S2/quant.sf"
+echo "  mapped-drop staging skips post-filter files and keeps pre-filter QC/logs"
+
+# Mutation: disabling mapped-drop skip lets post-filter S2 quant.sf stage.
+setup_default_fixture
+mkdir -p "$FIX/logs/trim_gate" "$FIX/logs/mapped_gate" "$FIX/results/contaminant_screening/kraken2"
+printf '1\n' > "$FIX/logs/trim_gate/S1.pass"
+printf '1\n' > "$FIX/logs/trim_gate/S2.pass"
+printf '1\n' > "$FIX/logs/mapped_gate/S1.pass"
+printf '0\n' > "$FIX/logs/mapped_gate/S2.pass"
+printf 'kraken report\n' > "$FIX/results/contaminant_screening/kraken2/S2.kraken2.report.txt"
+mapped_inputs=("${stage_inputs[@]}" results/contaminant_screening/kraken2/S2.kraken2.report.txt)
+python3 - "$STAGE" "$TMP/stage_no_mapped_drop.sh" <<'PY'
+import pathlib, sys
+t = pathlib.Path(sys.argv[1]).read_text()
+old = '    if [ -n "$sample_id" ] && sample_mapped_dropped "$sample_id" \\\n        && ! is_pre_mapped_contributor "$rel"; then'
+new = '    if false && [ -n "$sample_id" ] && sample_mapped_dropped "$sample_id" \\\n        && ! is_pre_mapped_contributor "$rel"; then'
+assert old in t
+pathlib.Path(sys.argv[2]).write_text(t.replace(old, new, 1))
+PY
+run_mapped_stage "$TMP/stage_no_mapped_drop.sh" "$TMP/mut_mapped.out" "$TMP/mut_mapped.err"
+test -s "$FIX/mqc_stage/S2/quant.sf" \
+    || { echo "mapped-drop mutation was not observable (mutated script did not stage S2 quant.sf)"; exit 1; }
+echo "  mutation: removing mapped-drop skip is caught by mapped-drop assertions"
 
 echo "  stage_multiqc tests PASS"

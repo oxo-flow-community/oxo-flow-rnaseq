@@ -1834,6 +1834,8 @@ def bigwig_work(name):
     w = new_work(name)
     write(w / "results/star_salmon/S1.markdup.sorted.bam", "BAMCONTENT\n")
     write(w / "results/reference/chrom_sizes.txt", "chr1\t25\nchr2\t20\n")
+    write(w / "logs/trim_gate/S1.pass", "1\n")
+    write(w / "logs/mapped_gate/S1.pass", "1\n")
     return w
 
 

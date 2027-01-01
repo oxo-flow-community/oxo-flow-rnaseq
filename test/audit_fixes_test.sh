@@ -22,6 +22,24 @@ ONLY_SECTION=${AUDIT_FIXES_ONLY:-all}
 want_section() { [ "$ONLY_SECTION" = all ] || [ "$ONLY_SECTION" = "$1" ]; }
 mkdir -p "$TMP/bin"
 
+# Shared samtools stub for shells that index/validate BAMs inside scratch.
+cat > "$TMP/bin/samtools" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "index" ]; then
+    out=""; prev=""
+    for a in "$@"; do
+        [ "$prev" = "-o" ] && out="$a"
+        prev="$a"
+    done
+    [ -n "$out" ] && printf 'BAI\n' > "$out"
+    exit 0
+fi
+cat > /dev/null
+printf 'BAM\n'
+STUB
+chmod +x "$TMP/bin/samtools"
+
 dry_json() {
     local out="$1"; shift
     "$OXO" dry-run --json "$ROOT/main.oxoflow" --samples first:1 "$@" > "$out" 2>/dev/null \
@@ -92,7 +110,9 @@ chmod +x "$TMP/bin/featureCounts"
 
 run_fc() {
     local script="$1" work="$2" log="$3"
-    mkdir -p "$work/results/reference" "$work/results/star_salmon"
+    mkdir -p "$work/results/reference" "$work/results/star_salmon" "$work/logs/trim_gate" "$work/logs/mapped_gate"
+    printf '1\n' > "$work/logs/trim_gate/S1.pass"
+    printf '1\n' > "$work/logs/mapped_gate/S1.pass"
     printf 'chr1\tsrc\texon\t1\t100\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\n' > "$work/results/reference/gtf.processed.gtf"
     printf 'bam\n' > "$work/results/star_salmon/S1.markdup.sorted.bam"
     ( cd "$work" && PATH="$TMP/bin:$PATH" STUB_FC_LOG="$log" bash "$script" ) > "$work/run.log" 2>&1 \
@@ -117,8 +137,8 @@ grep -F -q $'lncRNA\tchr1\t101\t200\t+\t100\t8' "$WG/results/star_salmon/feature
 # gtf_group_features=gene_id for tx2gene/tximport; -g gene_type applies to
 # featureCounts/biotype grouping only). Verify the rendered tx2gene command.
 cmd_for "$TMP/gencode.json" "quantification::tx2gene" "$TMP/tx2gene_gencode.sh"
-grep -F -q -- '--gene-id gene_id' "$TMP/tx2gene_gencode.sh" || fail "gencode changed tx2gene --gene-id (must stay gene_id)"
-grep -F -q -- '--gene-name gene_name' "$TMP/tx2gene_gencode.sh" || fail "gencode changed tx2gene --gene-name"
+grep -F -q -- '--gene-id "gene_id"' "$TMP/tx2gene_gencode.sh" || fail "gencode changed tx2gene --gene-id (must stay gene_id)"
+grep -F -q -- '--gene-name "gene_name"' "$TMP/tx2gene_gencode.sh" || fail "gencode changed tx2gene --gene-name"
 
 # Salmon pseudo index carries upstream --gencode when gencode=true.
 dry_json "$TMP/sidx_gencode.json" pseudo_aligner=salmon gencode=true
@@ -489,6 +509,7 @@ done
 [ -n "$jar" ] && [ -s "$jar" ] || { echo "stub java: missing jar '$jar'" >&2; exit 1; }
 [ -n "$out" ] || { echo "stub java: missing -o" >&2; exit 1; }
 printf 'STUB_BAM\n' > "$out"
+printf 'stub umicollapse log\n'
 STUB
 chmod +x "$TMP/bin/java"
 UP="$TMP/umi_prefix"
@@ -514,7 +535,9 @@ fi
 
 run_umi() {
     local script="$1" work="$2" log="$3" prefix="${4:-$UP}"
-    mkdir -p "$work/results/star_salmon"
+    mkdir -p "$work/results/star_salmon" "$work/logs/trim_gate" "$work/logs/mapped_gate"
+    printf '1\n' > "$work/logs/trim_gate/S1.pass"
+    printf '1\n' > "$work/logs/mapped_gate/S1.pass"
     printf 'bam\n' > "$work/results/star_salmon/S1.sorted.bam"
     printf 'bai\n' > "$work/results/star_salmon/S1.sorted.bam.bai"
     printf 'bam\n' > "$work/results/star_salmon/S1.transcriptome.sorted.bam"
@@ -538,6 +561,8 @@ grep -F -q "$UP/share/umicollapse-1.1.0-2/umicollapse.jar" "$TMP/umi_transcripto
     || fail "transcriptome umicollapse did not pass dynamically located jar"
 [ -s "$WUT/results/star_salmon/S1.umi_dedup.transcriptome.sorted.bam" ] \
     || fail "transcriptome umicollapse BAM missing"
+[ ! -e "$WUT/results/star_salmon/S1.transcriptome.sorted.bam.bai" ] \
+    || fail "transcriptome umicollapse wrote undeclared BAI beside the shared input"
 
 # Missing jar fails closed rather than invoking java with a bogus path.
 UP_BAD="$TMP/umi_prefix_bad"
@@ -616,6 +641,9 @@ for r in salmon:
     assert any(o.endswith("{sample}_lib_format_counts.json") for o in outputs), r["name"]
     assert "cp " in r["shell"] and "_meta_info.json" in r["shell"], r["name"]
     assert "lib_format_counts.json" in r["shell"], r["name"]
+    assert "mktemp -d" in r["shell"] and "clear_rule_output()" in r["shell"], r["name"]
+    assert "trap cleanup_" in r["shell"], r["name"]
+    assert '-o "$SCRATCH/quant"' in r["shell"], r["name"]
 PY
 
 [ -f "$TMP/default.json" ] || dry_json "$TMP/default.json"
@@ -625,33 +653,54 @@ cmd_for "$TMP/salmon_pseudo.json" "quantification::salmon_quant_pseudo_samples_S
 
 salmon_inputs() {
     local w="$1"
-    mkdir -p "$w/results/reference" "$w/results/star_salmon" "$w/results/trimgalore"
+    mkdir -p "$w/results/reference" "$w/results/star_salmon" "$w/results/trimgalore" \
+        "$w/logs/trim_gate" "$w/logs/mapped_gate"
     printf 'bam\n' > "$w/results/star_salmon/S1.Aligned.toTranscriptome.out.bam"
     printf 'gtf\n' > "$w/results/reference/gtf.processed.gtf"
     printf 'fa\n' > "$w/results/reference/transcripts.fa"
-    printf 'idx\n' > "$w/results/reference/salmon_index"
+    mkdir -p "$w/results/reference/salmon_index"
+    printf 'idx\n' > "$w/results/reference/salmon_index/index.marker"
     printf 'r1\n' > "$w/results/trimgalore/S1_trimmed_1_val_1.fq.gz"
     printf 'r2\n' > "$w/results/trimgalore/S1_trimmed_2_val_2.fq.gz"
+    printf '1\n' > "$w/logs/trim_gate/S1.pass"
+    printf '1\n' > "$w/logs/mapped_gate/S1.pass"
 }
 
 WA="$TMP/salmon_align_work"; salmon_inputs "$WA"; : > "$TMP/salmon_align.log"
+mkdir -p "$WA/results/star_salmon/S1"
+printf 'STALE\n' > "$WA/results/star_salmon/S1/stale.txt"
+printf 'STALE\n' > "$WA/results/star_salmon/S1_meta_info.json"
+printf 'STALE\n' > "$WA/results/star_salmon/S1_lib_format_counts.json"
 ( cd "$WA" && PATH="$TMP/bin:$PATH" STUB_SALMON_LOG="$TMP/salmon_align.log" bash "$TMP/salmon_align.sh" ) \
     > "$WA/run.log" 2>&1 || { cat "$WA/run.log" >&2; fail "alignment salmon shell failed"; }
 [ -s "$WA/results/star_salmon/S1_meta_info.json" ] || fail "alignment salmon meta_info copy missing"
 [ -s "$WA/results/star_salmon/S1_lib_format_counts.json" ] || fail "alignment salmon lib_format_counts copy missing"
+[ -s "$WA/results/star_salmon/S1/quant.sf" ] || fail "alignment salmon quant dir not published"
+[ ! -e "$WA/results/star_salmon/S1/stale.txt" ] || fail "alignment salmon stale output survived rerun"
 grep -F -q 'stub-meta' "$WA/results/star_salmon/S1_meta_info.json" || fail "alignment salmon meta_info content wrong"
 grep -F -q 'stub-format' "$WA/results/star_salmon/S1_lib_format_counts.json" || fail "alignment salmon lib_format content wrong"
-grep -F -q -- '-o results/star_salmon/S1' "$TMP/salmon_align.log" || fail "alignment salmon -o path wrong"
+grep -F -q -- '-o /' "$TMP/salmon_align.log" || fail "alignment salmon -o not scratch-absolute"
+grep -F -q -- 'salmon_quant.S1.' "$TMP/salmon_align.log" || fail "alignment salmon -o not per-rule scratch"
+! grep -F -q -- '-o results/star_salmon/S1' "$TMP/salmon_align.log" || fail "alignment salmon -o wrote directly to out_dir"
 
 WP="$TMP/salmon_pseudo_work"; salmon_inputs "$WP"; : > "$TMP/salmon_pseudo.log"
+mkdir -p "$WP/results/salmon/S1"
+printf 'STALE\n' > "$WP/results/salmon/S1/stale.txt"
 ( cd "$WP" && PATH="$TMP/bin:$PATH" STUB_SALMON_LOG="$TMP/salmon_pseudo.log" bash "$TMP/salmon_pseudo.sh" ) \
     > "$WP/run.log" 2>&1 || { cat "$WP/run.log" >&2; fail "pseudo salmon shell failed"; }
 [ -s "$WP/results/salmon/S1_meta_info.json" ] || fail "pseudo salmon meta_info copy missing"
 [ -s "$WP/results/salmon/S1_lib_format_counts.json" ] || fail "pseudo salmon lib_format_counts copy missing"
+[ -s "$WP/results/salmon/S1/quant.sf" ] || fail "pseudo salmon quant dir not published"
+[ ! -e "$WP/results/salmon/S1/stale.txt" ] || fail "pseudo salmon stale output survived rerun"
 grep -F -q 'stub-meta' "$WP/results/salmon/S1_meta_info.json" || fail "pseudo salmon meta_info content wrong"
+grep -F -q -- 'salmon_quant_pseudo.S1.' "$TMP/salmon_pseudo.log" || fail "pseudo salmon -o not per-rule scratch"
 
 for mode in no-meta no-fmt; do
     W="$TMP/salmon_${mode}_work"; salmon_inputs "$W"; : > "$TMP/salmon_${mode}.log"
+    mkdir -p "$W/results/star_salmon/S1"
+    printf 'STALE\n' > "$W/results/star_salmon/S1/quant.sf"
+    printf 'STALE\n' > "$W/results/star_salmon/S1_meta_info.json"
+    printf 'STALE\n' > "$W/results/star_salmon/S1_lib_format_counts.json"
     set +e
     ( cd "$W" && PATH="$TMP/bin:$PATH" STUB_SALMON_LOG="$TMP/salmon_${mode}.log" \
         STUB_SALMON_MODE="$mode" bash "$TMP/salmon_align.sh" ) > "$W/run.log" 2>&1
@@ -660,6 +709,7 @@ for mode in no-meta no-fmt; do
     [ "$rc" -ne 0 ] || fail "salmon missing $mode unexpectedly succeeded"
     [ ! -e "$W/results/star_salmon/S1_meta_info.json" ] || fail "salmon published meta_info despite $mode"
     [ ! -e "$W/results/star_salmon/S1_lib_format_counts.json" ] || fail "salmon published lib_format despite $mode"
+    [ ! -e "$W/results/star_salmon/S1/quant.sf" ] || fail "salmon published quant.sf despite $mode"
 done
 echo "  Salmon meta_info + lib_format_counts published and fail-closed PASS"
 fi
@@ -856,7 +906,9 @@ PY
 cmd_for "$TMP/default.json" "quantification::stringtie_samples_S1" "$TMP/stringtie.sh"
 st_inputs() {
     local w="$1"
-    mkdir -p "$w/results/star_salmon" "$w/results/reference"
+    mkdir -p "$w/results/star_salmon" "$w/results/reference" "$w/logs/trim_gate" "$w/logs/mapped_gate"
+    printf '1\n' > "$w/logs/trim_gate/S1.pass"
+    printf '1\n' > "$w/logs/mapped_gate/S1.pass"
     printf 'bam\n' > "$w/results/star_salmon/S1.markdup.sorted.bam"
     printf 'gtf\n' > "$w/results/reference/gtf.processed.gtf"
     mkdir -p "$w/results/star_salmon/stringtie/S1.ballgown"
@@ -915,6 +967,165 @@ st = plan.get("quantification::stringtie_samples_S1")
 assert st is None or st["status"] != "run", "stringtie ran under skip_alignment=true"
 PY
 echo "  StringTie private scratch + stale clearing + skip_alignment gate PASS"
+fi
+
+# ---------------------------------------------------------------------------
+if want_section 8; then
+# 8. Salmon index -k (pseudo_aligner_kmer_size) + salmon_quant_libtype
+#    validation/upstream fallback (all 8 quant shells).
+# ---------------------------------------------------------------------------
+mkdir -p "$TMP/bin8"
+cat > "$TMP/bin8/salmon" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "${STUB_SALMON8_LOG:?}"
+if [ "${1:-}" = "index" ]; then
+    out=""; prev=""
+    for a in "$@"; do
+        [ "$prev" = "-i" ] && out="$a"
+        prev="$a"
+    done
+    [ -n "$out" ] || { echo "stub salmon index: missing -i" >&2; exit 1; }
+    mkdir -p "$out"
+    printf 'index\n' > "$out/index.marker"
+    exit 0
+fi
+out=""; prev=""
+for a in "$@"; do
+    [ "$prev" = "-o" ] && out="$a"
+    prev="$a"
+done
+[ -n "$out" ] || { echo "stub salmon quant: missing -o" >&2; exit 1; }
+mkdir -p "$out/logs" "$out/aux_info"
+printf 'quant\n' > "$out/quant.sf"
+printf 'genes\n' > "$out/quant.genes.sf"
+printf 'salmon log\n' > "$out/logs/salmon_quant.log"
+printf '{"sample":"stub-meta"}\n' > "$out/aux_info/meta_info.json"
+printf '{"lib":"stub-format"}\n' > "$out/lib_format_counts.json"
+STUB
+chmod +x "$TMP/bin8/salmon"
+
+python3 - "$ROOT/modules/quantification.oxoflow" <<'PY'
+import sys, tomllib
+rules = {r["name"]: r for r in tomllib.load(open(sys.argv[1], "rb"))["rules"]}
+salmon = [r for r in rules.values() if r["name"].startswith("salmon_quant")]
+assert len(salmon) == 8, len(salmon)
+for r in salmon:
+    sh = r["shell"]
+    assert "Invalid library type specified" in sh, r["name"]
+    assert "defaulting to auto-detection with '--libType=A'." in sh, r["name"]
+    assert "A|U|SF|SR|IS|IU|ISF|ISR|OS|OU|OSF|OSR|MS|MU|MSF|MSR" in sh, r["name"]
+    assert 'LIBTYPE="A"' in sh, r["name"]
+    assert "mktemp -d" in sh and '-o "$SCRATCH/quant"' in sh, r["name"]
+idx = rules["salmon_index"]["shell"]
+assert 'KMER_FLAG="-k {config.pseudo_aligner_kmer_size}"' in idx, idx[:400]
+PY
+
+# salmon_index passes -k from pseudo_aligner_kmer_size, and omits it when empty.
+dry_json "$TMP/salmon_kmer.json" pseudo_aligner=salmon pseudo_aligner_kmer_size=25
+cmd_for "$TMP/salmon_kmer.json" "quantification::salmon_index" "$TMP/salmon_index_kmer.sh"
+grep -F -q -- 'KMER_FLAG="-k 25"' "$TMP/salmon_index_kmer.sh" \
+    || fail "salmon_index did not render pseudo_aligner_kmer_size -k 25"
+WSI="$TMP/salmon_index_work"; mkdir -p "$WSI/results/reference" "$WSI/tmp"
+ln -sfn "$ROOT/scripts" "$WSI/scripts"
+printf '>tx1\nACGT\n' > "$WSI/results/reference/transcripts.fa"
+printf '>chr1\nACGT\n' > "$WSI/results/reference/genome.fa"
+: > "$TMP/salmon8_index.log"
+( cd "$WSI" && PATH="$TMP/bin8:$PATH" TMPDIR="$WSI/tmp" \
+    STUB_SALMON8_LOG="$TMP/salmon8_index.log" bash "$TMP/salmon_index_kmer.sh" ) \
+    > "$WSI/run.log" 2>&1 || { cat "$WSI/run.log" >&2; fail "salmon_index kmer shell failed"; }
+grep -F -q -- '-k 25' "$TMP/salmon8_index.log" || fail "salmon_index did not pass -k 25 argv"
+[ -s "$WSI/results/reference/salmon_index/index.marker" ] || fail "salmon_index kmer index not published"
+[ -z "$(find "$WSI/tmp" -mindepth 1 -print -quit)" ] || fail "salmon_index scratch leaked"
+python3 - "$TMP/salmon_index_kmer.sh" "$TMP/salmon_index_nokmer.sh" <<'PY'
+import sys, pathlib
+t = pathlib.Path(sys.argv[1]).read_text()
+assert 'KMER_FLAG="-k 25"' in t
+pathlib.Path(sys.argv[2]).write_text(t.replace('KMER_FLAG="-k 25"', 'KMER_FLAG=""', 1))
+PY
+WSI2="$TMP/salmon_index_nokmer_work"; mkdir -p "$WSI2/results/reference" "$WSI2/tmp"
+ln -sfn "$ROOT/scripts" "$WSI2/scripts"
+printf '>tx1\nACGT\n' > "$WSI2/results/reference/transcripts.fa"
+printf '>chr1\nACGT\n' > "$WSI2/results/reference/genome.fa"
+: > "$TMP/salmon8_nokmer.log"
+( cd "$WSI2" && PATH="$TMP/bin8:$PATH" TMPDIR="$WSI2/tmp" \
+    STUB_SALMON8_LOG="$TMP/salmon8_nokmer.log" bash "$TMP/salmon_index_nokmer.sh" ) \
+    > "$WSI2/run.log" 2>&1 || { cat "$WSI2/run.log" >&2; fail "salmon_index no-kmer shell failed"; }
+! grep -F -q -- '-k ' "$TMP/salmon8_nokmer.log" || fail "salmon_index passed -k when kmer size empty"
+
+# salmon_quant_libtype: valid override, invalid upstream fallback to A, empty derives strandedness.
+dry_json "$TMP/libtype_isr.json" salmon_quant_libtype=ISR
+cmd_for "$TMP/libtype_isr.json" "quantification::salmon_quant_samples_S1" "$TMP/salmon_libtype_isr.sh"
+grep -F -q 'CONFIGURED_LIBTYPE="ISR"' "$TMP/salmon_libtype_isr.sh" \
+    || fail "salmon_quant_libtype=ISR not rendered into salmon_quant shell"
+python3 - "$TMP/salmon_libtype_isr.sh" "$TMP/salmon_libtype_bogus.sh" "$TMP/salmon_libtype_empty.sh" <<'PY'
+import sys, pathlib
+t = pathlib.Path(sys.argv[1]).read_text()
+assert 'CONFIGURED_LIBTYPE="ISR"' in t
+pathlib.Path(sys.argv[2]).write_text(t.replace('CONFIGURED_LIBTYPE="ISR"', 'CONFIGURED_LIBTYPE="BOGUS"', 1))
+pathlib.Path(sys.argv[3]).write_text(t.replace('CONFIGURED_LIBTYPE="ISR"', 'CONFIGURED_LIBTYPE=""', 1))
+PY
+
+salmon_quant_inputs() {
+    local w="$1"
+    mkdir -p "$w/results/reference" "$w/results/star_salmon" "$w/results/trimgalore" \
+        "$w/logs/trim_gate" "$w/logs/mapped_gate" "$w/tmp"
+    printf 'bam\n' > "$w/results/star_salmon/S1.Aligned.toTranscriptome.out.bam"
+    printf 'gtf\n' > "$w/results/reference/gtf.processed.gtf"
+    printf 'fa\n' > "$w/results/reference/transcripts.fa"
+    mkdir -p "$w/results/reference/salmon_index"
+    printf 'idx\n' > "$w/results/reference/salmon_index/index.marker"
+    printf 'r1\n' > "$w/results/trimgalore/S1_trimmed_1_val_1.fq.gz"
+    printf 'r2\n' > "$w/results/trimgalore/S1_trimmed_2_val_2.fq.gz"
+    printf '1\n' > "$w/logs/trim_gate/S1.pass"
+    printf '1\n' > "$w/logs/mapped_gate/S1.pass"
+}
+
+run_libtype_case() {
+    local label="$1" script="$2" want_lib="$3" want_msg="$4"
+    local w="$TMP/libtype_${label}_work"
+    salmon_quant_inputs "$w"
+    local log="$TMP/libtype_${label}.log"; : > "$log"
+    ( cd "$w" && PATH="$TMP/bin8:$PATH" TMPDIR="$w/tmp" STUB_SALMON8_LOG="$log" \
+        bash "$script" ) > "$w/run.log" 2>&1 \
+        || { cat "$w/run.log" >&2; fail "salmon libtype $label shell failed"; }
+    grep -F -q -- "--libType=$want_lib" "$log" \
+        || fail "salmon libtype $label argv wrong: $(cat "$log")"
+    if [ "$want_msg" = "yes" ]; then
+        grep -F -q -- "[Salmon Quant] Invalid library type specified '--libType=BOGUS', defaulting to auto-detection with '--libType=A'." "$w/run.log" \
+            || fail "salmon libtype $label missing upstream fallback message: $(cat "$w/run.log")"
+    else
+        ! grep -F -q 'Invalid library type specified' "$w/run.log" \
+            || fail "salmon libtype $label printed unexpected fallback warning"
+    fi
+    [ -s "$w/results/star_salmon/S1/quant.sf" ] || fail "salmon libtype $label quant not published"
+    [ -s "$w/results/star_salmon/S1_meta_info.json" ] || fail "salmon libtype $label meta copy missing"
+    [ -z "$(find "$w/tmp" -mindepth 1 -print -quit)" ] || fail "salmon libtype $label scratch leaked"
+}
+run_libtype_case isr "$TMP/salmon_libtype_isr.sh" ISR no
+run_libtype_case bogus "$TMP/salmon_libtype_bogus.sh" A yes
+run_libtype_case empty "$TMP/salmon_libtype_empty.sh" IU no
+
+# Pseudo salmon shell also validates/falls back through the rendered config key.
+dry_json "$TMP/libtype_pseudo_bogus.json" pseudo_aligner=salmon salmon_quant_libtype=BOGUS
+cmd_for "$TMP/libtype_pseudo_bogus.json" "quantification::salmon_quant_pseudo_samples_S1" "$TMP/salmon_libtype_pseudo_bogus.sh"
+WP="$TMP/libtype_pseudo_work"
+mkdir -p "$WP/results/reference/salmon_index" "$WP/results/trimgalore" "$WP/logs/trim_gate" "$WP/tmp"
+ln -sfn "$ROOT/scripts" "$WP/scripts"
+printf 'gtf\n' > "$WP/results/reference/gtf.processed.gtf"
+printf 'idx\n' > "$WP/results/reference/salmon_index/index.marker"
+printf 'r1\n' > "$WP/results/trimgalore/S1_trimmed_1_val_1.fq.gz"
+printf 'r2\n' > "$WP/results/trimgalore/S1_trimmed_2_val_2.fq.gz"
+printf '1\n' > "$WP/logs/trim_gate/S1.pass"
+: > "$TMP/libtype_pseudo.log"
+( cd "$WP" && PATH="$TMP/bin8:$PATH" TMPDIR="$WP/tmp" STUB_SALMON8_LOG="$TMP/libtype_pseudo.log" \
+    bash "$TMP/salmon_libtype_pseudo_bogus.sh" ) > "$WP/run.log" 2>&1 \
+    || { cat "$WP/run.log" >&2; fail "pseudo salmon invalid libtype shell failed"; }
+grep -F -q -- '--libType=A' "$TMP/libtype_pseudo.log" || fail "pseudo salmon invalid libtype did not fall back to A"
+grep -F -q -- "[Salmon Quant] Invalid library type specified '--libType=BOGUS', defaulting to auto-detection with '--libType=A'." "$WP/run.log" \
+    || fail "pseudo salmon invalid libtype fallback message missing"
+[ -s "$WP/results/salmon/S1/quant.sf" ] || fail "pseudo salmon invalid libtype quant not published"
+echo "  Salmon index -k + libtype validation/fallback (all 8 static, alignment+pseudo executed) PASS"
 fi
 
 echo "  audit_fixes_test PASS"

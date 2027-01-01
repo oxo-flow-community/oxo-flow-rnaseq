@@ -28,10 +28,12 @@ description = "bigWig coverage tracks: strand-specific and combined genome cover
 [[rules]]
 name = "genomecov_fw"
 description = "Forward-strand genome coverage (nf-core BEDTOOLS_GENOMECOV_FW, -split -du -strand + -bg)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/trim_gate/{sample}.pass"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/mapped_gate/{sample}.pass", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.forward.bedGraph"]
 shell = """
 set -euo pipefail
+[ -f "{input[1]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[2]}" >&2; exit 1; }
 OUTDIR={config.out_dir}/{config.aligner}
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/genomecov_fw.{sample}.XXXXXX")
 cleanup_genomecov_fw() { rm -rf "$SCRATCH"; }
@@ -43,7 +45,7 @@ bedtools genomecov -ibam {input[0]} -split -du -strand + -bg | LC_ALL=C sort --p
 [ -f "$SCRATCH/{sample}.forward.bedGraph" ] || { echo "ERROR: genomecov produced no forward bedGraph for {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.forward.bedGraph" "$OUTDIR/"
 """
-when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -53,10 +55,12 @@ conda = "envs/bedtools.yaml"
 [[rules]]
 name = "genomecov_rev"
 description = "Reverse-strand genome coverage (nf-core BEDTOOLS_GENOMECOV_REV, -split -du -strand - -bg)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/trim_gate/{sample}.pass"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/mapped_gate/{sample}.pass", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.reverse.bedGraph"]
 shell = """
 set -euo pipefail
+[ -f "{input[1]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[2]}" >&2; exit 1; }
 OUTDIR={config.out_dir}/{config.aligner}
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/genomecov_rev.{sample}.XXXXXX")
 cleanup_genomecov_rev() { rm -rf "$SCRATCH"; }
@@ -68,7 +72,7 @@ bedtools genomecov -ibam {input[0]} -split -du -strand - -bg | LC_ALL=C sort --p
 [ -f "$SCRATCH/{sample}.reverse.bedGraph" ] || { echo "ERROR: genomecov produced no reverse bedGraph for {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.reverse.bedGraph" "$OUTDIR/"
 """
-when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -78,10 +82,12 @@ conda = "envs/bedtools.yaml"
 [[rules]]
 name = "genomecov_combined"
 description = "Combined genome coverage (nf-core BEDTOOLS_GENOMECOV_COMBINED, -split -bg)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/trim_gate/{sample}.pass"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/mapped_gate/{sample}.pass", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.bedGraph"]
 shell = """
 set -euo pipefail
+[ -f "{input[1]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[2]}" >&2; exit 1; }
 OUTDIR={config.out_dir}/{config.aligner}
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/genomecov_combined.{sample}.XXXXXX")
 cleanup_genomecov_combined() { rm -rf "$SCRATCH"; }
@@ -93,7 +99,7 @@ bedtools genomecov -ibam {input[0]} -split -bg | LC_ALL=C sort --parallel=1 --bu
 [ -f "$SCRATCH/{sample}.bedGraph" ] || { echo "ERROR: genomecov produced no combined bedGraph for {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.bedGraph" "$OUTDIR/"
 """
-when = "(!config.skip_bigwig) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_bigwig) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -104,10 +110,12 @@ conda = "envs/bedtools.yaml"
 [[rules]]
 name = "bedclip_fw"
 description = "Clip forward bedGraph to chrom sizes (nf-core UCSC_BEDCLIP, prefix <id>.clip.forward)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.forward.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.forward.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/mapped_gate/{sample}.pass", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.clip.forward.bedGraph"]
 shell = """
 set -euo pipefail
+[ -f "{input[2]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 OUTDIR={config.out_dir}/{config.aligner}
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedclip_fw.{sample}.XXXXXX")
 cleanup_bedclip_fw() { rm -rf "$SCRATCH"; }
@@ -120,7 +128,7 @@ bedClip {input[0]} {input[1]} "$SCRATCH/{sample}.clip.forward.bedGraph"
 [ -f "$SCRATCH/{sample}.clip.forward.bedGraph" ] || { echo "ERROR: bedClip produced no clipped forward bedGraph for {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.clip.forward.bedGraph" "$OUTDIR/"
 """
-when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -130,10 +138,12 @@ conda = "envs/ucsc.yaml"
 [[rules]]
 name = "bedclip_rev"
 description = "Clip reverse bedGraph to chrom sizes (nf-core UCSC_BEDCLIP, prefix <id>.clip.reverse)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.reverse.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.reverse.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/mapped_gate/{sample}.pass", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.clip.reverse.bedGraph"]
 shell = """
 set -euo pipefail
+[ -f "{input[2]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 OUTDIR={config.out_dir}/{config.aligner}
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedclip_rev.{sample}.XXXXXX")
 cleanup_bedclip_rev() { rm -rf "$SCRATCH"; }
@@ -146,7 +156,7 @@ bedClip {input[0]} {input[1]} "$SCRATCH/{sample}.clip.reverse.bedGraph"
 [ -f "$SCRATCH/{sample}.clip.reverse.bedGraph" ] || { echo "ERROR: bedClip produced no clipped reverse bedGraph for {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.clip.reverse.bedGraph" "$OUTDIR/"
 """
-when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -156,10 +166,12 @@ conda = "envs/ucsc.yaml"
 [[rules]]
 name = "bedclip_combined"
 description = "Clip combined bedGraph to chrom sizes (nf-core UCSC_BEDCLIP, prefix <id>.clip)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/mapped_gate/{sample}.pass", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.clip.bedGraph"]
 shell = """
 set -euo pipefail
+[ -f "{input[2]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 OUTDIR={config.out_dir}/{config.aligner}
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedclip_combined.{sample}.XXXXXX")
 cleanup_bedclip_combined() { rm -rf "$SCRATCH"; }
@@ -172,7 +184,7 @@ bedClip {input[0]} {input[1]} "$SCRATCH/{sample}.clip.bedGraph"
 [ -f "$SCRATCH/{sample}.clip.bedGraph" ] || { echo "ERROR: bedClip produced no clipped combined bedGraph for {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.clip.bedGraph" "$OUTDIR/"
 """
-when = "(!config.skip_bigwig) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_bigwig) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -183,10 +195,12 @@ conda = "envs/ucsc.yaml"
 [[rules]]
 name = "bigwig_fw"
 description = "Forward-strand bigWig (nf-core UCSC_BEDGRAPHTOBIGWIG, prefix <id>.forward)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.clip.forward.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.clip.forward.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/mapped_gate/{sample}.pass", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/bigwig/{sample}.forward.bigWig"]
 shell = """
 set -euo pipefail
+[ -f "{input[2]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 OUTDIR={config.out_dir}/{config.aligner}/bigwig
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bigwig_fw.{sample}.XXXXXX")
 cleanup_bigwig_fw() { rm -rf "$SCRATCH"; }
@@ -199,7 +213,7 @@ bedGraphToBigWig {input[0]} {input[1]} "$SCRATCH/{sample}.forward.bigWig"
 [ -s "$SCRATCH/{sample}.forward.bigWig" ] || { echo "ERROR: bedGraphToBigWig produced missing or empty forward bigWig for {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.forward.bigWig" "$OUTDIR/"
 """
-when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -209,10 +223,12 @@ conda = "envs/ucsc.yaml"
 [[rules]]
 name = "bigwig_rev"
 description = "Reverse-strand bigWig (nf-core UCSC_BEDGRAPHTOBIGWIG, prefix <id>.reverse)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.clip.reverse.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.clip.reverse.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/mapped_gate/{sample}.pass", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/bigwig/{sample}.reverse.bigWig"]
 shell = """
 set -euo pipefail
+[ -f "{input[2]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 OUTDIR={config.out_dir}/{config.aligner}/bigwig
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bigwig_rev.{sample}.XXXXXX")
 cleanup_bigwig_rev() { rm -rf "$SCRATCH"; }
@@ -225,7 +241,7 @@ bedGraphToBigWig {input[0]} {input[1]} "$SCRATCH/{sample}.reverse.bigWig"
 [ -s "$SCRATCH/{sample}.reverse.bigWig" ] || { echo "ERROR: bedGraphToBigWig produced missing or empty reverse bigWig for {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.reverse.bigWig" "$OUTDIR/"
 """
-when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_bigwig && ({meta.strandedness} == \"forward\" || {meta.strandedness} == \"reverse\" || (({meta.strandedness} == \"\" || {meta.strandedness} == \"auto\") && (config.strandedness == \"forward\" || config.strandedness == \"reverse\")))) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -235,10 +251,12 @@ conda = "envs/ucsc.yaml"
 [[rules]]
 name = "bigwig_combined"
 description = "Combined bigWig (nf-core UCSC_BEDGRAPHTOBIGWIG, prefix <id>)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.clip.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/trim_gate/{sample}.pass"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.clip.bedGraph", "{config.out_dir}/reference/chrom_sizes.txt", "logs/mapped_gate/{sample}.pass", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/bigwig/{sample}.bigWig"]
 shell = """
 set -euo pipefail
+[ -f "{input[2]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 OUTDIR={config.out_dir}/{config.aligner}/bigwig
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bigwig_combined.{sample}.XXXXXX")
 cleanup_bigwig_combined() { rm -rf "$SCRATCH"; }
@@ -251,7 +269,7 @@ bedGraphToBigWig {input[0]} {input[1]} "$SCRATCH/{sample}.bigWig"
 [ -s "$SCRATCH/{sample}.bigWig" ] || { echo "ERROR: bedGraphToBigWig produced missing or empty combined bigWig for {sample}" >&2; exit 1; }
 mv "$SCRATCH/{sample}.bigWig" "$OUTDIR/"
 """
-when = "(!config.skip_bigwig) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_bigwig) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"

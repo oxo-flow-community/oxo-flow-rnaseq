@@ -1,9 +1,14 @@
-# Pinned exactly to the upstream nf-core/rnaseq 3.28.0 UMICOLLAPSE module
-# environment (modules/nf-core/umicollapse/environment.yml). The jar is
+# umicollapse pinned exactly to the upstream nf-core/rnaseq 3.28.0 UMICOLLAPSE
+# module environment (modules/nf-core/umicollapse/environment.yml). The jar is
 # located relative to the wrapper script at runtime (see the shell).
+# Port-only addition: samtools=1.25 (same pin as envs/samtools.yaml) for the
+# transcriptome UMI dedup rules, which build the sorted-BAM BAI inside scratch
+# (upstream runs SAMTOOLS_INDEX as a separate process in its own samtools env)
+# and validate input/output BAMs with samtools quickcheck.
 name: umicollapse
 channels:
   - conda-forge
   - bioconda
 dependencies:
   - bioconda::umicollapse=1.1.0
+  - bioconda::samtools=1.25

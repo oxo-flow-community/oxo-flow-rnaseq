@@ -29,7 +29,15 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/samtools" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "${1:-}" = "index" ]; then exit 0; fi
+if [ "${1:-}" = "index" ]; then
+    out=""; prev=""
+    for a in "$@"; do
+        [ "$prev" = "-o" ] && out="$a"
+        prev="$a"
+    done
+    [ -n "$out" ] && printf 'BAI\n' > "$out"
+    exit 0
+fi
 cat > /dev/null
 printf 'BAM\n'
 STUB
@@ -139,7 +147,28 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/samtools" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "${1:-}" = "index" ]; then exit 0; fi
+if [ "${1:-}" = "quickcheck" ]; then
+    count=0
+    if [ -n "${STUB_SAMTOOLS_QC_COUNT:-}" ]; then
+        [ -f "$STUB_SAMTOOLS_QC_COUNT" ] && count=$(cat "$STUB_SAMTOOLS_QC_COUNT")
+        count=$((count + 1))
+        printf '%s\n' "$count" > "$STUB_SAMTOOLS_QC_COUNT"
+    fi
+    case "${STUB_SAMTOOLS_FAIL_QC:-}" in
+        input) [ "$count" -eq 1 ] && exit 1 ;;
+        output) [ "$count" -eq 2 ] && exit 1 ;;
+    esac
+    exit 0
+fi
+if [ "${1:-}" = "index" ]; then
+    out=""; prev=""
+    for a in "$@"; do
+        [ "$prev" = "-o" ] && out="$a"
+        prev="$a"
+    done
+    [ -n "$out" ] && printf 'BAI\n' > "$out"
+    exit 0
+fi
 cat > /dev/null
 printf 'BAM\n'
 STUB
@@ -148,6 +177,21 @@ cat > "$TMP/bin/umi_tools" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "${STUB_UMI_LOG:?}"
+if [ "${1:-}" = "extract" ]; then
+    out1=""; out2=""
+    prev=""
+    for a in "$@"; do
+        [ "$prev" = "-S" ] && out1="$a"
+        [ "$prev" = "--read2-out" ] && out2="$a"
+        case "$a" in --read2-out=*) out2="${a#--read2-out=}" ;; esac
+        prev="$a"
+    done
+    [ -n "${STUB_UMI_FAIL:-}" ] && { echo "stub extract failure" >&2; exit 1; }
+    [ -n "$out1" ] && printf '@r1\nACGT\n+\nIIII\n' | gzip -c > "$out1"
+    [ -n "$out2" ] && printf '@r2\nACGT\n+\nIIII\n' | gzip -c > "$out2"
+    echo "extract log"
+    exit 0
+fi
 out=""; log=""
 prev=""
 for a in "$@"; do
@@ -155,6 +199,7 @@ for a in "$@"; do
     [ "$prev" = "-L" ] && log="$a"
     prev="$a"
 done
+[ -n "${STUB_UMI_FAIL:-}" ] && { echo "stub dedup failure" >&2; exit 1; }
 [ -n "$out" ] && printf 'bam\n' > "$out"
 [ -n "$log" ] && printf 'log\n' > "$log"
 STUB
@@ -176,7 +221,9 @@ for a in "$@"; do
     [ "$prev" = "-o" ] && out="$a"
     prev="$a"
 done
+[ -n "${STUB_JAVA_FAIL:-}" ] && { echo "stub java failure" >&2; exit 1; }
 [ -n "$out" ] && printf 'bam\n' > "$out"
+echo "umicollapse log"
 STUB
 chmod +x "$TMP/bin/java"
 
@@ -187,7 +234,9 @@ cmd_for "$TMP/umi_tools.json" "alignment::bam_dedup_genome_umitools_samples_S1" 
 cmd_for "$TMP/umi_tools.json" "quantification::bam_dedup_transcriptome_umitools_samples_S1" "$TMP/umi_transcriptome.sh"
 for kind in genome transcriptome; do
     W="$TMP/umi_${kind}_work"
-    mkdir -p "$W/results/star_salmon"
+    mkdir -p "$W/results/star_salmon" "$W/logs/trim_gate" "$W/logs/mapped_gate"
+    printf '1\n' > "$W/logs/trim_gate/S1.pass"
+    printf '1\n' > "$W/logs/mapped_gate/S1.pass"
     if [ "$kind" = genome ]; then
         printf 'bam\n' > "$W/results/star_salmon/S1.sorted.bam"
         printf 'bai\n' > "$W/results/star_salmon/S1.sorted.bam.bai"
@@ -200,13 +249,68 @@ for kind in genome transcriptome; do
     grep -F -q -- '--method=adjacency' "$STUB_UMI_LOG" || fail "umi_tools $kind ignored grouping method"
     grep -F -q -- '--umi-separator=:' "$STUB_UMI_LOG" || fail "umi_tools $kind ignored separator"
     grep -F -q -- '--paired' "$STUB_UMI_LOG" || fail "umi_tools $kind lost --paired"
+    if [ "$kind" = genome ]; then
+        test -s "$W/results/star_salmon/S1.markdup.sorted.bam" || fail "genome umitools BAM not published"
+        test -s "$W/results/star_salmon/umitools/genomic_dedup_log/S1.umi_dedup.sorted.log" || fail "genome umitools log not published"
+        # Rerun replaces stale declared outputs.
+        printf 'STALE\n' > "$W/results/star_salmon/S1.markdup.sorted.bam"
+        printf 'STALE\n' > "$W/results/star_salmon/umitools/genomic_dedup_log/S1.umi_dedup.sorted.log"
+        ( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/umi_genome.sh" ) > "$W/rerun.log" 2>&1 \
+            || { cat "$W/rerun.log" >&2; fail "umi_tools genome rerun failed"; }
+        ! grep -F -q 'STALE' "$W/results/star_salmon/S1.markdup.sorted.bam" || fail "stale genome dedup BAM survived rerun"
+        ! grep -F -q 'STALE' "$W/results/star_salmon/umitools/genomic_dedup_log/S1.umi_dedup.sorted.log" || fail "stale genome dedup log survived rerun"
+        # Tool failure fails closed, clears stale declared outputs before
+        # running, and publishes nothing (non-vacuous stale-clear check).
+        printf 'STALE\n' > "$W/results/star_salmon/S1.markdup.sorted.bam"
+        printf 'STALE\n' > "$W/results/star_salmon/umitools/genomic_dedup_log/S1.umi_dedup.sorted.log"
+        set +e
+        ( cd "$W" && PATH="$TMP/bin:$PATH" STUB_UMI_FAIL=1 bash "$TMP/umi_genome.sh" ) > "$W/fail.log" 2>&1
+        rc=$?
+        set -e
+        [ "$rc" -ne 0 ] || fail "failing umi_tools stub unexpectedly succeeded"
+        grep -F -q 'stub dedup failure' "$W/fail.log" || fail "umi_tools failure not propagated"
+        [ ! -e "$W/results/star_salmon/S1.markdup.sorted.bam" ] || fail "failing genome umi_tools left stale BAM"
+        [ ! -e "$W/results/star_salmon/umitools/genomic_dedup_log/S1.umi_dedup.sorted.log" ] || fail "failing genome umi_tools left stale log"
+        # Missing gate marker fails closed before running the tool.
+        rm "$W/logs/mapped_gate/S1.pass"
+        set +e
+        ( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/umi_genome.sh" ) > "$W/nomarker.log" 2>&1
+        rc=$?
+        set -e
+        [ "$rc" -ne 0 ] || fail "genome umitools without mapped marker unexpectedly succeeded"
+        grep -F -q 'mapped-read gate marker missing' "$W/nomarker.log" || fail "missing mapped marker guard message missing"
+    else
+        test -s "$W/results/star_salmon/S1.umi_dedup.transcriptome.sorted.bam" || fail "transcriptome umitools BAM not published"
+        test -s "$W/results/star_salmon/umitools/transcriptomic_dedup_log/S1.umi_dedup.transcriptome.sorted.log" || fail "transcriptome umitools log not published"
+        [ ! -e "$W/results/star_salmon/S1.transcriptome.sorted.bam.bai" ] || fail "transcriptome umitools wrote undeclared BAI beside input"
+        # Rerun replaces stale declared outputs.
+        printf 'STALE\n' > "$W/results/star_salmon/S1.umi_dedup.transcriptome.sorted.bam"
+        printf 'STALE\n' > "$W/results/star_salmon/umitools/transcriptomic_dedup_log/S1.umi_dedup.transcriptome.sorted.log"
+        ( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/umi_transcriptome.sh" ) > "$W/rerun.log" 2>&1 \
+            || { cat "$W/rerun.log" >&2; fail "umi_tools transcriptome rerun failed"; }
+        ! grep -F -q 'STALE' "$W/results/star_salmon/S1.umi_dedup.transcriptome.sorted.bam" || fail "stale transcriptome dedup BAM survived rerun"
+        ! grep -F -q 'STALE' "$W/results/star_salmon/umitools/transcriptomic_dedup_log/S1.umi_dedup.transcriptome.sorted.log" || fail "stale transcriptome dedup log survived rerun"
+        # Tool failure clears stale declared outputs and publishes nothing.
+        printf 'STALE\n' > "$W/results/star_salmon/S1.umi_dedup.transcriptome.sorted.bam"
+        printf 'STALE\n' > "$W/results/star_salmon/umitools/transcriptomic_dedup_log/S1.umi_dedup.transcriptome.sorted.log"
+        set +e
+        ( cd "$W" && PATH="$TMP/bin:$PATH" STUB_UMI_FAIL=1 bash "$TMP/umi_transcriptome.sh" ) > "$W/fail.log" 2>&1
+        rc=$?
+        set -e
+        [ "$rc" -ne 0 ] || fail "failing transcriptome umi_tools stub unexpectedly succeeded"
+        grep -F -q 'stub dedup failure' "$W/fail.log" || fail "transcriptome umi_tools failure not propagated"
+        [ ! -e "$W/results/star_salmon/S1.umi_dedup.transcriptome.sorted.bam" ] || fail "failing transcriptome umi_tools left stale BAM"
+        [ ! -e "$W/results/star_salmon/umitools/transcriptomic_dedup_log/S1.umi_dedup.transcriptome.sorted.log" ] || fail "failing transcriptome umi_tools left stale log"
+    fi
 done
 # umicollapse: cluster -> cc + ':' separator.
 dry_json "$TMP/umi_collapse.json" with_umi=true umi_dedup_tool=umicollapse \
     umitools_grouping_method=cluster umitools_umi_separator=:
 cmd_for "$TMP/umi_collapse.json" "alignment::bam_dedup_genome_umicollapse_samples_S1" "$TMP/umi_collapse.sh"
 W="$TMP/umi_collapse_work"
-mkdir -p "$W/results/star_salmon"
+mkdir -p "$W/results/star_salmon" "$W/logs/trim_gate" "$W/logs/mapped_gate"
+printf '1\n' > "$W/logs/trim_gate/S1.pass"
+printf '1\n' > "$W/logs/mapped_gate/S1.pass"
 printf 'bam\n' > "$W/results/star_salmon/S1.sorted.bam"
 printf 'bai\n' > "$W/results/star_salmon/S1.sorted.bam.bai"
 export STUB_JAVA_LOG="$TMP/java.log"; : > "$STUB_JAVA_LOG"
@@ -214,17 +318,177 @@ export STUB_JAVA_LOG="$TMP/java.log"; : > "$STUB_JAVA_LOG"
     || { cat "$W/run.log" >&2; fail "umicollapse shell failed"; }
 grep -F -q -- '--algo cc' "$STUB_JAVA_LOG" || fail "umicollapse ignored grouping method mapping"
 grep -F -q -- '--umi-sep=:' "$STUB_JAVA_LOG" || fail "umicollapse ignored separator"
+test -s "$W/results/star_salmon/S1.markdup.sorted.bam" || fail "umicollapse genome BAM not published"
+test -s "$W/results/star_salmon/umicollapse/genomic_dedup_log/S1.umi_dedup.sorted_UMICollapse.log" || fail "umicollapse genome log not published"
+# Rerun replaces stale declared outputs.
+printf 'STALE\n' > "$W/results/star_salmon/S1.markdup.sorted.bam"
+printf 'STALE\n' > "$W/results/star_salmon/umicollapse/genomic_dedup_log/S1.umi_dedup.sorted_UMICollapse.log"
+( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/umi_collapse.sh" ) > "$W/rerun.log" 2>&1 \
+    || { cat "$W/rerun.log" >&2; fail "genome umicollapse rerun failed"; }
+! grep -F -q 'STALE' "$W/results/star_salmon/S1.markdup.sorted.bam" || fail "stale genome umicollapse BAM survived rerun"
+! grep -F -q 'STALE' "$W/results/star_salmon/umicollapse/genomic_dedup_log/S1.umi_dedup.sorted_UMICollapse.log" || fail "stale genome umicollapse log survived rerun"
+# Tool failure clears stale declared outputs and publishes nothing.
+printf 'STALE\n' > "$W/results/star_salmon/S1.markdup.sorted.bam"
+printf 'STALE\n' > "$W/results/star_salmon/umicollapse/genomic_dedup_log/S1.umi_dedup.sorted_UMICollapse.log"
+set +e
+( cd "$W" && PATH="$TMP/bin:$PATH" STUB_JAVA_FAIL=1 bash "$TMP/umi_collapse.sh" ) > "$W/fail.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "failing genome umicollapse stub unexpectedly succeeded"
+grep -F -q 'stub java failure' "$W/fail.log" || fail "genome umicollapse failure not propagated"
+[ ! -e "$W/results/star_salmon/S1.markdup.sorted.bam" ] || fail "failing genome umicollapse left stale BAM"
+[ ! -e "$W/results/star_salmon/umicollapse/genomic_dedup_log/S1.umi_dedup.sorted_UMICollapse.log" ] || fail "failing genome umicollapse left stale log"
+# Transcriptome umicollapse: scratch-indexed transcriptome BAM, no BAI beside input.
+cmd_for "$TMP/umi_collapse.json" "quantification::bam_dedup_transcriptome_umicollapse_samples_S1" "$TMP/umi_collapse_tx.sh"
+W="$TMP/umi_collapse_tx_work"
+mkdir -p "$W/results/star_salmon" "$W/logs/trim_gate" "$W/logs/mapped_gate"
+printf '1\n' > "$W/logs/trim_gate/S1.pass"
+printf '1\n' > "$W/logs/mapped_gate/S1.pass"
+printf 'bam\n' > "$W/results/star_salmon/S1.transcriptome.sorted.bam"
+export STUB_JAVA_LOG="$TMP/java_tx.log"; : > "$STUB_JAVA_LOG"
+( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/umi_collapse_tx.sh" ) > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "transcriptome umicollapse shell failed"; }
+grep -F -q -- '--algo cc' "$STUB_JAVA_LOG" || fail "transcriptome umicollapse ignored grouping method mapping"
+grep -F -q -- '--umi-sep=:' "$STUB_JAVA_LOG" || fail "transcriptome umicollapse ignored separator"
+test -s "$W/results/star_salmon/S1.umi_dedup.transcriptome.sorted.bam" || fail "transcriptome umicollapse BAM not published"
+test -s "$W/results/star_salmon/umicollapse/transcriptomic_dedup_log/S1.umi_dedup.transcriptome.sorted_UMICollapse.log" || fail "transcriptome umicollapse log not published"
+[ ! -e "$W/results/star_salmon/S1.transcriptome.sorted.bam.bai" ] || fail "transcriptome umicollapse wrote undeclared BAI beside input"
+# Rerun replaces stale declared outputs.
+printf 'STALE\n' > "$W/results/star_salmon/S1.umi_dedup.transcriptome.sorted.bam"
+printf 'STALE\n' > "$W/results/star_salmon/umicollapse/transcriptomic_dedup_log/S1.umi_dedup.transcriptome.sorted_UMICollapse.log"
+( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/umi_collapse_tx.sh" ) > "$W/rerun.log" 2>&1 \
+    || { cat "$W/rerun.log" >&2; fail "transcriptome umicollapse rerun failed"; }
+! grep -F -q 'STALE' "$W/results/star_salmon/S1.umi_dedup.transcriptome.sorted.bam" || fail "stale transcriptome umicollapse BAM survived rerun"
+! grep -F -q 'STALE' "$W/results/star_salmon/umicollapse/transcriptomic_dedup_log/S1.umi_dedup.transcriptome.sorted_UMICollapse.log" || fail "stale transcriptome umicollapse log survived rerun"
+# Tool failure clears stale declared outputs and publishes nothing.
+printf 'STALE\n' > "$W/results/star_salmon/S1.umi_dedup.transcriptome.sorted.bam"
+printf 'STALE\n' > "$W/results/star_salmon/umicollapse/transcriptomic_dedup_log/S1.umi_dedup.transcriptome.sorted_UMICollapse.log"
+set +e
+( cd "$W" && PATH="$TMP/bin:$PATH" STUB_JAVA_FAIL=1 bash "$TMP/umi_collapse_tx.sh" ) > "$W/fail.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "failing transcriptome umicollapse stub unexpectedly succeeded"
+grep -F -q 'stub java failure' "$W/fail.log" || fail "transcriptome umicollapse failure not propagated"
+[ ! -e "$W/results/star_salmon/S1.umi_dedup.transcriptome.sorted.bam" ] || fail "failing transcriptome umicollapse left stale BAM"
+[ ! -e "$W/results/star_salmon/umicollapse/transcriptomic_dedup_log/S1.umi_dedup.transcriptome.sorted_UMICollapse.log" ] || fail "failing transcriptome umicollapse left stale log"
 # umi_discard_read=1 fails closed before running umi_tools.
 dry_json "$TMP/umi_discard.json" with_umi=true umi_discard_read=1
 cmd_for "$TMP/umi_discard.json" "fastq_qc::umitools_extract_umis_samples_S1" "$TMP/umi_extract.sh"
-W="$TMP/umi_discard_work"; mkdir -p "$W"
+W="$TMP/umi_discard_work"; mkdir -p "$W/results/read_merging"
+printf 'r1\n' > "$W/results/read_merging/S1_1.merged.fastq.gz"
+printf 'r2\n' > "$W/results/read_merging/S1_2.merged.fastq.gz"
 set +e
 ( cd "$W" && bash "$TMP/umi_extract.sh" ) > "$W/run.log" 2>&1
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "umi_discard_read=1 unexpectedly succeeded"
 grep -F -q 'umi_discard_read=1' "$W/run.log" || fail "umi_discard_read guard message missing"
-echo "  UMI grouping/separator knobs honored (umitools + umicollapse); umi_discard_read fail-closed PASS"
+# Extract argv: default extract-method=string plus explicit non-default
+# --extract-method / --umi-separator pass-through, rerun overwrite, gzip
+# validation, and failure injection.
+dry_json "$TMP/umi_extract_default.json" with_umi=true
+cmd_for "$TMP/umi_extract_default.json" "fastq_qc::umitools_extract_umis_samples_S1" "$TMP/umi_extract_default.sh"
+dry_json "$TMP/umi_extract_knobs.json" with_umi=true \
+    umitools_extract_method=regex umitools_umi_separator=:
+cmd_for "$TMP/umi_extract_knobs.json" "fastq_qc::umitools_extract_umis_samples_S1" "$TMP/umi_extract_knobs.sh"
+for spec in "default:$TMP/umi_extract_default.sh:--extract-method=string" \
+            "knobs:$TMP/umi_extract_knobs.sh:--extract-method=regex"; do
+    label="${spec%%:*}"; rest="${spec#*:}"; script="${rest%%:*}"; expect="${rest#*:}"
+    W="$TMP/umi_extract_${label}_work"
+    mkdir -p "$W/results/read_merging"
+    printf 'r1\n' > "$W/results/read_merging/S1_1.merged.fastq.gz"
+    printf 'r2\n' > "$W/results/read_merging/S1_2.merged.fastq.gz"
+    export STUB_UMI_LOG="$TMP/umi_extract_${label}.log"; : > "$STUB_UMI_LOG"
+    ( cd "$W" && PATH="$TMP/bin:$PATH" bash "$script" ) > "$W/run.log" 2>&1 \
+        || { cat "$W/run.log" >&2; fail "umitools extract $label shell failed"; }
+    grep -F -q -- "$expect" "$STUB_UMI_LOG" || fail "umitools extract $label missing $expect"
+    grep -F -q -- '--bc-pattern NNNNNN' "$STUB_UMI_LOG" || fail "umitools extract $label lost --bc-pattern"
+    gzip -t "$W/results/umitools/S1.umi_extract_1.fastq.gz" || fail "extract $label R1 not valid gzip"
+    gzip -t "$W/results/umitools/S1.umi_extract_2.fastq.gz" || fail "extract $label R2 not valid gzip"
+    test -s "$W/results/umitools/S1.umi_extract.log" || fail "extract $label log missing"
+    if [ "$label" = knobs ]; then
+        grep -F -q -- '--umi-separator=:' "$STUB_UMI_LOG" || fail "umitools extract ignored umi separator"
+    fi
+done
+# Extract rerun clears stale outputs and replaces them.
+W="$TMP/umi_extract_knobs_work"
+printf 'STALE\n' > "$W/results/umitools/S1.umi_extract_1.fastq.gz"
+printf 'STALE\n' > "$W/results/umitools/S1.umi_extract.log"
+( cd "$W" && PATH="$TMP/bin:$PATH" bash "$TMP/umi_extract_knobs.sh" ) > "$W/rerun.log" 2>&1 \
+    || { cat "$W/rerun.log" >&2; fail "umitools extract rerun failed"; }
+! grep -F -q 'STALE' "$W/results/umitools/S1.umi_extract_1.fastq.gz" || fail "extract stale R1 survived rerun"
+! grep -F -q 'STALE' "$W/results/umitools/S1.umi_extract.log" || fail "extract stale log survived rerun"
+gzip -t "$W/results/umitools/S1.umi_extract_1.fastq.gz" || fail "extract rerun R1 not valid gzip"
+# Extract failure: stub produces invalid gzip -> fail closed, no stale publish.
+W="$TMP/umi_extract_fail_work"
+mkdir -p "$W/results/read_merging"
+printf 'r1\n' > "$W/results/read_merging/S1_1.merged.fastq.gz"
+printf 'r2\n' > "$W/results/read_merging/S1_2.merged.fastq.gz"
+python3 - "$TMP/bin/umi_tools" "$TMP/bin/umi_tools_badgzip" <<'PY'
+import pathlib, sys
+t = pathlib.Path(sys.argv[1]).read_text()
+t = t.replace("| gzip -c > \"$out1\"", "> \"$out1\"")
+assert "> \"$out1\"" in t and "gzip -c" not in t.split("extract")[1].split("exit 0")[0]
+pathlib.Path(sys.argv[2]).write_text(t)
+PY
+chmod +x "$TMP/bin/umi_tools_badgzip"
+mkdir -p "$TMP/bin_badgzip"; cp "$TMP/bin/umi_tools_badgzip" "$TMP/bin_badgzip/umi_tools"; chmod +x "$TMP/bin_badgzip/umi_tools"
+set +e
+( cd "$W" && PATH="$TMP/bin_badgzip:$PATH" bash "$TMP/umi_extract_knobs.sh" ) > "$W/fail.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "extract invalid gzip unexpectedly succeeded"
+grep -F -q 'invalid gzip FASTQ' "$W/fail.log" || fail "extract gzip validation message missing"
+[ ! -e "$W/results/umitools/S1.umi_extract_1.fastq.gz" ] || fail "invalid gzip output was published"
+# quickcheck failure injection for all four hardened shells: input BAM failure
+# aborts before running the dedup tool, and deduplicated BAM failure aborts
+# before publishing the declared output (clearing stale declared outputs).
+for spec in \
+    "genome_umitools:$TMP/umi_genome.sh:genome:star_salmon/S1.sorted.bam:star_salmon/S1.markdup.sorted.bam" \
+    "transcriptome_umitools:$TMP/umi_transcriptome.sh:tx:star_salmon/S1.transcriptome.sorted.bam:star_salmon/S1.umi_dedup.transcriptome.sorted.bam" \
+    "genome_umicollapse:$TMP/umi_collapse.sh:genome:star_salmon/S1.sorted.bam:star_salmon/S1.markdup.sorted.bam" \
+    "transcriptome_umicollapse:$TMP/umi_collapse_tx.sh:tx:star_salmon/S1.transcriptome.sorted.bam:star_salmon/S1.umi_dedup.transcriptome.sorted.bam"; do
+    label=${spec%%:*}; rest=${spec#*:}
+    script=${rest%%:*}; rest=${rest#*:}
+    kind=${rest%%:*}; rest=${rest#*:}
+    input_rel=${rest%%:*}; out_rel=${rest#*:}
+    for qc_mode in input output; do
+        W="$TMP/umi_qc_${label}_${qc_mode}"
+        mkdir -p "$W/results/star_salmon" "$W/logs/trim_gate" "$W/logs/mapped_gate"
+        printf '1\n' > "$W/logs/trim_gate/S1.pass"
+        printf '1\n' > "$W/logs/mapped_gate/S1.pass"
+        printf 'bam\n' > "$W/results/$input_rel"
+        if [ "$kind" = genome ]; then
+            printf 'bai\n' > "$W/results/star_salmon/S1.sorted.bam.bai"
+        fi
+        mkdir -p "$(dirname "$W/results/$out_rel")"
+        printf 'STALE\n' > "$W/results/$out_rel"
+        export STUB_UMI_LOG="$W/umi.log"; : > "$STUB_UMI_LOG"
+        export STUB_JAVA_LOG="$W/java.log"; : > "$STUB_JAVA_LOG"
+        set +e
+        ( cd "$W" && PATH="$TMP/bin:$PATH" STUB_SAMTOOLS_FAIL_QC="$qc_mode" \
+            STUB_SAMTOOLS_QC_COUNT="$W/qc.count" bash "$script" ) > "$W/run.log" 2>&1
+        rc=$?
+        set -e
+        [ "$rc" -ne 0 ] || fail "$label $qc_mode quickcheck failure unexpectedly succeeded"
+        if [ "$qc_mode" = input ]; then
+            grep -F -q 'input BAM failed samtools quickcheck' "$W/run.log" \
+                || fail "$label input quickcheck failure message missing"
+            [ ! -s "$STUB_UMI_LOG" ] || fail "$label umi_tools ran despite input quickcheck failure"
+            [ ! -s "$STUB_JAVA_LOG" ] || fail "$label java ran despite input quickcheck failure"
+        else
+            grep -F -q 'deduplicated BAM failed samtools quickcheck' "$W/run.log" \
+                || fail "$label output quickcheck failure message missing"
+        fi
+        [ ! -e "$W/results/$out_rel" ] \
+            || fail "$label $qc_mode quickcheck failure left stale/published BAM"
+        if [ "$kind" = tx ]; then
+            [ ! -e "$W/results/star_salmon/S1.transcriptome.sorted.bam.bai" ] \
+                || fail "$label wrote undeclared BAI beside transcriptome input"
+        fi
+    done
+done
+echo "  UMI grouping/separator knobs honored (umitools + umicollapse, genome + transcriptome); stale-clear rerun/failure for all four shells; extract flags/rerun/failure; quickcheck failure injection all four shells; umi_discard_read fail-closed PASS"
 fi
 
 # ---------------------------------------------------------------------------
@@ -285,10 +549,12 @@ if want_section 4; then
 # ---------------------------------------------------------------------------
 dry_json "$TMP/gtfattrs.json" gtf_group_features=gene_name gtf_extra_attributes=gene_id
 cmd_for "$TMP/gtfattrs.json" "quantification::tx2gene" "$TMP/tx2gene.sh"
-grep -F -q -- '--gene-id gene_name' "$TMP/tx2gene.sh" || fail "gtf_group_features not passed to tx2gene"
-grep -F -q -- '--gene-name gene_id' "$TMP/tx2gene.sh" || fail "gtf_extra_attributes not passed to tx2gene"
+grep -F -q -- '--gene-id "gene_name"' "$TMP/tx2gene.sh" || fail "gtf_group_features not passed to tx2gene"
+grep -F -q -- '--gene-name "gene_id"' "$TMP/tx2gene.sh" || fail "gtf_extra_attributes not passed to tx2gene"
 W="$TMP/tx2gene_work"
-mkdir -p "$W/results/reference" "$W/results/star_salmon/S1" "$TMP/bin_py"
+mkdir -p "$W/results/reference" "$W/results/star_salmon/S1" "$W/logs/trim_gate" "$W/logs/mapped_gate" "$TMP/bin_py"
+printf '1\n' > "$W/logs/trim_gate/S1.pass"
+printf '1\n' > "$W/logs/mapped_gate/S1.pass"
 ln -sfn "$ROOT/scripts" "$W/scripts"
 printf 'chr1\tsrc\ttranscript\t1\t100\t.\t+\t.\tgene_id "G1"; gene_name "GN1"; transcript_id "T1";\n' \
     > "$W/results/reference/gtf.processed.gtf"
@@ -308,7 +574,9 @@ echo "  gtf_group_features / gtf_extra_attributes wired through tx2gene PASS"
 dry_json "$TMP/rsem_tx2gene.json" aligner=star_rsem
 cmd_for "$TMP/rsem_tx2gene.json" "quantification::tx2gene_rsem" "$TMP/tx2gene_rsem.sh"
 W="$TMP/tx2gene_rsem_work"
-mkdir -p "$W/results/reference" "$W/results/star_rsem" "$W/qfirst" "$TMP/bin_py"
+mkdir -p "$W/results/reference" "$W/results/star_rsem" "$W/qfirst" "$W/logs/trim_gate" "$W/logs/mapped_gate" "$TMP/bin_py"
+printf '1\n' > "$W/logs/trim_gate/S1.pass"
+printf '1\n' > "$W/logs/mapped_gate/S1.pass"
 ln -sfn "$ROOT/scripts" "$W/scripts"
 ln -sfn "$(command -v python3)" "$TMP/bin_py/python"
 printf 'chr1\tsrc\ttranscript\t1\t100\t.\t+\t.\tgene_id "G1"; gene_name "GN1"; transcript_id "T1";\n' \
@@ -339,7 +607,8 @@ set +e
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "tx2gene_rsem with missing isoforms.results unexpectedly succeeded"
-grep -F -q 'RSEM isoforms.results missing or empty' "$W/missing.log" || fail "tx2gene_rsem fail-closed message missing"
+grep -F -q 'no sample passed' "$W/missing.log" || fail "tx2gene_rsem fail-closed message missing"
+grep -F -q 'isoforms.results' "$W/missing.log" || fail "tx2gene_rsem fail-closed message does not name isoforms.results"
 [ ! -e "$W/results/star_rsem/rsem.merged.tx2gene.tsv" ] || fail "tx2gene_rsem did not clear stale output on failed input"
 echo "  tx2gene_rsem private scratch + stale cleanup + missing-input fail-closed PASS"
 
@@ -441,6 +710,54 @@ run_custom_mqc 70 "$TMP/mqc_custom_70.log" || { cat "$TMP/mqc_custom_70.log" >&2
 if grep -F -q $'S1\t' "$W/results/multiqc/fail_mapped_samples_mqc.tsv"; then
     fail "HISAT2 fail_mapped row present when above threshold"
 fi
+# Missing/malformed HISAT2 summary fails closed when alignment is expected;
+# skip_alignment=true permits an absent log (no alignment was run).
+for hisat2_case in missing malformed; do
+    W="$TMP/mqc_hisat2_$hisat2_case"
+    mkdir -p "$W/results/hisat2/log" "$W/reads"
+    if [ "$hisat2_case" = malformed ]; then
+        printf 'summary without an alignment rate\n' > "$W/results/hisat2/log/S1.hisat2.summary.log"
+    fi
+    set +e
+    python3 "$ROOT/scripts/multiqc_custom_content.py" \
+        --out-dir "$W/results/multiqc" --aligner hisat2 --samples S1 \
+        --reads-dir "$W/reads" --strandedness unstranded \
+        --min-trimmed-reads 10000 --min-mapped-reads 90 \
+        --stranded-threshold 0.8 --unstranded-threshold 0.1 \
+        --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
+        --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
+        --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
+        --engine-version 0.38.0 --config aligner=hisat2 > "$W/run.log" 2>&1
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "HISAT2 $hisat2_case summary unexpectedly succeeded"
+    if [ "$hisat2_case" = missing ]; then
+        grep -F -q 'missing HISAT2 alignment summary log for S1' "$W/run.log" \
+            || { cat "$W/run.log" >&2; fail "missing HISAT2 summary diagnostic missing"; }
+    else
+        grep -F -q "has no 'Overall alignment rate' line" "$W/run.log" \
+            || { cat "$W/run.log" >&2; fail "malformed HISAT2 summary diagnostic missing"; }
+    fi
+    [ ! -e "$W/results/multiqc/fail_mapped_samples_mqc.tsv" ] \
+        || fail "HISAT2 $hisat2_case summary failure still published fail_mapped table"
+done
+W="$TMP/mqc_hisat2_skip_alignment"
+mkdir -p "$W/results/hisat2/log" "$W/reads"
+python3 "$ROOT/scripts/multiqc_custom_content.py" \
+    --out-dir "$W/results/multiqc" --aligner hisat2 --skip-alignment true --samples S1 \
+    --reads-dir "$W/reads" --strandedness unstranded \
+    --min-trimmed-reads 10000 --min-mapped-reads 90 \
+    --stranded-threshold 0.8 --unstranded-threshold 0.1 \
+    --status-header "$ROOT/assets/multiqc/sample_status_header.txt" \
+    --summary-asset "$ROOT/assets/multiqc/strand_check_summary.yaml" \
+    --composition-asset "$ROOT/assets/multiqc/strand_check_composition.yaml" \
+    --engine-version 0.38.0 --config aligner=hisat2 > "$W/run.log" 2>&1 \
+    || { cat "$W/run.log" >&2; fail "HISAT2 custom content rejected skip_alignment=true without a log"; }
+grep -F -q $'Sample\tHISAT2 overall alignment rate (%)' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" \
+    || fail "HISAT2 skip_alignment header missing"
+if grep -F -q $'S1\t' "$W/results/multiqc/fail_mapped_samples_mqc.tsv"; then
+    fail "HISAT2 skip_alignment unexpectedly produced a sample row"
+fi
 # bowtie2_salmon uses its own aligner_display_name header (README row 24).
 W="$TMP/mqc_bowtie2"
 mkdir -p "$W/results/bowtie2_salmon/log" "$W/reads"
@@ -459,7 +776,7 @@ grep -F -q $'Sample\tBowtie2 overall alignment rate (%)' "$W/results/multiqc/fai
     || fail "bowtie2_salmon fail_mapped header missing aligner display name"
 grep -F -q $'S1\t80.0' "$W/results/multiqc/fail_mapped_samples_mqc.tsv" \
     || fail "bowtie2_salmon fail_mapped row missing"
-echo "  MultiQC custom content HISAT2/Bowtie2 fail_mapped numeric threshold + headers PASS"
+echo "  MultiQC custom content HISAT2/Bowtie2 fail_mapped numeric threshold + headers; HISAT2 missing/malformed fail-closed + skip_alignment branch PASS"
 fi
 
 # ---------------------------------------------------------------------------

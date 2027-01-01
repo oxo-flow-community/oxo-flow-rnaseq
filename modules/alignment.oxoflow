@@ -905,6 +905,101 @@ memory = "72G"
 [rules.environment]
 conda = "envs/bowtie2.yaml"
 
+# min_mapped_reads gate (nf-core/rnaseq 3.28.0
+# workflows/rnaseq/main.nf:414-471): parse the aligner log once per sample and
+# publish a shared marker consumed by alignment-dependent downstream rules
+# (quantification, markdup/UMI dedup, StringTie, BAM QC, bigWig). The three
+# rules are mutually exclusive per config.aligner and emit the same marker
+# path, mirroring how the upstream ch_percent_mapped channel is computed from
+# the active aligner. Pseudo-alignment quantification is intentionally not
+# gated on this marker (upstream uses trimmed reads there).
+[[rules]]
+name = "mapped_read_gate_star"
+description = "Per-sample min_mapped_reads gate marker from STAR Log.final.out (nf-core/rnaseq mapped-read drop filter)"
+input = [
+    "{config.out_dir}/{config.aligner}/log/{sample}.Log.final.out",
+    "logs/trim_gate/{sample}.pass",
+]
+output = ["logs/mapped_gate/{sample}.pass"]
+shell = """
+set -euo pipefail
+mkdir -p logs/mapped_gate
+rm -f {output[0]}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/mapped_read_gate_star.{sample}.XXXXXX")
+cleanup_mapped_read_gate_star() { rm -rf "$SCRATCH"; }
+trap cleanup_mapped_read_gate_star EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -f "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+python scripts/mapped_gate.py --aligner star --alignment-log "{input[0]}" --min-mapped-reads "{config.min_mapped_reads}" --out "$SCRATCH/{sample}.pass"
+[ -s "$SCRATCH/{sample}.pass" ] || { echo "ERROR: mapped_read_gate_star did not produce a marker for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.pass" {output[0]}
+[ -s {output[0]} ] || { echo "ERROR: mapped_read_gate_star did not publish {output[0]}" >&2; exit 1; }
+"""
+when = "(config.aligner == 'star_salmon' || config.aligner == 'star_rsem') && !config.skip_alignment && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+[rules.resources]
+threads = 1
+memory = "2G"
+[rules.environment]
+conda = "envs/python.yaml"
+
+[[rules]]
+name = "mapped_read_gate_hisat2"
+description = "Per-sample min_mapped_reads gate marker from HISAT2 summary (nf-core/rnaseq mapped-read drop filter; missing rate is unfiltered)"
+input = [
+    "{config.out_dir}/{config.aligner}/log/{sample}.hisat2.summary.log",
+    "logs/trim_gate/{sample}.pass",
+]
+output = ["logs/mapped_gate/{sample}.pass"]
+shell = """
+set -euo pipefail
+mkdir -p logs/mapped_gate
+rm -f {output[0]}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/mapped_read_gate_hisat2.{sample}.XXXXXX")
+cleanup_mapped_read_gate_hisat2() { rm -rf "$SCRATCH"; }
+trap cleanup_mapped_read_gate_hisat2 EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -f "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+python scripts/mapped_gate.py --aligner hisat2 --alignment-log "{input[0]}" --min-mapped-reads "{config.min_mapped_reads}" --out "$SCRATCH/{sample}.pass"
+[ -s "$SCRATCH/{sample}.pass" ] || { echo "ERROR: mapped_read_gate_hisat2 did not produce a marker for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.pass" {output[0]}
+[ -s {output[0]} ] || { echo "ERROR: mapped_read_gate_hisat2 did not publish {output[0]}" >&2; exit 1; }
+"""
+when = "(config.aligner == 'hisat2' && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+[rules.resources]
+threads = 1
+memory = "2G"
+[rules.environment]
+conda = "envs/python.yaml"
+
+[[rules]]
+name = "mapped_read_gate_bowtie2"
+description = "Per-sample min_mapped_reads gate marker from Bowtie2 log (nf-core/rnaseq mapped-read drop filter)"
+input = [
+    "{config.out_dir}/{config.aligner}/log/{sample}.bowtie2.log",
+    "logs/trim_gate/{sample}.pass",
+]
+output = ["logs/mapped_gate/{sample}.pass"]
+shell = """
+set -euo pipefail
+mkdir -p logs/mapped_gate
+rm -f {output[0]}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/mapped_read_gate_bowtie2.{sample}.XXXXXX")
+cleanup_mapped_read_gate_bowtie2() { rm -rf "$SCRATCH"; }
+trap cleanup_mapped_read_gate_bowtie2 EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -f "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+python scripts/mapped_gate.py --aligner bowtie2 --alignment-log "{input[0]}" --min-mapped-reads "{config.min_mapped_reads}" --out "$SCRATCH/{sample}.pass"
+[ -s "$SCRATCH/{sample}.pass" ] || { echo "ERROR: mapped_read_gate_bowtie2 did not produce a marker for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.pass" {output[0]}
+[ -s {output[0]} ] || { echo "ERROR: mapped_read_gate_bowtie2 did not publish {output[0]}" >&2; exit 1; }
+"""
+when = "(config.aligner == 'bowtie2_salmon' && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+[rules.resources]
+threads = 1
+memory = "2G"
+[rules.environment]
+conda = "envs/python.yaml"
+
 # SAMTOOLS_SORT (hisat2 side): the FASTQ_ALIGN_HISAT2 subworkflow sorts
 # {sample}.bam with the same BAM_SORT_STATS_SAMTOOLS process. Outputs land on
 # the shared {sample}.sorted.bam path so the existing sorted-side index/stats
@@ -1182,6 +1277,7 @@ description = "Skip Picard MarkDuplicates: expose the sorted BAM and index at th
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.sorted.bam",
     "{config.out_dir}/{config.aligner}/{sample}.sorted.bam.bai",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = [
@@ -1190,6 +1286,8 @@ output = [
 ]
 shell = """
 set -euo pipefail
+[ -f "{input[2]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 SORTED=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
 SORTED_BAI=$(cd "$(dirname {input[1]})" && pwd)/$(basename {input[1]})
 [ -s "$SORTED" ] && [ -s "$SORTED_BAI" ] || { echo "ERROR: sorted BAM/index missing for skip_markduplicates sample {sample}" >&2; exit 1; }
@@ -1197,7 +1295,7 @@ ln -sfn "$SORTED" {output[0]}
 ln -sfn "$SORTED_BAI" {output[1]}
 [ -s {output[0]} ] && [ -s {output[1]} ] || { echo "ERROR: markdup passthrough link missing for {sample}" >&2; exit 1; }
 """
-when = "(config.skip_markduplicates && !config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(config.skip_markduplicates && !config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "1G"
@@ -1215,6 +1313,7 @@ description = "Mark duplicates with Picard (nf-core PICARD_MARKDUPLICATES, -Xmx 
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.sorted.bam",
     "{config.out_dir}/reference/genome.fa",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = [
@@ -1223,6 +1322,7 @@ output = [
 ]
 shell = """
 set -euo pipefail
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_markduplicates.{sample}.XXXXXX")
 cleanup_picard_markduplicates() { rm -rf "$SCRATCH"; }
 trap cleanup_picard_markduplicates EXIT
@@ -1249,7 +1349,7 @@ mv "$SCRATCH/{sample}.markdup.sorted.bam" "{output[0]}"
 mv "$SCRATCH/{sample}.markdup.sorted.metrics.txt" "{output[1]}"
 [ -s "{output[0]}" ] && [ -s "{output[1]}" ] || { echo "ERROR: Picard outputs not published for {sample}" >&2; exit 1; }
 """
-when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -1262,10 +1362,11 @@ conda = "envs/picard.yaml"
 [[rules]]
 name = "samtools_index_markdup"
 description = "Index markdup BAM (nf-core SAMTOOLS_INDEX)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/trim_gate/{sample}.pass"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/mapped_gate/{sample}.pass", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam.bai"]
 shell = """
 set -euo pipefail
+[ -f "{input[2]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[2]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_index_markdup.{sample}.XXXXXX")
 cleanup_samtools_index_markdup() { rm -rf "$SCRATCH"; }
 trap cleanup_samtools_index_markdup EXIT
@@ -1285,7 +1386,7 @@ samtools index -@ 2 -o "$SCRATCH/index.bai" "{input[0]}"
 mv "$SCRATCH/index.bai" "{output[0]}"
 [ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
-when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1298,11 +1399,13 @@ description = "samtools stats on markdup BAM (nf-core SAMTOOLS_STATS, prefix <id
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam",
     "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam.bai",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.markdup.sorted.bam.stats"]
 shell = """
 set -euo pipefail
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_stats_markdup.{sample}.XXXXXX")
 cleanup_samtools_stats_markdup() { rm -rf "$SCRATCH"; }
 trap cleanup_samtools_stats_markdup EXIT
@@ -1325,7 +1428,7 @@ samtools stats --threads 1 --reference "$REF_ABS" "{input[0]}" > "$SCRATCH/{samp
 mv "$SCRATCH/{sample}.stats" "{output[0]}"
 [ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
-when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -1338,11 +1441,13 @@ description = "samtools flagstat on markdup BAM (nf-core SAMTOOLS_FLAGSTAT, pref
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam",
     "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam.bai",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.markdup.sorted.bam.flagstat"]
 shell = """
 set -euo pipefail
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_flagstat_markdup.{sample}.XXXXXX")
 cleanup_samtools_flagstat_markdup() { rm -rf "$SCRATCH"; }
 trap cleanup_samtools_flagstat_markdup EXIT
@@ -1363,7 +1468,7 @@ samtools flagstat --threads 1 "{input[0]}" > "$SCRATCH/{sample}.flagstat"
 mv "$SCRATCH/{sample}.flagstat" "{output[0]}"
 [ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
-when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -1376,11 +1481,13 @@ description = "samtools idxstats on markdup BAM (nf-core SAMTOOLS_IDXSTATS, pref
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam",
     "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam.bai",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.markdup.sorted.bam.idxstats"]
 shell = """
 set -euo pipefail
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_idxstats_markdup.{sample}.XXXXXX")
 cleanup_samtools_idxstats_markdup() { rm -rf "$SCRATCH"; }
 trap cleanup_samtools_idxstats_markdup EXIT
@@ -1401,7 +1508,7 @@ samtools idxstats --threads 0 "{input[0]}" > "$SCRATCH/{sample}.idxstats"
 mv "$SCRATCH/{sample}.idxstats" "{output[0]}"
 [ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
-when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(!config.skip_markduplicates && !config.with_umi) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -1433,11 +1540,13 @@ description = "Filter to primary alignments before UMI-tools dedup (nf-core SAMT
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.sorted.bam",
     "{config.out_dir}/{config.aligner}/{sample}.sorted.bam.bai",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/{config.aligner}/{sample}.primary.bam"]
 shell = """
 set -euo pipefail
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_view_primary.{sample}.XXXXXX")
 cleanup_samtools_view_primary() { rm -rf "$SCRATCH"; }
 trap cleanup_samtools_view_primary EXIT
@@ -1458,7 +1567,7 @@ samtools view --threads 1 -F 0x900 -b -o "$SCRATCH/{sample}.primary.bam" "{input
 mv "$SCRATCH/{sample}.primary.bam" "{output[0]}"
 [ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
-when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1468,10 +1577,11 @@ conda = "envs/samtools.yaml"
 [[rules]]
 name = "samtools_index_primary"
 description = "Index primary-filtered BAM (nf-core SAMTOOLS_INDEX_PRIMARY)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.primary.bam", "logs/trim_gate/{sample}.pass"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.primary.bam", "logs/mapped_gate/{sample}.pass", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.primary.bam.bai"]
 shell = """
 set -euo pipefail
+[ -f "{input[2]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[2]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_index_primary.{sample}.XXXXXX")
 cleanup_samtools_index_primary() { rm -rf "$SCRATCH"; }
 trap cleanup_samtools_index_primary EXIT
@@ -1491,7 +1601,7 @@ samtools index -@ 2 -o "$SCRATCH/index.bai" "{input[0]}"
 mv "$SCRATCH/index.bai" "{output[0]}"
 [ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
-when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1504,6 +1614,7 @@ description = "UMI-tools dedup of the genome BAM (nf-core UMITOOLS_DEDUP, prefix
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.sorted.bam",
     "{config.out_dir}/{config.aligner}/{sample}.sorted.bam.bai",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = [
@@ -1512,9 +1623,24 @@ output = [
 ]
 shell = """
 set -euo pipefail
-# Per-sample scratch: matplotlib config and umi_tools temp files must not share cwd
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome.{sample}.XXXXXX")
-trap 'rm -rf "$SCRATCH"' EXIT
+cleanup_umitools_genome() { rm -rf "$SCRATCH"; }
+trap cleanup_umitools_genome EXIT
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam")"
+clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log"
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 case "{config.umitools_grouping_method}" in
     unique|percentile|cluster|adjacency|directional) ;;
     *) echo "ERROR: unsupported umitools_grouping_method: {config.umitools_grouping_method}" >&2; exit 1 ;;
@@ -1522,24 +1648,32 @@ esac
 UMI_SEP_FLAG=""
 if [ -n "{config.umitools_umi_separator}" ]; then UMI_SEP_FLAG="--umi-separator={config.umitools_umi_separator}"; fi
 UMI_METHOD="{config.umitools_grouping_method}"
-MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I {input[0]} -S {sample}.markdup.sorted.bam -L {sample}.umi_dedup.sorted.log --paired --unpaired-reads=discard --chimeric-pairs=discard --method="$UMI_METHOD" $UMI_SEP_FLAG --random-seed=100
-mkdir -p {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log
-mv {sample}.markdup.sorted.bam {config.out_dir}/{config.aligner}/
-mv {sample}.umi_dedup.sorted.log {config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/
+BAM_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+BAI_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+ln -s "$BAI_ABS" "$SCRATCH/input.bam.bai"
+ln -s "$BAM_ABS" "$SCRATCH/input.bam"
+samtools quickcheck "$SCRATCH/input.bam" || { echo "ERROR: input BAM failed samtools quickcheck for {sample}" >&2; exit 1; }
+( cd "$SCRATCH" && MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I "$SCRATCH/input.bam" -S "{sample}.markdup.sorted.bam" -L "{sample}.umi_dedup.sorted.log" --paired --unpaired-reads=discard --chimeric-pairs=discard --method="$UMI_METHOD" $UMI_SEP_FLAG --random-seed=100 )
+[ -s "$SCRATCH/{sample}.markdup.sorted.bam" ] || { echo "ERROR: umi_tools produced no BAM for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.umi_dedup.sorted.log" ] || { echo "ERROR: umi_tools produced no log for {sample}" >&2; exit 1; }
+samtools quickcheck "$SCRATCH/{sample}.markdup.sorted.bam" || { echo "ERROR: deduplicated BAM failed samtools quickcheck for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.markdup.sorted.bam" "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mv "$SCRATCH/{sample}.umi_dedup.sorted.log" "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log"
+[ -s "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam" ] && [ -s "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log" ] || { echo "ERROR: UMI dedup outputs not published for {sample}" >&2; exit 1; }
 """
-when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && !config.umitools_dedup_primary_only && !config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && !config.umitools_dedup_primary_only && !config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
 [rules.environment]
 conda = "envs/umitools.yaml"
-
 [[rules]]
 name = "bam_dedup_genome_umitools_primary"
 description = "UMI-tools dedup of the primary-filtered genome BAM (nf-core SAMTOOLS_VIEW_PRIMARY + UMITOOLS_DEDUP)"
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.primary.bam",
     "{config.out_dir}/{config.aligner}/{sample}.primary.bam.bai",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = [
@@ -1548,6 +1682,7 @@ output = [
 ]
 shell = """
 set -euo pipefail
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome_primary.{sample}.XXXXXX")
 cleanup_umitools_genome_primary() { rm -rf "$SCRATCH"; }
 trap cleanup_umitools_genome_primary EXIT
@@ -1569,10 +1704,8 @@ UMI_SEP_FLAG=""
 if [ -n "{config.umitools_umi_separator}" ]; then UMI_SEP_FLAG="--umi-separator={config.umitools_umi_separator}"; fi
 UMI_METHOD="{config.umitools_grouping_method}"
 BAM_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
-if [ "bai" = "bai" ]; then
-    BAI_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
-    ln -s "$BAI_ABS" "$SCRATCH/input.bam.bai"
-fi
+BAI_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+ln -s "$BAI_ABS" "$SCRATCH/input.bam.bai"
 ln -s "$BAM_ABS" "$SCRATCH/input.bam"
 mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam")"
 clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
@@ -1585,7 +1718,7 @@ mv "$SCRATCH/{sample}.markdup.sorted.bam" "{config.out_dir}/{config.aligner}/{sa
 mv "$SCRATCH/{sample}.umi_dedup.sorted.log" "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log"
 [ -s "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam" ] && [ -s "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log" ] || { echo "ERROR: UMI dedup outputs not published for {sample}" >&2; exit 1; }
 """
-when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only && !config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only && !config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -1598,6 +1731,7 @@ description = "UMI-tools dedup with --output-stats TSVs (nf-core UMITOOLS_DEDUP 
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.sorted.bam",
     "{config.out_dir}/{config.aligner}/{sample}.sorted.bam.bai",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = [
@@ -1609,6 +1743,7 @@ output = [
 ]
 shell = """
 set -euo pipefail
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome_stats.{sample}.XXXXXX")
 cleanup_umitools_genome_stats() { rm -rf "$SCRATCH"; }
 trap cleanup_umitools_genome_stats EXIT
@@ -1630,10 +1765,8 @@ UMI_SEP_FLAG=""
 if [ -n "{config.umitools_umi_separator}" ]; then UMI_SEP_FLAG="--umi-separator={config.umitools_umi_separator}"; fi
 UMI_METHOD="{config.umitools_grouping_method}"
 BAM_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
-if [ "bai" = "bai" ]; then
-    BAI_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
-    ln -s "$BAI_ABS" "$SCRATCH/input.bam.bai"
-fi
+BAI_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+ln -s "$BAI_ABS" "$SCRATCH/input.bam.bai"
 ln -s "$BAM_ABS" "$SCRATCH/input.bam"
 mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam")"
 clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
@@ -1658,7 +1791,7 @@ mv "$SCRATCH/{sample}.umi_dedup.sorted_per_umi.tsv" "{config.out_dir}/{config.al
 mv "$SCRATCH/{sample}.umi_dedup.sorted_per_position.tsv" "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_position.tsv"
 [ -s "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam" ] && [ -s "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log" ] || { echo "ERROR: UMI dedup outputs not published for {sample}" >&2; exit 1; }
 """
-when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && !config.umitools_dedup_primary_only && config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && !config.umitools_dedup_primary_only && config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -1671,6 +1804,7 @@ description = "UMI-tools dedup with --output-stats TSVs on primary-filtered BAM 
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.primary.bam",
     "{config.out_dir}/{config.aligner}/{sample}.primary.bam.bai",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = [
@@ -1682,6 +1816,7 @@ output = [
 ]
 shell = """
 set -euo pipefail
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome_primary_stats.{sample}.XXXXXX")
 cleanup_umitools_genome_primary_stats() { rm -rf "$SCRATCH"; }
 trap cleanup_umitools_genome_primary_stats EXIT
@@ -1703,10 +1838,8 @@ UMI_SEP_FLAG=""
 if [ -n "{config.umitools_umi_separator}" ]; then UMI_SEP_FLAG="--umi-separator={config.umitools_umi_separator}"; fi
 UMI_METHOD="{config.umitools_grouping_method}"
 BAM_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
-if [ "bai" = "bai" ]; then
-    BAI_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
-    ln -s "$BAI_ABS" "$SCRATCH/input.bam.bai"
-fi
+BAI_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+ln -s "$BAI_ABS" "$SCRATCH/input.bam.bai"
 ln -s "$BAM_ABS" "$SCRATCH/input.bam"
 mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam")"
 clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
@@ -1731,7 +1864,7 @@ mv "$SCRATCH/{sample}.umi_dedup.sorted_per_umi.tsv" "{config.out_dir}/{config.al
 mv "$SCRATCH/{sample}.umi_dedup.sorted_per_position.tsv" "{config.out_dir}/{config.aligner}/umitools/{sample}.umi_dedup.sorted_per_position.tsv"
 [ -s "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam" ] && [ -s "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log" ] || { echo "ERROR: UMI dedup outputs not published for {sample}" >&2; exit 1; }
 """
-when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only && config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umitools' && config.umitools_dedup_primary_only && config.umitools_dedup_stats) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 6
 memory = "36G"
@@ -1744,6 +1877,7 @@ description = "UMI dedup with umicollapse in bam mode (nf-core UMICOLLAPSE, pref
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.sorted.bam",
     "{config.out_dir}/{config.aligner}/{sample}.sorted.bam.bai",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = [
@@ -1752,6 +1886,24 @@ output = [
 ]
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umicollapse_genome.{sample}.XXXXXX")
+cleanup_umicollapse_genome() { rm -rf "$SCRATCH"; }
+trap cleanup_umicollapse_genome EXIT
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam")"
+clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log/{sample}.umi_dedup.sorted_UMICollapse.log")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log/{sample}.umi_dedup.sorted_UMICollapse.log"
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 # Locate the jar dynamically beside the conda wrapper (upstream UMICOLLAPSE
 # find idiom), so a solver-selected build (_0/_1/_2/...) works without
 # hardcoding a single build directory.
@@ -1768,28 +1920,33 @@ case "{config.umitools_grouping_method}" in
 esac
 UMI_SEP_FLAG=""
 if [ -n "{config.umitools_umi_separator}" ]; then UMI_SEP_FLAG="--umi-sep={config.umitools_umi_separator}"; fi
-java -Xmx${XMX}M -Xss999M -jar $UMICOLLAPSE_JAR bam -i {input[0]} -o {sample}.markdup.sorted.bam --two-pass --paired --remove-unpaired --remove-chimeric --algo "$ALGO" $UMI_SEP_FLAG | tee {sample}.umi_dedup.sorted_UMICollapse.log
-mkdir -p {config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log
-mv {sample}.markdup.sorted.bam {config.out_dir}/{config.aligner}/
-mv {sample}.umi_dedup.sorted_UMICollapse.log {config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log/
+BAM_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+BAI_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+ln -s "$BAI_ABS" "$SCRATCH/input.bam.bai"
+ln -s "$BAM_ABS" "$SCRATCH/input.bam"
+samtools quickcheck "$SCRATCH/input.bam" || { echo "ERROR: input BAM failed samtools quickcheck for {sample}" >&2; exit 1; }
+( cd "$SCRATCH" && java -Xmx${XMX}M -Xss999M -jar "$UMICOLLAPSE_JAR" bam -i "$SCRATCH/input.bam" -o "{sample}.markdup.sorted.bam" --two-pass --paired --remove-unpaired --remove-chimeric --algo "$ALGO" $UMI_SEP_FLAG | tee "{sample}.umi_dedup.sorted_UMICollapse.log" )
+[ -s "$SCRATCH/{sample}.markdup.sorted.bam" ] || { echo "ERROR: umicollapse produced no BAM for {sample}" >&2; exit 1; }
+[ -s "$SCRATCH/{sample}.umi_dedup.sorted_UMICollapse.log" ] || { echo "ERROR: umicollapse produced no log for {sample}" >&2; exit 1; }
+samtools quickcheck "$SCRATCH/{sample}.markdup.sorted.bam" || { echo "ERROR: deduplicated BAM failed samtools quickcheck for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.markdup.sorted.bam" "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mv "$SCRATCH/{sample}.umi_dedup.sorted_UMICollapse.log" "{config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log/{sample}.umi_dedup.sorted_UMICollapse.log"
+[ -s "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam" ] && [ -s "{config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log/{sample}.umi_dedup.sorted_UMICollapse.log" ] || { echo "ERROR: UMICollapse outputs not published for {sample}" >&2; exit 1; }
 """
-when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umicollapse') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(config.with_umi && !config.skip_alignment && config.umi_dedup_tool == 'umicollapse') && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 12
 memory = "200G"
 [rules.environment]
 conda = "envs/umicollapse.yaml"
-
-# Dedup-side index + stats: the deduped BAM occupies the shared
-# markdup.sorted.bam path; the index rule mirrors the markdup-side one and
-# the stats rules keep the upstream <id>.umi_dedup.sorted.bam prefixes.
 [[rules]]
 name = "samtools_index_dedup"
 description = "Index UMI-deduped BAM (nf-core SAMTOOLS_INDEX in BAM_DEDUP_STATS_SAMTOOLS_UMITOOLS/UMICOLLAPSE)"
-input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/trim_gate/{sample}.pass"]
+input = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam", "logs/mapped_gate/{sample}.pass", "logs/trim_gate/{sample}.pass"]
 output = ["{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam.bai"]
 shell = """
 set -euo pipefail
+[ -f "{input[2]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[2]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_index_dedup.{sample}.XXXXXX")
 cleanup_samtools_index_dedup() { rm -rf "$SCRATCH"; }
 trap cleanup_samtools_index_dedup EXIT
@@ -1809,7 +1966,7 @@ samtools index -@ 2 -o "$SCRATCH/index.bai" "{input[0]}"
 mv "$SCRATCH/index.bai" "{output[0]}"
 [ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
-when = "(config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 2
 memory = "12G"
@@ -1822,11 +1979,13 @@ description = "samtools stats on UMI-deduped BAM (nf-core SAMTOOLS_STATS, prefix
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam",
     "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam.bai",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.umi_dedup.sorted.bam.stats"]
 shell = """
 set -euo pipefail
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_stats_dedup.{sample}.XXXXXX")
 cleanup_samtools_stats_dedup() { rm -rf "$SCRATCH"; }
 trap cleanup_samtools_stats_dedup EXIT
@@ -1849,7 +2008,7 @@ samtools stats --threads 1 --reference "$REF_ABS" "{input[0]}" > "$SCRATCH/{samp
 mv "$SCRATCH/{sample}.stats" "{output[0]}"
 [ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
-when = "(config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -1862,11 +2021,13 @@ description = "samtools flagstat on UMI-deduped BAM (nf-core SAMTOOLS_FLAGSTAT, 
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam",
     "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam.bai",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.umi_dedup.sorted.bam.flagstat"]
 shell = """
 set -euo pipefail
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_flagstat_dedup.{sample}.XXXXXX")
 cleanup_samtools_flagstat_dedup() { rm -rf "$SCRATCH"; }
 trap cleanup_samtools_flagstat_dedup EXIT
@@ -1887,7 +2048,7 @@ samtools flagstat --threads 1 "{input[0]}" > "$SCRATCH/{sample}.flagstat"
 mv "$SCRATCH/{sample}.flagstat" "{output[0]}"
 [ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
-when = "(config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"
@@ -1900,11 +2061,13 @@ description = "samtools idxstats on UMI-deduped BAM (nf-core SAMTOOLS_IDXSTATS, 
 input = [
     "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam",
     "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam.bai",
+    "logs/mapped_gate/{sample}.pass",
     "logs/trim_gate/{sample}.pass",
 ]
 output = ["{config.out_dir}/{config.aligner}/samtools_stats/{sample}.umi_dedup.sorted.bam.idxstats"]
 shell = """
 set -euo pipefail
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/samtools_idxstats_dedup.{sample}.XXXXXX")
 cleanup_samtools_idxstats_dedup() { rm -rf "$SCRATCH"; }
 trap cleanup_samtools_idxstats_dedup EXIT
@@ -1925,7 +2088,7 @@ samtools idxstats --threads 0 "{input[0]}" > "$SCRATCH/{sample}.idxstats"
 mv "$SCRATCH/{sample}.idxstats" "{output[0]}"
 [ -s "{output[0]}" ] || { echo "ERROR: published output missing: {output[0]}" >&2; exit 1; }
 """
-when = "(config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1)"
+when = "(config.with_umi && !config.skip_alignment) && (regex_extract('logs/trim_gate/{sample}.pass', '([01])', 1) == 1) && (regex_extract('logs/mapped_gate/{sample}.pass', '([01])', 1) == 1)"
 [rules.resources]
 threads = 1
 memory = "6G"

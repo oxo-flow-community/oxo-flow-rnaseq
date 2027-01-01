@@ -27,6 +27,7 @@ SKIP_DESEQ2_QC=false
 SKIP_QUANTIFICATION_MERGE=false
 SKIP_PSEUDO_ALIGNMENT=false
 SKIP_MARKDUPLICATES=false
+CONTAMINANT_SCREENING=""
 SAMPLES=""
 
 die() { echo "ERROR [stage_multiqc]: $*" >&2; exit 1; }
@@ -49,6 +50,7 @@ while [ "$#" -gt 0 ]; do
         --skip-quantification-merge) SKIP_QUANTIFICATION_MERGE="$2"; shift 2 ;;
         --skip-pseudo-alignment) SKIP_PSEUDO_ALIGNMENT="$2"; shift 2 ;;
         --skip-markduplicates) SKIP_MARKDUPLICATES="$2"; shift 2 ;;
+        --contaminant-screening) CONTAMINANT_SCREENING="$2"; shift 2 ;;
         --samples) SAMPLES="$2"; shift 2 ;;
         --) shift; break ;;
         *) die "unknown argument: $1" ;;
@@ -85,6 +87,21 @@ sample_dropped() {
     [ "$value" = "0" ]
 }
 
+# Per-sample min_mapped_reads drop markers (written by mapped_read_gate_*:
+# logs/mapped_gate/<sample>.pass = 1 pass / 0 dropped from the alignment-
+# dependent branches, upstream workflows/rnaseq/main.nf:414-471). Pre-filter
+# contributors (read/trim QC, aligner logs, sorted-BAM stats, contaminant
+# screening, pseudo-alignment from trimmed reads) are still staged; every
+# post-filter contributor is skipped even if stale files linger.
+sample_mapped_dropped() {
+    local s="$1"
+    local marker="logs/mapped_gate/$s.pass"
+    local value=""
+    [ -f "$marker" ] || return 1
+    IFS= read -r value < "$marker" || true
+    [ "$value" = "0" ]
+}
+
 path_sample() {
     local rel="$1" base="${1##*/}" s best="" bestlen=0 match
     # Empty SAMPLE_ARR cannot be expanded under `set -u` on bash 3.2; with no
@@ -110,6 +127,31 @@ is_pretrim_contributor() {
         fastqc/raw/*|fastqc/trim/*|trimgalore/*|fq_lint/raw/*) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+# Contributors produced upstream BEFORE the min_mapped_reads filter (upstream
+# main.nf:414-471 filters genome_bam/transcriptome_bam after alignment; the
+# aligner logs, pre-filter sorted-BAM stats, read/trim QC, contaminant
+# screening on trimmed reads and pseudo-alignment from trimmed reads are not
+# filtered).
+is_pre_mapped_contributor() {
+    case "$1" in
+        fastqc/raw/*|fastqc/trim/*|trimgalore/*|fq_lint/*) return 0 ;;
+        contaminant_screening/*) return 0 ;;
+        */log/*.Log.final.out|*/log/*.bowtie2.log|*/log/*.hisat2.summary.log) return 0 ;;
+        */samtools_stats/*)
+            case "${1##*/}" in
+                *.markdup.sorted.bam.*|*.umi_dedup.sorted.bam.*) return 1 ;;
+                *.sorted.bam.stats|*.sorted.bam.flagstat|*.sorted.bam.idxstats) return 0 ;;
+            esac
+            ;;
+    esac
+    if [ -n "$PSEUDO_ALIGNER" ]; then
+        case "$1" in
+            "$PSEUDO_ALIGNER"/*/quant.sf|"$PSEUDO_ALIGNER"/*/kallisto_quant.log) return 0 ;;
+        esac
+    fi
+    return 1
 }
 
 # DESeq2 QC writes a status marker next to its tables. `ok` is a computed
@@ -207,6 +249,14 @@ classify() {
             fi
             return 0
             ;;
+        "$ALIGNER"/log/*.hisat2.summary.log)
+            if [ "$ALIGNER" = "hisat2" ] && [ "$SKIP_ALIGNMENT" != "true" ]; then
+                REQUIRED=1; REASON="HISAT2 alignment summary log"
+            else
+                REQUIRED=0; REASON="HISAT2 alignment summary log not produced for aligner=$ALIGNER"
+            fi
+            return 0
+            ;;
         "$ALIGNER"/*/quant.sf)
             if { [ "$ALIGNER" = "star_salmon" ] || [ "$ALIGNER" = "bowtie2_salmon" ]; } && [ "$SKIP_ALIGNMENT" != "true" ]; then
                 REQUIRED=1; REASON="Salmon alignment-mode quant.sf"
@@ -234,6 +284,41 @@ classify() {
                 REQUIRED=1; REASON="alignment DESeq2 QC table"
             else
                 REQUIRED=0; REASON="alignment DESeq2 QC table inactive/not applicable (or skipped for degenerate input)"
+            fi
+            return 0
+            ;;
+    esac
+
+    # Contaminant-screening MultiQC channels (upstream main.nf:756,764,783-785):
+    # only the active mode contributes, and only when QC is enabled; the port
+    # rules additionally require the trim gate, so trim-dropped samples are
+    # skipped by the trim-gate check above before reaching this classification.
+    case "$rel" in
+        contaminant_screening/kraken2/*)
+            if [ "$CONTAMINANT_SCREENING" = "kraken2" ] && [ "$SKIP_QC" != "true" ]; then
+                REQUIRED=1; REASON="Kraken2 report (contaminant_screening=kraken2)"
+            else
+                REQUIRED=0; REASON="Kraken2 MultiQC channel inactive (contaminant_screening=$CONTAMINANT_SCREENING, skip_qc=$SKIP_QC; upstream mixes KRAKEN2 report only for mode kraken2)"
+            fi
+            return 0
+            ;;
+        contaminant_screening/bracken/*.tsv)
+            REQUIRED=0; REASON="Bracken abundance .tsv is not a MultiQC channel (upstream main.nf:764 mixes BRACKEN.out.txt, the kraken-style .kraken2.report_bracken.txt)"
+            return 0
+            ;;
+        contaminant_screening/bracken/*)
+            if [ "$CONTAMINANT_SCREENING" = "kraken2_bracken" ] && [ "$SKIP_QC" != "true" ]; then
+                REQUIRED=1; REASON="Bracken kraken-style report (BRACKEN.out.txt, contaminant_screening=kraken2_bracken)"
+            else
+                REQUIRED=0; REASON="Bracken MultiQC channel inactive (contaminant_screening=$CONTAMINANT_SCREENING, skip_qc=$SKIP_QC; upstream mixes BRACKEN.out.txt only for mode kraken2_bracken)"
+            fi
+            return 0
+            ;;
+        contaminant_screening/sylph/*)
+            if [ "$CONTAMINANT_SCREENING" = "sylph" ] && [ "$SKIP_QC" != "true" ]; then
+                REQUIRED=1; REASON="Sylph-tax taxprof output (contaminant_screening=sylph)"
+            else
+                REQUIRED=0; REASON="Sylph-tax MultiQC channel inactive (contaminant_screening=$CONTAMINANT_SCREENING, skip_qc=$SKIP_QC; upstream mixes SYLPHTAX_TAXPROF.out.taxprof_output only for mode sylph)"
             fi
             return 0
             ;;
@@ -351,6 +436,12 @@ for f in "$@"; do
     if [ -n "$sample_id" ] && sample_dropped "$sample_id" \
         && ! is_pretrim_contributor "$rel"; then
         warn "skipping contributor for sample $sample_id dropped by min_trimmed_reads: $f"
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+    if [ -n "$sample_id" ] && sample_mapped_dropped "$sample_id" \
+        && ! is_pre_mapped_contributor "$rel"; then
+        warn "skipping contributor for sample $sample_id dropped by min_mapped_reads: $f"
         SKIPPED=$((SKIPPED + 1))
         continue
     fi

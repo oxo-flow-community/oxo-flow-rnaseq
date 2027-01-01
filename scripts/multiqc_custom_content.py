@@ -533,6 +533,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--aligner", default="star_salmon", help="aligner subdir under out_dir (upstream: params.aligner)")
+    parser.add_argument("--skip-alignment", default="false",
+                        help="pipeline skip_alignment value ('true' means no aligner logs are expected)")
     parser.add_argument("--samples", required=True, help="comma-joined sample ids")
     parser.add_argument("--reads-dir", required=True)
     parser.add_argument("--strandedness", required=True, help="pipeline-level strandedness (forward, reverse, unstranded or auto)")
@@ -635,6 +637,13 @@ def main():
             # display name below, matching upstream 3.28.
             log = os.path.join(os.path.dirname(args.out_dir), args.aligner, "log", f"{sid}.bowtie2.log")
         if not os.path.exists(log):
+            # HISAT2's fail_mapped row is only meaningful with its summary log.
+            # Missing it must fail closed (like stage_multiqc.sh's required
+            # contributor check), not silently drop the row from the table.
+            if args.aligner == "hisat2" and args.skip_alignment != "true":
+                raise SystemExit(
+                    f"ERROR: missing HISAT2 alignment summary log for {sid}: {hisat2_log}"
+                )
             continue
         percent = None
         for line in open(log):
@@ -645,6 +654,10 @@ def main():
                 m = HISAT2_OVERALL_ALIGNMENT_RE.search(line)
             if m:
                 percent = float(m.group(1))
+        if percent is None and args.aligner == "hisat2" and not star_log and args.skip_alignment != "true":
+            raise SystemExit(
+                f"ERROR: HISAT2 alignment summary log for {sid} has no 'Overall alignment rate' line: {log}"
+            )
         if percent is not None and percent < args.min_mapped_reads:
             mapped_rows.append(f"{sid}\t{percent}\n")
     with open(args.status_header) as f:
