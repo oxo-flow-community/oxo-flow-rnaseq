@@ -618,10 +618,14 @@ def hisat2_engine_checks(tmp):
     A targeted multiqc_custom_content closure must pull the HISAT2 alignment
     chain (hisat2_index -> hisat2_align -> summary log) through the rule's
     expand_inputs, and the resulting fail_mapped table must contain the real
-    HISAT2 summary row rather than silently omitting it.
+    HISAT2 summary row rather than silently omitting it. A skip_alignment=true
+    closure must skip the alignment chain, pass --skip-alignment true through
+    to the script, and publish the header-only fail_mapped table.
     """
     base = pathlib.Path(tmp) / "hisat2_engine"
+    base_skip = pathlib.Path(tmp) / "hisat2_skip_alignment"
     base.mkdir(parents=True, exist_ok=True)
+    base_skip.mkdir(parents=True, exist_ok=True)
     sandbox, bin_dir = make_sandbox(base)
     env = dict(os.environ)
     env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
@@ -673,19 +677,79 @@ def hisat2_engine_checks(tmp):
         check(proc.returncode == 0,
               "HISAT2 skip_qc target engine run failed: %s\n%s"
               % (proc.returncode, proc.stderr[-3000:]))
-        if proc.returncode != 0:
-            return
-        summary = sandbox / "results/hisat2/log/S1.hisat2.summary.log"
-        check(summary.is_file() and "Overall alignment rate: 2.00%" in summary.read_text(),
-              "HISAT2 alignment summary not produced by the targeted engine run")
-        mapped = (sandbox / "results/multiqc/fail_mapped_samples_mqc.tsv").read_text()
-        check("Sample\tHISAT2 overall alignment rate (%)" in mapped,
-              "HISAT2 fail_mapped header missing from engine output: %r" % mapped)
-        check("S1\t2.0" in mapped.splitlines(),
-              "HISAT2 fail_mapped row missing from engine output: %r" % mapped)
+        if proc.returncode == 0:
+            summary = sandbox / "results/hisat2/log/S1.hisat2.summary.log"
+            check(summary.is_file() and "Overall alignment rate: 2.00%" in summary.read_text(),
+                  "HISAT2 alignment summary not produced by the targeted engine run")
+            mapped = (sandbox / "results/multiqc/fail_mapped_samples_mqc.tsv").read_text()
+            check("Sample\tHISAT2 overall alignment rate (%)" in mapped,
+                  "HISAT2 fail_mapped header missing from engine output: %r" % mapped)
+            check("S1\t2.0" in mapped.splitlines(),
+                  "HISAT2 fail_mapped row missing from engine output: %r" % mapped)
+
+        # skip_alignment=true: no alignment chain/log is expected, so the
+        # script must receive --skip-alignment true (otherwise a missing
+        # HISAT2 summary would fail closed) and emit a header-only table.
+        sandbox_skip, bin_dir_skip = make_sandbox(base_skip)
+        env_skip = dict(os.environ)
+        env_skip["PATH"] = str(bin_dir_skip) + os.pathsep + env_skip.get("PATH", "")
+        dry_skip_cmd = [
+            OXO, "dry-run", "--json", "--target", "multiqc_custom_content",
+            "main.oxoflow", "--samples", "S1",
+            "aligner=hisat2", "skip_alignment=true", "skip_qc=true",
+            "min_trimmed_reads=1000",
+        ]
+        dry_skip = subprocess.run(dry_skip_cmd, cwd=sandbox_skip, env=env_skip,
+                                  capture_output=True, text=True, timeout=300)
+        check(dry_skip.returncode == 0,
+              "HISAT2 skip_alignment target dry-run failed: %s\n%s"
+              % (dry_skip.returncode, dry_skip.stderr[-2000:]))
+        if dry_skip.returncode == 0:
+            skip_entries = json.loads(dry_skip.stdout)["plan"]
+            skip_names = [x["name"] for x in skip_entries]
+            skip_plan = {x["name"]: x for x in skip_entries}
+            for name in ("fastq_qc::cat_reads_S1",
+                         "fastq_qc::trimgalore_samples_S1",
+                         "fastq_qc::trimmed_read_gate_samples_S1",
+                         "strandedness_meta_samples_S1",
+                         "multiqc_custom_content"):
+                check(name in skip_plan and skip_plan[name].get("status") == "run",
+                      "HISAT2 skip_alignment closure missing run rule %s: %r"
+                      % (name, skip_plan.get(name, {}).get("status")))
+            check(not any("hisat2_align" in name or "hisat2_index" in name
+                          for name in skip_names),
+                  "HISAT2 skip_alignment closure unexpectedly contains alignment rules: %r"
+                  % skip_names)
+            skip_cmd = skip_plan.get("multiqc_custom_content", {}).get("command", "")
+            check('--skip-alignment "true"' in skip_cmd,
+                  "multiqc_custom_content rendered command lacks --skip-alignment true: %r"
+                  % skip_cmd)
+        run_skip_cmd = [
+            OXO, "run", "main.oxoflow", "-j", "2", "--skip-env-setup",
+            "--yes", "--rerun", "-t", "multiqc_custom_content",
+            "--samples", "S1", "--arg", "min_trimmed_reads=1000",
+            "aligner=hisat2", "skip_alignment=true", "skip_qc=true",
+        ]
+        proc_skip = subprocess.run(run_skip_cmd, cwd=sandbox_skip, env=env_skip,
+                                   capture_output=True, text=True, timeout=300)
+        check(proc_skip.returncode == 0,
+              "HISAT2 skip_alignment target engine run failed: %s\n%s"
+              % (proc_skip.returncode, proc_skip.stderr[-3000:]))
+        if proc_skip.returncode == 0:
+            mapped_skip_path = sandbox_skip / "results/multiqc/fail_mapped_samples_mqc.tsv"
+            check(mapped_skip_path.is_file(),
+                  "HISAT2 skip_alignment fail_mapped table not produced")
+            if mapped_skip_path.is_file():
+                mapped_skip = mapped_skip_path.read_text()
+                check("Sample\tHISAT2 overall alignment rate (%)" in mapped_skip,
+                      "HISAT2 skip_alignment fail_mapped header missing: %r" % mapped_skip)
+                check(not any(line.startswith("S1\t") for line in mapped_skip.splitlines()),
+                      "HISAT2 skip_alignment unexpectedly produced a sample row: %r" % mapped_skip)
+            check(not (sandbox_skip / "results/hisat2/log/S1.hisat2.summary.log").exists(),
+                  "HISAT2 skip_alignment unexpectedly ran alignment")
     finally:
         shutil.rmtree(base, ignore_errors=True)
-
+        shutil.rmtree(base_skip, ignore_errors=True)
 
 def write_text_file(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)

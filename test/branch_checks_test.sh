@@ -461,9 +461,8 @@ for spec in \
         if [ "$kind" = genome ]; then
             printf 'bai\n' > "$W/results/star_salmon/S1.sorted.bam.bai"
         fi
-        if [ "$qc_mode" = output ]; then
-            printf 'STALE\n' > "$W/results/$out_rel"
-        fi
+        mkdir -p "$(dirname "$W/results/$out_rel")"
+        printf 'STALE\n' > "$W/results/$out_rel"
         export STUB_UMI_LOG="$W/umi.log"; : > "$STUB_UMI_LOG"
         export STUB_JAVA_LOG="$W/java.log"; : > "$STUB_JAVA_LOG"
         set +e
@@ -480,9 +479,9 @@ for spec in \
         else
             grep -F -q 'deduplicated BAM failed samtools quickcheck' "$W/run.log" \
                 || fail "$label output quickcheck failure message missing"
-            [ ! -e "$W/results/$out_rel" ] \
-                || fail "$label quickcheck output failure left stale/published BAM"
         fi
+        [ ! -e "$W/results/$out_rel" ] \
+            || fail "$label $qc_mode quickcheck failure left stale/published BAM"
         if [ "$kind" = tx ]; then
             [ ! -e "$W/results/star_salmon/S1.transcriptome.sorted.bam.bai" ] \
                 || fail "$label wrote undeclared BAI beside transcriptome input"

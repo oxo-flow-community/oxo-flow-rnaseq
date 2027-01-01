@@ -1626,10 +1626,6 @@ set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_genome.{sample}.XXXXXX")
 cleanup_umitools_genome() { rm -rf "$SCRATCH"; }
 trap cleanup_umitools_genome EXIT
-[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
-[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
-[ -f "{input[2]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[2]}" >&2; exit 1; }
-[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 clear_rule_output() {
     case "$1" in
         "{config.out_dir}/"*) ;;
@@ -1637,6 +1633,14 @@ clear_rule_output() {
     esac
     if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
 }
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam")"
+clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log"
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 case "{config.umitools_grouping_method}" in
     unique|percentile|cluster|adjacency|directional) ;;
     *) echo "ERROR: unsupported umitools_grouping_method: {config.umitools_grouping_method}" >&2; exit 1 ;;
@@ -1649,10 +1653,6 @@ BAI_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
 ln -s "$BAI_ABS" "$SCRATCH/input.bam.bai"
 ln -s "$BAM_ABS" "$SCRATCH/input.bam"
 samtools quickcheck "$SCRATCH/input.bam" || { echo "ERROR: input BAM failed samtools quickcheck for {sample}" >&2; exit 1; }
-mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam")"
-clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
-mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log")"
-clear_rule_output "{config.out_dir}/{config.aligner}/umitools/genomic_dedup_log/{sample}.umi_dedup.sorted.log"
 ( cd "$SCRATCH" && MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I "$SCRATCH/input.bam" -S "{sample}.markdup.sorted.bam" -L "{sample}.umi_dedup.sorted.log" --paired --unpaired-reads=discard --chimeric-pairs=discard --method="$UMI_METHOD" $UMI_SEP_FLAG --random-seed=100 )
 [ -s "$SCRATCH/{sample}.markdup.sorted.bam" ] || { echo "ERROR: umi_tools produced no BAM for {sample}" >&2; exit 1; }
 [ -s "$SCRATCH/{sample}.umi_dedup.sorted.log" ] || { echo "ERROR: umi_tools produced no log for {sample}" >&2; exit 1; }
@@ -1889,10 +1889,6 @@ set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umicollapse_genome.{sample}.XXXXXX")
 cleanup_umicollapse_genome() { rm -rf "$SCRATCH"; }
 trap cleanup_umicollapse_genome EXIT
-[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
-[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
-[ -f "{input[2]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[2]}" >&2; exit 1; }
-[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 clear_rule_output() {
     case "$1" in
         "{config.out_dir}/"*) ;;
@@ -1900,6 +1896,14 @@ clear_rule_output() {
     esac
     if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
 }
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam")"
+clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log/{sample}.umi_dedup.sorted_UMICollapse.log")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log/{sample}.umi_dedup.sorted_UMICollapse.log"
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[2]}" >&2; exit 1; }
+[ -f "{input[3]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[3]}" >&2; exit 1; }
 # Locate the jar dynamically beside the conda wrapper (upstream UMICOLLAPSE
 # find idiom), so a solver-selected build (_0/_1/_2/...) works without
 # hardcoding a single build directory.
@@ -1921,10 +1925,6 @@ BAI_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
 ln -s "$BAI_ABS" "$SCRATCH/input.bam.bai"
 ln -s "$BAM_ABS" "$SCRATCH/input.bam"
 samtools quickcheck "$SCRATCH/input.bam" || { echo "ERROR: input BAM failed samtools quickcheck for {sample}" >&2; exit 1; }
-mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam")"
-clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.markdup.sorted.bam"
-mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log/{sample}.umi_dedup.sorted_UMICollapse.log")"
-clear_rule_output "{config.out_dir}/{config.aligner}/umicollapse/genomic_dedup_log/{sample}.umi_dedup.sorted_UMICollapse.log"
 ( cd "$SCRATCH" && java -Xmx${XMX}M -Xss999M -jar "$UMICOLLAPSE_JAR" bam -i "$SCRATCH/input.bam" -o "{sample}.markdup.sorted.bam" --two-pass --paired --remove-unpaired --remove-chimeric --algo "$ALGO" $UMI_SEP_FLAG | tee "{sample}.umi_dedup.sorted_UMICollapse.log" )
 [ -s "$SCRATCH/{sample}.markdup.sorted.bam" ] || { echo "ERROR: umicollapse produced no BAM for {sample}" >&2; exit 1; }
 [ -s "$SCRATCH/{sample}.umi_dedup.sorted_UMICollapse.log" ] || { echo "ERROR: umicollapse produced no log for {sample}" >&2; exit 1; }

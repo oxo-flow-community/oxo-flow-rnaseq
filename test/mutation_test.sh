@@ -19,7 +19,7 @@ fail() { echo "FAIL [mutation]: $*" >&2; exit 1; }
 
 # Fail once up front if the engine is missing: every mutation case is
 # expected to exit non-zero, so an unresolvable OXO would otherwise look
-# like 130 caught mutations.
+# like 133 caught mutations.
 if ! command -v "$OXO" >/dev/null 2>&1 && [ ! -x "$OXO" ]; then
     fail "oxo-flow binary not available: $OXO"
 fi
@@ -51,6 +51,97 @@ copy_repo() {
     rm -rf "$dest/.git" "$dest/results" "$dest/.oxo-flow" "$dest/logs"
 }
 
+test_script_runner() {
+    case "$1" in
+        *.py) echo python3 ;;
+        *) echo bash ;;
+    esac
+}
+
+validate_test_script_syntax() {
+    local script="$1"
+    case "$script" in
+        *.py)
+            python3 - "$script" <<'PY'
+import ast, sys
+try:
+    ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])
+except SyntaxError as exc:
+    sys.stderr.write("Python syntax error in %s: %s\n" % (sys.argv[1], exc))
+    sys.exit(1)
+PY
+            ;;
+        *)
+            bash -n "$script"
+            ;;
+    esac
+}
+
+# Return 0 (with a reason on stdout) when the observed nonzero status is a
+# harness/interpreter failure rather than a genuine assertion failure. Test
+# scripts signal assertion failures with rc=1 plus diagnostic output; a
+# parse/usage error (rc=2), missing output, or shell parse error must never be
+# counted as a caught mutation.
+mutation_failure_error() {
+    local rc="$1" out="$2"
+    if [ "$rc" -eq 0 ]; then
+        echo "mutation was not caught"
+        return 0
+    fi
+    if [ "$rc" -ne 1 ]; then
+        echo "test runner exited $rc (expected rc=1 assertion failure)"
+        return 0
+    fi
+    if [ ! -s "$out" ]; then
+        echo "test produced no failure output"
+        return 0
+    fi
+    if grep -Eq 'syntax error near unexpected token|syntax error: unexpected end of file|unexpected EOF while looking for matching' "$out"; then
+        echo "test harness reported a shell parse error"
+        return 0
+    fi
+    return 1
+}
+
+mutation_harness_selftest() {
+    local badsh="$TMP/selftest_bad_syntax.sh"
+    local badpy="$TMP/selftest_bad_syntax.py"
+    local good="$TMP/selftest_good.sh"
+    local empty="$TMP/selftest_empty.out"
+    local parseout="$TMP/selftest_parse.out"
+    printf 'if true; then\n' > "$badsh"
+    if validate_test_script_syntax "$badsh" >/dev/null 2>&1; then
+        fail "mutation harness self-test: bash -n accepted a syntax-error script"
+    fi
+    printf 'def broken(:\n' > "$badpy"
+    if validate_test_script_syntax "$badpy" >/dev/null 2>&1; then
+        fail "mutation harness self-test: Python syntax check accepted an invalid script"
+    fi
+    printf 'echo "FAIL: expected assertion failure" >&2\nexit 1\n' > "$good"
+    validate_test_script_syntax "$good" || fail "mutation harness self-test: rejected a valid script"
+    local pydispatch="$TMP/selftest_dispatch.py"
+    printf 'import sys\nassert sys.argv[1] == "OXO_ARG"\n' > "$pydispatch"
+    [ "$(test_script_runner "$pydispatch")" = "python3" ] \
+        || fail "mutation harness self-test: .py test script not dispatched to python3"
+    "$(test_script_runner "$pydispatch")" "$pydispatch" "OXO_ARG" \
+        || fail "mutation harness self-test: .py dispatch did not pass OXO argument"
+    : > "$empty"
+    if ! mutation_failure_error 1 "$empty" >/dev/null; then
+        fail "mutation harness self-test: empty failure output was accepted"
+    fi
+    if ! mutation_failure_error 2 "$good" >/dev/null; then
+        fail "mutation harness self-test: rc=2 harness crash was accepted"
+    fi
+    printf "%s\n" "script.sh: line 1: syntax error near unexpected token '('" > "$parseout"
+    if ! mutation_failure_error 1 "$parseout" >/dev/null; then
+        fail "mutation harness self-test: shell parse error was accepted"
+    fi
+    if mutation_failure_error 1 "$good" >/dev/null; then
+        fail "mutation harness self-test: genuine rc=1 assertion failure was rejected"
+    fi
+    echo "  mutation harness self-test: syntax-error/rc=2/empty-output failures rejected PASS"
+}
+
 run_mutation_one() {
     local name="$1" test_script="$2" mutator="$3"
     local dir="$TMP/$name"
@@ -67,7 +158,7 @@ PY
     local sweep_jobs="${AUDIT_SWEEP_JOBS:-1}"
     # Each mutation runs the test section that owns its targeted assertion
     # (the full suite still executes every section when run normally). This
-    # keeps the 130-case mutation matrix practical on ubuntu-latest without
+    # keeps the 133-case mutation matrix practical on ubuntu-latest without
     # dropping any assertion.
     local case_env=""
     case "$name" in
@@ -172,23 +263,39 @@ PY
             case_env="TRIM_GATE_ONLY=tx2gene" ;;
         salmon_index_kmer_flag_dropped|salmon_libtype_invalid_no_fallback)
             case_env="AUDIT_FIXES_ONLY=8" ;;
-        umi_transcriptome_index_beside_input|umitools_extract_method_flag_dropped|umitools_extract_separator_flag_dropped|umitools_extract_gzip_validation_removed|umi_quickcheck_input_removed|umi_quickcheck_output_removed|umi_genome_umitools_stale_clear_removed|umi_transcriptome_umitools_stale_clear_removed|umi_genome_umicollapse_stale_clear_removed|umi_transcriptome_umicollapse_stale_clear_removed|umi_transcriptome_quickcheck_removed|umi_genome_umicollapse_quickcheck_removed|umi_transcriptome_umicollapse_quickcheck_removed)
+        umi_transcriptome_index_beside_input|umitools_extract_method_flag_dropped|umitools_extract_separator_flag_dropped|umitools_extract_gzip_validation_removed|umi_quickcheck_input_removed|umi_quickcheck_output_removed|umi_genome_umitools_stale_clear_removed|umi_transcriptome_umitools_stale_clear_removed|umi_genome_umicollapse_stale_clear_removed|umi_transcriptome_umicollapse_stale_clear_removed|umi_transcriptome_quickcheck_removed|umi_genome_umicollapse_quickcheck_removed|umi_transcriptome_umicollapse_quickcheck_removed|umi_input_quickcheck_before_stale_clear)
             case_env="BRANCH_CHECKS_ONLY=2" ;;
-        multiqc_custom_hisat2_missing_log_skipped)
+        multiqc_custom_hisat2_missing_log_skipped|multiqc_custom_hisat2_malformed_accepted)
             case_env="BRANCH_CHECKS_ONLY=6" ;;
-        multiqc_custom_hisat2_input_removed)
+        multiqc_custom_hisat2_input_removed|multiqc_custom_skip_alignment_flag_dropped)
             case_env="TRIM_GATE_ONLY=hisat2-engine" ;;
     esac
+    if ! validate_test_script_syntax "$dir/$test_script"; then
+        fail "mutation '$name': test script $test_script has a syntax error (harness error)"
+    fi
+    local runner
+    runner=$(test_script_runner "$test_script")
     set +e
     env $case_env AUDIT_SWEEP_JOBS="$sweep_jobs" AUDIT_SWEEP_FAIL_FAST=1 \
-        bash "$dir/$test_script" "$OXO" > "$dir/test.out" 2>&1
+        "$runner" "$dir/$test_script" "$OXO" > "$dir/test.out" 2>&1
     local rc=$?
     set -e
     if [ "$rc" -eq 0 ]; then
         cat "$dir/test.out" >&2
         fail "mutation '$name' was NOT caught by $test_script"
     fi
-    echo "  mutation caught: $name ($test_script rc=$rc)"
+    local harness_error
+    if harness_error=$(mutation_failure_error "$rc" "$dir/test.out"); then
+        cat "$dir/test.out" >&2
+        fail "mutation '$name' produced a harness error ($harness_error) running $test_script; not counted as caught"
+    fi
+    local failure_line
+    failure_line=$(grep -m1 '^FAIL' "$dir/test.out" | cut -c1-200 || true)
+    if [ -n "$failure_line" ]; then
+        echo "  mutation caught: $name ($test_script rc=$rc: $failure_line)"
+    else
+        echo "  mutation caught: $name ($test_script rc=$rc)"
+    fi
 }
 
 wait_one() {
@@ -237,6 +344,8 @@ run_mutation() {
         CAUGHT=$((CAUGHT + 1))
     fi
 }
+
+mutation_harness_selftest
 
 # 1. deseq2_qc.r: restore the upstream early quit before placeholder outputs.
 run_mutation "deseq2_early_quit" "test/r_scripts_test.sh" '
@@ -1794,12 +1903,78 @@ assert t.count(old) == 1
 p.write_text(t.replace(old, new, 1))
 '
 
+# 131. multiqc_custom_content drops the --skip-alignment config plumbing.
+run_mutation "multiqc_custom_skip_alignment_flag_dropped" "test/trim_gate_test.py" '
+p = root / "main.oxoflow"
+t = p.read_text()
+old = "    --skip-alignment \"{config.skip_alignment}\" \\\n"
+assert t.count(old) == 1, t.count(old)
+p.write_text(t.replace(old, "", 1))
+'
+
+# 132. multiqc_custom_content accepts a malformed HISAT2 summary log.
+run_mutation "multiqc_custom_hisat2_malformed_accepted" "test/branch_checks_test.sh" '
+p = root / "scripts/multiqc_custom_content.py"
+t = p.read_text()
+old = """        if percent is None and args.aligner == "hisat2" and not star_log and args.skip_alignment != "true":
+            raise SystemExit(
+                f"ERROR: HISAT2 alignment summary log for {sid} has no \x27Overall alignment rate\x27 line: {log}"
+            )
+"""
+new = """        pass
+"""
+assert t.count(old) == 1, t.count(old)
+p.write_text(t.replace(old, new, 1))
+'
+
+# 133. UMI shells clear declared outputs only after input quickcheck (stale
+# outputs survive an input-BAM quickcheck failure).
+run_mutation "umi_input_quickcheck_before_stale_clear" "test/branch_checks_test.sh" '
+targets = {
+    "modules/alignment.oxoflow": [
+        "bam_dedup_genome_umitools",
+        "bam_dedup_genome_umicollapse",
+    ],
+    "modules/quantification.oxoflow": [
+        "bam_dedup_transcriptome_umitools",
+        "bam_dedup_transcriptome_umicollapse",
+    ],
+}
+moved = 0
+for rel, rules in targets.items():
+    p = root / rel
+    t = p.read_text()
+    for rule in rules:
+        start = t.index("name = \"%s\"\n" % rule)
+        end = t.find("\n[[rules]]", start)
+        if end == -1:
+            end = len(t)
+        assert end > start
+        block = t[start:end]
+        lines = block.splitlines(keepends=True)
+        ci = next(i for i, line in enumerate(lines)
+                  if line.startswith("mkdir -p \"$(dirname \"{config.out_dir}"))
+        clear = lines[ci:ci + 4]
+        assert len(clear) == 4 and clear[0].startswith("mkdir -p ") \
+            and clear[1].startswith("clear_rule_output \"{config.out_dir}/") \
+            and clear[2].startswith("mkdir -p ") \
+            and clear[3].startswith("clear_rule_output \"{config.out_dir}/"), rule
+        del lines[ci:ci + 4]
+        qi = next(i for i, line in enumerate(lines)
+                  if "samtools quickcheck \"$SCRATCH/input.bam\"" in line)
+        lines[qi + 1:qi + 1] = clear
+        t = t[:start] + "".join(lines) + t[end:]
+        moved += 1
+    p.write_text(t)
+assert moved == 4, moved
+'
+
 while [ "${#PIDS[@]}" -gt 0 ]; do
     wait_one
 done
 # Fixed mutation-registry contract: deleting or disabling a run_mutation case
 # must fail CI rather than silently lowering the expected caught count.
-TOTAL_MUTATIONS=130
+TOTAL_MUTATIONS=133
 if [ "$CASE_INDEX" -ne "$TOTAL_MUTATIONS" ]; then
     fail "mutation registry has $CASE_INDEX cases, expected $TOTAL_MUTATIONS"
 fi

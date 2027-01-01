@@ -743,9 +743,6 @@ set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_transcriptome.{sample}.XXXXXX")
 cleanup_umitools_transcriptome() { rm -rf "$SCRATCH"; }
 trap cleanup_umitools_transcriptome EXIT
-[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
-[ -f "{input[1]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[1]}" >&2; exit 1; }
-[ -f "{input[2]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[2]}" >&2; exit 1; }
 clear_rule_output() {
     case "$1" in
         "{config.out_dir}/"*) ;;
@@ -753,6 +750,13 @@ clear_rule_output() {
     esac
     if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
 }
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam")"
+clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted.log")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted.log"
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -f "{input[1]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[2]}" >&2; exit 1; }
 case "{config.umitools_grouping_method}" in
     unique|percentile|cluster|adjacency|directional) ;;
     *) echo "ERROR: unsupported umitools_grouping_method: {config.umitools_grouping_method}" >&2; exit 1 ;;
@@ -767,10 +771,6 @@ ln -s "$BAM_ABS" "$SCRATCH/input.bam"
 samtools index -@ 2 -o "$SCRATCH/input.bam.bai" "$SCRATCH/input.bam"
 [ -s "$SCRATCH/input.bam.bai" ] || { echo "ERROR: samtools index produced no BAI for {sample}" >&2; exit 1; }
 samtools quickcheck "$SCRATCH/input.bam" || { echo "ERROR: input BAM failed samtools quickcheck for {sample}" >&2; exit 1; }
-mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam")"
-clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam"
-mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted.log")"
-clear_rule_output "{config.out_dir}/{config.aligner}/umitools/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted.log"
 ( cd "$SCRATCH" && MPLCONFIGDIR="$SCRATCH" TMPDIR="$SCRATCH" PYTHONHASHSEED=0 umi_tools dedup -I "$SCRATCH/input.bam" -S "{sample}.umi_dedup.transcriptome.sorted.bam" -L "{sample}.umi_dedup.transcriptome.sorted.log" --paired --unpaired-reads=discard --chimeric-pairs=discard --method="$UMI_METHOD" $UMI_SEP_FLAG --random-seed=100 )
 [ -s "$SCRATCH/{sample}.umi_dedup.transcriptome.sorted.bam" ] || { echo "ERROR: umi_tools produced no BAM for {sample}" >&2; exit 1; }
 [ -s "$SCRATCH/{sample}.umi_dedup.transcriptome.sorted.log" ] || { echo "ERROR: umi_tools produced no log for {sample}" >&2; exit 1; }
@@ -1000,9 +1000,6 @@ set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umicollapse_transcriptome.{sample}.XXXXXX")
 cleanup_umicollapse_transcriptome() { rm -rf "$SCRATCH"; }
 trap cleanup_umicollapse_transcriptome EXIT
-[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
-[ -f "{input[1]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[1]}" >&2; exit 1; }
-[ -f "{input[2]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[2]}" >&2; exit 1; }
 clear_rule_output() {
     case "$1" in
         "{config.out_dir}/"*) ;;
@@ -1010,6 +1007,13 @@ clear_rule_output() {
     esac
     if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
 }
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam")"
+clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam"
+mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umicollapse/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted_UMICollapse.log")"
+clear_rule_output "{config.out_dir}/{config.aligner}/umicollapse/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted_UMICollapse.log"
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -f "{input[1]}" ] || { echo "ERROR: mapped-read gate marker missing or empty: {input[1]}" >&2; exit 1; }
+[ -f "{input[2]}" ] || { echo "ERROR: trim-gate marker missing or empty: {input[2]}" >&2; exit 1; }
 # Locate the jar dynamically beside the conda wrapper (upstream UMICOLLAPSE
 # find idiom), so a solver-selected build (_0/_1/_2/...) works without
 # hardcoding a single build directory.
@@ -1034,10 +1038,6 @@ ln -s "$BAM_ABS" "$SCRATCH/input.bam"
 samtools index -@ 2 -o "$SCRATCH/input.bam.bai" "$SCRATCH/input.bam"
 [ -s "$SCRATCH/input.bam.bai" ] || { echo "ERROR: samtools index produced no BAI for {sample}" >&2; exit 1; }
 samtools quickcheck "$SCRATCH/input.bam" || { echo "ERROR: input BAM failed samtools quickcheck for {sample}" >&2; exit 1; }
-mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam")"
-clear_rule_output "{config.out_dir}/{config.aligner}/{sample}.umi_dedup.transcriptome.sorted.bam"
-mkdir -p "$(dirname "{config.out_dir}/{config.aligner}/umicollapse/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted_UMICollapse.log")"
-clear_rule_output "{config.out_dir}/{config.aligner}/umicollapse/transcriptomic_dedup_log/{sample}.umi_dedup.transcriptome.sorted_UMICollapse.log"
 ( cd "$SCRATCH" && java -Xmx${XMX}M -Xss999M -jar "$UMICOLLAPSE_JAR" bam -i "$SCRATCH/input.bam" -o "{sample}.umi_dedup.transcriptome.sorted.bam" --two-pass --paired --remove-unpaired --remove-chimeric --algo "$ALGO" $UMI_SEP_FLAG | tee "{sample}.umi_dedup.transcriptome.sorted_UMICollapse.log" )
 [ -s "$SCRATCH/{sample}.umi_dedup.transcriptome.sorted.bam" ] || { echo "ERROR: umicollapse produced no BAM for {sample}" >&2; exit 1; }
 [ -s "$SCRATCH/{sample}.umi_dedup.transcriptome.sorted_UMICollapse.log" ] || { echo "ERROR: umicollapse produced no log for {sample}" >&2; exit 1; }
