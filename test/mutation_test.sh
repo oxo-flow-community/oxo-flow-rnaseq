@@ -1546,7 +1546,7 @@ run_mutation "main_multiqc_hisat2_pattern_removed" "test/multiqc_stage_test.sh" 
 p = root / "main.oxoflow"
 t = p.read_text()
 old = "    { pattern = \"{config.out_dir}/{config.aligner}/log/{sample}.hisat2.summary.log\", variables = { sample = \"config.samples_list\" } },\n"
-assert t.count(old) == 2, t.count(old)
+assert t.count(old) == 3, t.count(old)
 p.write_text(t.replace(old, "", 1))
 '
 
