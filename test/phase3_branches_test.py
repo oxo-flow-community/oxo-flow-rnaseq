@@ -1192,6 +1192,9 @@ def populate_input(w, path):
     if rel.startswith("logs/trim_gate/") and rel.endswith(".pass"):
         write(full, "1\n")
         return
+    if rel.startswith("logs/mapped_gate/") and rel.endswith(".pass"):
+        write(full, "1\n")
+        return
     if rel.endswith(".fastq.gz") or rel.endswith(".fq.gz"):
         write(full, gz_bytes(FASTQ1.encode() if ("_1" in rel or "R1" in rel) else FASTQ2.encode()))
         return
@@ -1342,6 +1345,15 @@ def section_static():
                     check("--gate-dir logs/trim_gate" in cmd and
                           "--strandedness-dir " in cmd,
                           "%s: content-script input options missing" % label)
+                    continue
+                if (rule == "quantification::tx2gene_pseudo" and
+                        path.startswith("logs/trim_gate/")):
+                    # Dynamic per-sample loop consumes the sorted trim-gate
+                    # markers; verify the loop guard explicitly.
+                    check('logs/trim_gate/${s}.pass' in cmd and
+                          '[ -s "$trim" ]' in cmd and
+                          "missing trim gate marker" in cmd,
+                          "%s: missing dynamic trim marker guard" % label)
                     continue
                 check(path in cmd, "%s: input path not referenced: %s" % (label, path))
                 pat = r'\[ -(s|f) "' + re.escape(path) + r'" \]'
@@ -1752,6 +1764,8 @@ def remove_file(path):
 def content_not_stale(path):
     p = pathlib.Path(path)
     path = str(p)
+    if not p.exists() and not p.is_symlink():
+        return False
     data = p.read_bytes()
     if path.endswith(".gz") or path.endswith(".zip"):
         if data.startswith(b"\x1f\x8b"):
@@ -1847,7 +1861,10 @@ def generic_rule_tests(rule):
             seed(w / path, "STALE\n")
         remove_file(w / gate)
         label = rule + " missing gate"
-        run_fail(w, entry["command"], label, tm, token="input missing or empty")
+        gate_token = ("missing trim gate marker"
+                      if rule == "quantification::tx2gene_pseudo"
+                      else "input missing or empty")
+        run_fail(w, entry["command"], label, tm, token=gate_token)
         check(content_not_stale(w / outputs_of(entry)[0]) is False,
               "%s: stale output cleared before gate guard" % label)
 
@@ -2075,7 +2092,14 @@ def assert_rule_content(rule, w, entry):
         t = _argval(sc["argv"], "-T")
         check(os.path.isabs(t) and str(w) not in t, "%s: sort -T not scratch: %s" % (rule, t))
         check(_argval(sc["argv"], "--threads") == "6", "%s: sort threads != 6" % rule)
-        check(os.path.isabs(_argval(sc["argv"], "--reference")), "%s: sort ref not absolute" % rule)
+        sref = _argval(sc["argv"], "--reference")
+        check(os.path.isabs(sref), "%s: sort ref not absolute" % rule)
+        if rule.startswith("quantification::bam_sort_transcriptome"):
+            check(sref.endswith("/results/reference/transcripts.fa"),
+                  "%s: transcriptome sort must use transcripts.fa reference: %s" % (rule, sref))
+        elif rule == "quantification::samtools_sort_name_transcriptome":
+            check(sref.endswith("/results/reference/genome.fa"),
+                  "%s: name sort must use genome.fa reference: %s" % (rule, sref))
         if rule == "quantification::samtools_sort_name_transcriptome":
             check("-n" in sc["argv"], "%s: missing -n" % rule)
         else:
@@ -2096,8 +2120,12 @@ def assert_rule_content(rule, w, entry):
         if sub == "stats":
             out_has(".stats", "SN\traw total sequences:\t1000")
             check(_argval(c[-1]["argv"], "--threads") == "1", "%s: stats threads" % rule)
-            check(os.path.isabs(_argval(c[-1]["argv"], "--reference")),
-                  "%s: stats reference not abs" % rule)
+            if rule == "quantification::samtools_stats_transcriptome_dedup":
+                check("--reference" not in c[-1]["argv"],
+                      "%s: transcriptome dedup stats must not pass --reference" % rule)
+            else:
+                check(os.path.isabs(_argval(c[-1]["argv"], "--reference")),
+                      "%s: stats reference not abs" % rule)
         elif sub == "flagstat":
             out_has(".flagstat", "1000 + 0 in total")
             check(_argval(c[-1]["argv"], "--threads") == "1", "%s: flagstat threads" % rule)
@@ -2579,8 +2607,10 @@ def targeted_quant():
         tm = work_tmpdir("tx2gene_noquant")
         seed(w / outputs_of(entry)[0], "STALE\n")
         remove_file(w / "results/salmon/S1")
-        run_fail(w, entry["command"], "tx2gene missing quant dir", tm,
-                 token="quantification directory missing")
+        out, err = run_fail(w, entry["command"], "tx2gene missing quant dir", tm,
+                            token="no sample passed")
+        check("quant.sf" in (out + err),
+              "tx2gene missing quant dir: diagnostic does not mention quant.sf")
         check(content_not_stale(w / outputs_of(entry)[0]) is False,
               "tx2gene missing quant dir: stale output cleared before guard")
 

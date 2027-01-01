@@ -157,7 +157,11 @@ save_merged_fastq = false
 # Salmon quantification (upstream default path, alignment mode on the STAR
 # toTranscriptome BAM). --libType is derived from config.strandedness
 # (forward -> ISF, reverse -> ISR, unstranded -> IU); set
-# salmon_quant_libtype to override (e.g. "A" for auto-detection).
+# salmon_quant_libtype to override (e.g. "A" for auto-detection). Values are
+# validated against the upstream validLibTypes list
+# (A,U,SF,SR,IS,IU,ISF,ISR,OS,OU,OSF,OSR,MS,MU,MSF,MSR); an invalid value logs
+# the upstream info message and falls back to --libType=A
+# (conf/modules/quantify_pseudo_alignment.config:8-18).
 salmon_quant_libtype = ""
 # StringTie reference-guided assembly/quantification (-G gtf, -e, ballgown).
 skip_stringtie = false
@@ -171,8 +175,11 @@ skip_deseq2_qc = false
 deseq2_vst = true
 # UMI handling (upstream: --with_umi / --skip_umi_extract / --umi_dedup_tool /
 # --umitools_* / --umi_discard_read / --save_umi_intermeds; same defaults).
-# umitools_grouping_method / umitools_umi_separator are passed through to
-# UMI-tools/UMICollapse dedup. umitools_grouping_method accepts
+# umitools_extract_method / umitools_umi_separator are passed to umi_tools
+# extract (upstream schema default extract method "string", allowed
+# "string" or "regex"); umitools_umi_separator is also passed to
+# UMI-tools/UMICollapse dedup. Empty values suppress the corresponding flag
+# (upstream null). umitools_grouping_method accepts
 # unique|percentile|cluster|adjacency|directional for umi_tools, but
 # umicollapse supports only directional/adjacency/cluster (others fail closed;
 # the jar is resolved dynamically from the installed umicollapse wrapper).
@@ -185,6 +192,8 @@ umi_dedup_tool = "umitools"
 umitools_grouping_method = "directional"
 umitools_dedup_stats = false
 umitools_dedup_primary_only = false
+# Upstream nextflow_schema.json:378-385 default "string".
+umitools_extract_method = "string"
 # Empty = no --umi-separator flag (upstream default null).
 umitools_umi_separator = ""
 umi_discard_read = 0
@@ -462,7 +471,10 @@ expand_inputs = [
     # subdirs), UMI-tools genome-side dedup logs (with_umi+umitools only),
     # UMI-dedup BAM stats (with_umi=true), RSEM per-sample .stat directories
     # (aligner=star_rsem only), and aligner/pseudo-specific logs (selected
-    # by layout in scripts/stage_multiqc.sh). The patterns mirror the
+    # HISAT2 summary log (upstream main.nf:365), contaminant screening
+    # (kraken2 report / bracken kraken-style txt / sylphtax .sylphmpa), and
+    # the other aligner/pseudo-specific logs (selected by layout in
+    # scripts/stage_multiqc.sh). The patterns mirror the
     # upstream MultiQC channels exactly: inactive conditional contributors
     # are skipped with a warning and core contributors fail closed;
     # transcriptome-side dedup stats, the umitools per-UMI TSVs and the
@@ -492,6 +504,16 @@ expand_inputs = [
     { pattern = "{config.out_dir}/trimgalore/{sample}_trimmed_2.fastq.gz_trimming_report.txt", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.Log.final.out", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.bowtie2.log", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.hisat2.summary.log", variables = { sample = "config.samples_list" } },
+    # Contaminant-screening MultiQC channels (upstream workflows/rnaseq/main.nf:756,764,783-785):
+    # KRAKEN2 report only when contaminant_screening=kraken2, BRACKEN.out.txt
+    # (the kraken-style .kraken2.report_bracken.txt, not the .tsv) when
+    # contaminant_screening=kraken2_bracken, SYLPHTAX_TAXPROF .sylphmpa when
+    # contaminant_screening=sylph. stage_multiqc.sh marks them conditional on
+    # the active mode and skip_qc.
+    { pattern = "{config.out_dir}/contaminant_screening/kraken2/{sample}.kraken2.report.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/contaminant_screening/bracken/{sample}.kraken2.report_bracken.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/contaminant_screening/sylph/{sample}.sylphmpa", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/{sample}/quant.sf", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/samtools_stats/{sample}.sorted.bam.stats", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/samtools_stats/{sample}.sorted.bam.flagstat", variables = { sample = "config.samples_list" } },
@@ -549,6 +571,7 @@ bash scripts/stage_multiqc.sh \\
     --skip-quantification-merge "{config.skip_quantification_merge}" \\
     --skip-pseudo-alignment "{config.skip_pseudo_alignment}" \\
     --skip-markduplicates "{config.skip_markduplicates}" \\
+    --contaminant-screening "{config.contaminant_screening}" \\
     --samples "{config.samples_list}" \\
     -- {input}
 multiqc --force --config mqc_stage/multiqc_config.yml --config mqc_stage/multiqc_sample_merge.yml --filename mqc_stage/multiqc_report.html --replace-names mqc_stage/name_replacement.txt mqc_stage
@@ -637,6 +660,16 @@ expand_inputs = [
     { pattern = "{config.out_dir}/trimgalore/{sample}_trimmed_2.fastq.gz_trimming_report.txt", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.Log.final.out", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.bowtie2.log", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/{config.aligner}/log/{sample}.hisat2.summary.log", variables = { sample = "config.samples_list" } },
+    # Contaminant-screening MultiQC channels (upstream workflows/rnaseq/main.nf:756,764,783-785):
+    # KRAKEN2 report only when contaminant_screening=kraken2, BRACKEN.out.txt
+    # (the kraken-style .kraken2.report_bracken.txt, not the .tsv) when
+    # contaminant_screening=kraken2_bracken, SYLPHTAX_TAXPROF .sylphmpa when
+    # contaminant_screening=sylph. stage_multiqc.sh marks them conditional on
+    # the active mode and skip_qc.
+    { pattern = "{config.out_dir}/contaminant_screening/kraken2/{sample}.kraken2.report.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/contaminant_screening/bracken/{sample}.kraken2.report_bracken.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/contaminant_screening/sylph/{sample}.sylphmpa", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/{sample}/quant.sf", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/samtools_stats/{sample}.sorted.bam.stats", variables = { sample = "config.samples_list" } },
     { pattern = "{config.out_dir}/{config.aligner}/samtools_stats/{sample}.sorted.bam.flagstat", variables = { sample = "config.samples_list" } },
@@ -696,6 +729,7 @@ bash scripts/stage_multiqc.sh \\
     --skip-quantification-merge "{config.skip_quantification_merge}" \\
     --skip-pseudo-alignment "{config.skip_pseudo_alignment}" \\
     --skip-markduplicates "{config.skip_markduplicates}" \\
+    --contaminant-screening "{config.contaminant_screening}" \\
     --samples "{config.samples_list}" \\
     -- {input}
 multiqc --force --config mqc_stage/multiqc_config.yml --config mqc_stage/multiqc_sample_merge.yml --filename mqc_stage/multiqc_report.html --replace-names mqc_stage/name_replacement.txt mqc_stage

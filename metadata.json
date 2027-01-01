@@ -12,7 +12,7 @@
     "license": "MIT"
   },
   "created": "2026-08-15",
-  "updated": "2026-12-22",
+  "updated": "2027-01-01",
   "domain": "transcriptomics",
   "tags": [
     "rna-seq",
@@ -106,6 +106,9 @@
     "kallisto_quant_pseudo_ribodetector",
     "kallisto_quant_pseudo_sortmerna",
     "kraken2",
+    "mapped_read_gate_bowtie2",
+    "mapped_read_gate_hisat2",
+    "mapped_read_gate_star",
     "markdup_skip_passthrough",
     "multiqc",
     "multiqc_custom_content",
@@ -208,9 +211,12 @@
     "auto strandedness inference without a [workflow] metadata_file column (no Salmon --libType A inference run; auto/empty cells fall back to config.strandedness, and an unresolved auto/empty value uses the unstranded else-branch; the MultiQC strand check compares each sample's resolved effective value)",
     "umi_discard_read 1/2 (upstream UMITOOLS_EXTRACT read-discard option that drops R1 or R2 after UMI extraction; this paired-end port fails closed for non-zero values instead of dropping a mate)",
     "--use_gpu_ribodetector flag (the port always runs ribodetector_cpu)",
-    "contaminant_screening_input = unmapped (upstream STAR Unmapped.out reads; the port reads post-trim reads via contaminant_screening_input = trimmed and fails closed on other values)"
+    "contaminant_screening_input = unmapped (upstream STAR Unmapped.out reads; the port reads post-trim reads via contaminant_screening_input = trimmed and fails closed on other values)",
+    "rseqc_modules subset selection and the skip_rseqc / skip_dupradar / skip_qualimap / skip_biotype_qc / skip_preseq toggles (skip_qc is the only BAM-QC switch; all seven RSeQC rules run when skip_qc=false; tin and preseq modules are not ported; upstream subworkflows/local/utils_nfcore_rnaseq_pipeline/main.nf:756-782)",
+    "multiqc_title / --title, seq_platform and seq_center read-group fields (STAR read groups carry ID/SM only), and per-tool extra_*_args overrides (upstream nextflow_schema.json:518-529; conf/modules/multiqc.config:3-13)",
+    "upstream skip_alignment=true MultiQC publish path (upstream publishes under results/multiqc without /<aligner>; the port always publishes under results/multiqc/<aligner>/)"
   ],
-  "rule_count": 178,
+  "rule_count": 181,
   "tools": [
     "bbmap",
     "bedtools",
@@ -222,6 +228,7 @@
     "bioconductor-tximeta",
     "bioconductor-tximport",
     "bowtie2",
+    "bracken",
     "coreutils",
     "fastqc",
     "fq",
@@ -231,6 +238,7 @@
     "hisat2",
     "htslib",
     "kallisto",
+    "kraken2",
     "lbzip2",
     "multiqc",
     "perl",
@@ -254,6 +262,8 @@
     "star",
     "stringtie",
     "subread",
+    "sylph",
+    "sylph-tax",
     "tar",
     "trim-galore",
     "ucsc-bedclip",
@@ -261,15 +271,15 @@
     "umi_tools",
     "umicollapse"
   ],
-  "description": "End-to-end bulk RNA-seq analysis for paired-end reads: FastQC/fq lint, TrimGalore trimming, STAR alignment, Picard duplicate marking, Salmon alignment-mode and pseudo-alignment quantification (Salmon/Kallisto), tximport gene/transcript tables with SummarizedExperiment objects, StringTie assembly, featureCounts, RSeQC/dupRadar/Qualimap and DESeq2 QC, strand-specific bigWig tracks, and a MultiQC report. The default path mirrors nf-core/rnaseq 3.28.0 (star_salmon), with optional branches for star_rsem, HISAT2, bowtie2_salmon, UMI deduplication, BBSplit, rRNA removal, contaminant screening and pseudo-alignment. Same tool versions and equivalent analysis steps, invoked through oxo-flow.",
+  "description": "End-to-end bulk RNA-seq analysis for paired-end reads: FastQC/fq lint, TrimGalore trimming, STAR alignment (with the upstream STAR_GENOMEGENERATE gawk NUM_BASES and --limitGenomeGenerateRAM index derivation), min_trimmed_reads and min_mapped_reads (percentage) per-sample drop gates, Picard duplicate marking, Salmon alignment-mode and pseudo-alignment quantification (Salmon/Kallisto), tximport gene/transcript tables with SummarizedExperiment objects, StringTie assembly, featureCounts, RSeQC/dupRadar/Qualimap and DESeq2 QC, strand-specific bigWig tracks, and a MultiQC report. The default path mirrors nf-core/rnaseq 3.28.0 (star_salmon), with optional branches for star_rsem, HISAT2, bowtie2_salmon, UMI deduplication, BBSplit, rRNA removal, contaminant screening and pseudo-alignment. Tool versions are pinned to the upstream module environments (documented port-only additions in PORTING.md), invoked through oxo-flow.",
   "installation": {
     "engine": "oxo-flow >= 0.38.0 (validated on 0.38.0, CI-pinned)",
-    "toolchain": "conda envs — pinned (envs/*.yaml, versions pinned to the upstream nf-core/rnaseq 3.28.0 module environments; requires conda or mamba; oxo-flow auto-creates content-addressed envs on first use)",
+    "toolchain": "conda envs \u2014 pinned (envs/*.yaml, versions pinned to the upstream nf-core/rnaseq 3.28.0 module environments; requires conda or mamba; oxo-flow auto-creates content-addressed envs on first use)",
     "requirements": [
       "paired-end FASTQ reads: reads_dir/<sample>_R1.fastq.gz + _R2.fastq.gz, cohort declared in [[sample_groups]]",
       "reference genome FASTA (plain or .gz)",
       "gene annotation GTF (plain or .gz)",
-      "transcriptome FASTA (Salmon alignment-mode quant + the bowtie2/salmon/kallisto index builders); empty config key = derived from fasta + gtf by prepare_genome::transcript_fasta (RSEM)",
+      "transcriptome FASTA (Salmon alignment-mode quant + the bowtie2/salmon/kallisto index builders + the with_umi transcriptome coordinate sort of alignment modes, including star_rsem); empty config key = derived from fasta + gtf by prepare_genome::transcript_fasta (RSEM)",
       "12-column gene BED (RSeQC input); empty config key = derived from the GTF by prepare_genome::gene_bed (ea-utils gtf2bed)",
       "UCSC chrom.sizes file; empty config key = derived from the fasta by prepare_genome::chrom_sizes (samtools faidx)",
       "branch indexes (STAR / HISAT2 / RSEM / Salmon / Bowtie2 / Kallisto) are auto-built by when-gated builder rules from the configured reference artifacts (STAR from processed genome.fa + gtf.processed.gtf, including additional_fasta transgenes) when the config key is empty; alternatively set config.star_index / hisat2_index / rsem_index / salmon_index / bowtie2_index / kallisto_index to your own index directories",

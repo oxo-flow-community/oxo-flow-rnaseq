@@ -213,7 +213,7 @@ memory = "24G"
 conda = "envs/sylph.yaml"
 
 # ---------------------------------------------------------------------------
-# SYLPHTAX_TAXPROF (sylph-tax 1.2.0). Upstream module exports
+# SYLPHTAX_TAXPROF (sylph-tax 1.9.0). Upstream module exports
 # SYLPH_TAXONOMY_CONFIG=<taxonomy config.json> and runs
 #   sylph-tax taxprof <profile.tsv> -t <taxonomy config.json>
 # producing <profile>.sylphmpa in the working directory.

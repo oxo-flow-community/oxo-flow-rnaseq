@@ -19,7 +19,7 @@ fail() { echo "FAIL [mutation]: $*" >&2; exit 1; }
 
 # Fail once up front if the engine is missing: every mutation case is
 # expected to exit non-zero, so an unresolvable OXO would otherwise look
-# like 96 caught mutations.
+# like 121 caught mutations.
 if ! command -v "$OXO" >/dev/null 2>&1 && [ ! -x "$OXO" ]; then
     fail "oxo-flow binary not available: $OXO"
 fi
@@ -67,7 +67,7 @@ PY
     local sweep_jobs="${AUDIT_SWEEP_JOBS:-1}"
     # Each mutation runs the test section that owns its targeted assertion
     # (the full suite still executes every section when run normally). This
-    # keeps the 96-case mutation matrix practical on ubuntu-latest without
+    # keeps the 121-case mutation matrix practical on ubuntu-latest without
     # dropping any assertion.
     local case_env=""
     case "$name" in
@@ -162,6 +162,18 @@ PY
             case_env="PHASE3_ONLY=static PHASE3_FAIL_FAST=1" ;;
         phase3_plan_rseqc_gate_removed)
             case_env="PHASE3_ONLY=plan PHASE3_FAIL_FAST=1" ;;
+        mapped_gate_threshold_exclusive|mapped_gate_missing_star_default_pass|mapped_gate_hisat2_missing_filtered)
+            case_env="TRIM_GATE_ONLY=mapped-unit" ;;
+        mapped_gate_static_rule_ungated)
+            case_env="TRIM_GATE_ONLY=mapped-static" ;;
+        mapped_gate_engine_leak)
+            case_env="TRIM_GATE_ONLY=mapped-engine" ;;
+        tx2gene_ignores_trim_gate|tx2gene_ignores_mapped_gate)
+            case_env="TRIM_GATE_ONLY=tx2gene" ;;
+        salmon_index_kmer_flag_dropped|salmon_libtype_invalid_no_fallback)
+            case_env="AUDIT_FIXES_ONLY=8" ;;
+        umi_transcriptome_index_beside_input|umitools_extract_method_flag_dropped|umitools_extract_separator_flag_dropped|umitools_extract_gzip_validation_removed|umi_quickcheck_input_removed|umi_quickcheck_output_removed)
+            case_env="BRANCH_CHECKS_ONLY=2" ;;
     esac
     set +e
     env $case_env AUDIT_SWEEP_JOBS="$sweep_jobs" AUDIT_SWEEP_FAIL_FAST=1 \
@@ -415,7 +427,7 @@ for rel in ("modules/alignment.oxoflow", "modules/quantification.oxoflow"):
 run_mutation "salmon_meta_copy_removed" "test/audit_fixes_test.sh" '
 p = root / "modules/quantification.oxoflow"
 t = p.read_text()
-old = "cp {config.out_dir}/{config.aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.aligner}/{sample}_meta_info.json\n"
+old = "cp \"$OUTDIR/aux_info/meta_info.json\" \"{config.out_dir}/{config.aligner}/{sample}_meta_info.json\"\n"
 assert old in t
 p.write_text(t.replace(old, "", 1))
 '
@@ -551,7 +563,7 @@ p.write_text(t.replace(old, new, 1))
 run_mutation "salmon_pseudo_meta_copy_removed" "test/audit_sweep_test.sh" '
 p = root / "modules/quantification.oxoflow"
 t = p.read_text()
-old = "cp {config.out_dir}/{config.pseudo_aligner}/{sample}/aux_info/meta_info.json {config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json\n"
+old = "cp \"$OUTDIR/aux_info/meta_info.json\" \"{config.out_dir}/{config.pseudo_aligner}/{sample}_meta_info.json\"\n"
 assert old in t
 p.write_text(t.replace(old, "", 1))
 '
@@ -1211,9 +1223,12 @@ end = t.find("\n[[rules]]", start)
 if end == -1:
     end = len(t)
 block = t[start:end]
-old = "[ -d \"$QUANT_DIR\" ] || { echo \"ERROR: quantification directory missing for tx2gene_pseudo: $QUANT_DIR\" >&2; exit 1; }"
-assert old in block, rule
-block = block.replace(old, ":", 1)
+lines = block.splitlines(True)
+prefix = "[ -n \"$SELECTED\" ] || { echo \"ERROR: tx2gene_pseudo:"
+hits = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+assert len(hits) == 1, rule
+lines[hits[0]] = ":\n"
+block = "".join(lines)
 p.write_text(t[:start] + block + t[end:])
 '
 
@@ -1370,12 +1385,265 @@ block = block.replace(old, new, 1)
 p.write_text(t[:start] + block + t[end:])
 '
 
+
+# 97. STAR builder drops the computed upstream --genomeSAindexNbases flag.
+run_mutation "star_index_nbases_flag_dropped" "test/star_index_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+old = " --genomeSAindexNbases \"$NUM_BASES\""
+assert old in t
+p.write_text(t.replace(old, "", 1))
+'
+
+# 98. STAR builder derives --limitGenomeGenerateRAM from 80% instead of 90%.
+run_mutation "star_index_limit_ram_formula_reverted" "test/star_index_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+old = "LIMIT_GENOME_GENERATE_RAM=$(( {effective_memory_mb} * 1048576 * 9 / 10 ))"
+new = "LIMIT_GENOME_GENERATE_RAM=$(( {effective_memory_mb} * 1048576 * 8 / 10 ))"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 99. STAR builder reverts to the old 8 CPU / 16 GB resource request.
+run_mutation "star_index_resources_underbudget" "test/star_index_test.sh" '
+p = root / "modules/prepare_genome.oxoflow"
+t = p.read_text()
+start = t.index("name = \"star_index\"")
+end = t.find("\n[[rules]]", start)
+if end == -1:
+    end = len(t)
+block = t[start:end]
+old = "threads = 12\nmemory = \"72G\""
+new = "threads = 8\nmemory = \"16G\""
+assert old in block
+block = block.replace(old, new, 1)
+p.write_text(t[:start] + block + t[end:])
+'
+
+# 100. mapped_gate.py treats the min_mapped_reads threshold as exclusive.
+run_mutation "mapped_gate_threshold_exclusive" "test/trim_gate_test.py" '
+p = root / "scripts/mapped_gate.py"
+t = p.read_text()
+old = "percent >= args.min_mapped_reads"
+new = "percent > args.min_mapped_reads"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 101. mapped_gate.py defaults a missing STAR/Bowtie2 rate to passing.
+run_mutation "mapped_gate_missing_star_default_pass" "test/trim_gate_test.py" '
+p = root / "scripts/mapped_gate.py"
+t = p.read_text()
+old = "        return 0.0\n"
+new = "        return 50.0\n"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 102. mapped_gate.py drops HISAT2 samples whose summary lacks a rate.
+run_mutation "mapped_gate_hisat2_missing_filtered" "test/trim_gate_test.py" '
+p = root / "scripts/mapped_gate.py"
+t = p.read_text()
+old = "    if percent is None:\n        value = 1\n"
+new = "    if percent is None:\n        value = 0\n"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 103. A gated alignment rule loses its when-level mapped-read gate.
+run_mutation "mapped_gate_static_rule_ungated" "test/trim_gate_test.py" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+old = " && (regex_extract(\x27logs/mapped_gate/{sample}.pass\x27, \x27([01])\x27, 1) == 1)"
+assert old in t
+p.write_text(t.replace(old, "", 1))
+'
+
+# 104. mapped_gate.py always writes a passing marker (engine-level leak).
+run_mutation "mapped_gate_engine_leak" "test/trim_gate_test.py" '
+p = root / "scripts/mapped_gate.py"
+t = p.read_text()
+old = "value = 1 if percent >= args.min_mapped_reads else 0"
+new = "value = 1"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 105. tx2gene/tx2gene_rsem/tx2gene_pseudo ignore the trim-gate value.
+run_mutation "tx2gene_ignores_trim_gate" "test/trim_gate_test.py" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "[ \"$(cat \"$trim\")\" = \"1\" ] || continue"
+assert t.count(old) == 3, t.count(old)
+p.write_text(t.replace(old, ":"))
+'
+
+# 106. tx2gene/tx2gene_rsem ignore the mapped-read gate value.
+run_mutation "tx2gene_ignores_mapped_gate" "test/trim_gate_test.py" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "[ \"$(cat \"$mapped\")\" = \"1\" ] || continue"
+assert t.count(old) >= 2, t.count(old)
+p.write_text(t.replace(old, ":", 2))
+'
+
+# 107. MultiQC staging makes the HISAT2 summary log optional under hisat2.
+run_mutation "stage_hisat2_summary_not_required" "test/multiqc_stage_test.sh" '
+p = root / "scripts/stage_multiqc.sh"
+t = p.read_text()
+old = "if [ \"$ALIGNER\" = \"hisat2\" ] && [ \"$SKIP_ALIGNMENT\" != \"true\" ]; then"
+new = "if false; then"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 108. MultiQC staging requires the Kraken2 report regardless of active mode.
+run_mutation "stage_contaminant_kraken_ungated" "test/multiqc_stage_test.sh" '
+p = root / "scripts/stage_multiqc.sh"
+t = p.read_text()
+old = "if [ \"$CONTAMINANT_SCREENING\" = \"kraken2\" ] && [ \"$SKIP_QC\" != \"true\" ]; then"
+new = "if true; then"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 109. MultiQC staging mixes the Bracken abundance .tsv into the report.
+run_mutation "stage_bracken_tsv_staged" "test/multiqc_stage_test.sh" '
+p = root / "scripts/stage_multiqc.sh"
+t = p.read_text()
+old = "        contaminant_screening/bracken/*.tsv)\n            REQUIRED=0; REASON=\"Bracken abundance .tsv is not a MultiQC channel (upstream main.nf:764 mixes BRACKEN.out.txt, the kraken-style .kraken2.report_bracken.txt)\"\n"
+new = "        contaminant_screening/bracken/*.tsv)\n            REQUIRED=1; REASON=\"Bracken abundance .tsv\"\n"
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 110. MultiQC staging inverts the mapped-drop marker test.
+run_mutation "stage_mapped_drop_disabled" "test/multiqc_stage_test.sh" '
+p = root / "scripts/stage_multiqc.sh"
+t = p.read_text()
+old = "sample_mapped_dropped() {\n    local s=\"$1\"\n    local marker=\"logs/mapped_gate/$s.pass\"\n    local value=\"\"\n    [ -f \"$marker\" ] || return 1\n    IFS= read -r value < \"$marker\" || true\n    [ \"$value\" = \"0\" ]\n}"
+new = old.replace("[ \"$value\" = \"0\" ]", "[ \"$value\" = \"1\" ]", 1)
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 111. MultiQC staging drops the pre-filter exemption for contaminant outputs.
+run_mutation "stage_mapped_drop_prefilter_removed" "test/multiqc_stage_test.sh" '
+p = root / "scripts/stage_multiqc.sh"
+t = p.read_text()
+old = "        contaminant_screening/*) return 0 ;;\n"
+assert old in t
+p.write_text(t.replace(old, "", 1))
+'
+
+# 112. Main MultiQC loses the HISAT2 summary gather input.
+run_mutation "main_multiqc_hisat2_pattern_removed" "test/multiqc_stage_test.sh" '
+p = root / "main.oxoflow"
+t = p.read_text()
+old = "    { pattern = \"{config.out_dir}/{config.aligner}/log/{sample}.hisat2.summary.log\", variables = { sample = \"config.samples_list\" } },\n"
+assert t.count(old) == 2, t.count(old)
+p.write_text(t.replace(old, "", 1))
+'
+
+# 113. Main MultiQC loses the contaminant-screening gather inputs.
+run_mutation "main_multiqc_contaminant_patterns_removed" "test/multiqc_stage_test.sh" '
+p = root / "main.oxoflow"
+t = p.read_text()
+for old in (
+    "    { pattern = \"{config.out_dir}/contaminant_screening/kraken2/{sample}.kraken2.report.txt\", variables = { sample = \"config.samples_list\" } },\n",
+    "    { pattern = \"{config.out_dir}/contaminant_screening/bracken/{sample}.kraken2.report_bracken.txt\", variables = { sample = \"config.samples_list\" } },\n",
+    "    { pattern = \"{config.out_dir}/contaminant_screening/sylph/{sample}.sylphmpa\", variables = { sample = \"config.samples_list\" } },\n",
+):
+    assert t.count(old) == 2, old
+    t = t.replace(old, "", 1)
+p.write_text(t)
+'
+
+# 114. salmon_index stops passing the rendered -k flag to salmon index.
+run_mutation "salmon_index_kmer_flag_dropped" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+lines = t.splitlines(True)
+hits = [i for i, line in enumerate(lines) if line.strip().startswith("$KMER_FLAG ") and "GENCODE_FLAG" not in line]
+assert len(hits) == 1, hits
+lines[hits[0]] = ""
+p.write_text("".join(lines))
+'
+
+# 115. salmon_quant accepts an invalid libtype instead of falling back to A.
+run_mutation "salmon_libtype_invalid_no_fallback" "test/audit_fixes_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "            LIBTYPE=\"A\""
+new = "            LIBTYPE=\"$CONFIGURED_LIBTYPE\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 116. Transcriptome UMI-tools writes its input BAI beside the shared BAM.
+run_mutation "umi_transcriptome_index_beside_input" "test/branch_checks_test.sh" '
+p = root / "modules/quantification.oxoflow"
+t = p.read_text()
+old = "samtools index -@ 2 -o \"$SCRATCH/input.bam.bai\" \"$SCRATCH/input.bam\""
+new = "samtools index -@ 2 -o \"{input[0]}.bai\" \"$SCRATCH/input.bam\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 117. umi_tools extract drops the --extract-method pass-through.
+run_mutation "umitools_extract_method_flag_dropped" "test/branch_checks_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+old = "    EXTRACT_METHOD_FLAG=\"--extract-method={config.umitools_extract_method}\""
+new = "    EXTRACT_METHOD_FLAG=\"\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 118. umi_tools extract drops the --umi-separator pass-through.
+run_mutation "umitools_extract_separator_flag_dropped" "test/branch_checks_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+old = "    UMI_SEP_FLAG=\"--umi-separator={config.umitools_umi_separator}\""
+new = "    UMI_SEP_FLAG=\"\""
+assert old in t
+p.write_text(t.replace(old, new, 1))
+'
+
+# 119. umi_tools extract stops validating output gzip integrity.
+run_mutation "umitools_extract_gzip_validation_removed" "test/branch_checks_test.sh" '
+p = root / "modules/fastq_qc.oxoflow"
+t = p.read_text()
+old = "    gzip -t \"$SCRATCH/$f\" || { echo \"ERROR: umi_tools extract produced an invalid gzip FASTQ for {sample}: $f\" >&2; exit 1; }\n"
+assert old in t
+p.write_text(t.replace(old, "    :\n", 1))
+'
+
+# 120. Non-primary genome umi_tools stops checking the input BAM.
+run_mutation "umi_quickcheck_input_removed" "test/branch_checks_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+old = "samtools quickcheck \"$SCRATCH/input.bam\" || { echo \"ERROR: input BAM failed samtools quickcheck for {sample}\" >&2; exit 1; }\n"
+assert old in t
+p.write_text(t.replace(old, ":\n", 1))
+'
+
+# 121. Non-primary genome umi_tools stops checking the deduplicated BAM.
+run_mutation "umi_quickcheck_output_removed" "test/branch_checks_test.sh" '
+p = root / "modules/alignment.oxoflow"
+t = p.read_text()
+old = "samtools quickcheck \"$SCRATCH/{sample}.markdup.sorted.bam\" || { echo \"ERROR: deduplicated BAM failed samtools quickcheck for {sample}\" >&2; exit 1; }\n"
+assert old in t
+p.write_text(t.replace(old, ":\n", 1))
+'
+
 while [ "${#PIDS[@]}" -gt 0 ]; do
     wait_one
 done
 # Fixed mutation-registry contract: deleting or disabling a run_mutation case
 # must fail CI rather than silently lowering the expected caught count.
-TOTAL_MUTATIONS=96
+TOTAL_MUTATIONS=121
 if [ "$CASE_INDEX" -ne "$TOTAL_MUTATIONS" ]; then
     fail "mutation registry has $CASE_INDEX cases, expected $TOTAL_MUTATIONS"
 fi

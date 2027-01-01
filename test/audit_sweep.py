@@ -575,6 +575,25 @@ def run_gencode_branches():
     print("  GENCODE executed branches (salmon_index/gtf_additional/transcript_fasta) PASS")
 
 
+def populate_salmon_inputs(w, entry):
+    """Create the declared inputs/markers a hardened salmon_quant shell guards."""
+    for raw in entry.get("inputs_expanded", []):
+        rel = str(raw)
+        if not rel or rel.startswith("assets/"):
+            continue
+        path = w / rel
+        if rel.endswith(".pass"):
+            write(path, "1\n")
+        elif rel.endswith("/salmon_index") or path.is_dir():
+            path.mkdir(parents=True, exist_ok=True)
+            write(path / "index.marker", "index\n")
+        else:
+            write(path, "fixture\n")
+    logs = w / "logs"
+    write(logs / "trim_gate" / "S1.pass", "1\n")
+    write(logs / "mapped_gate" / "S1.pass", "1\n")
+
+
 def run_salmon_matrix():
     stub_dir = make_salmon_stub()
     plan = cli_dry(None, "pseudo_aligner=salmon")
@@ -587,10 +606,16 @@ def run_salmon_matrix():
         outs = entry["outputs_expanded"]
         w = TMP / ("salmon_ok_%d" % idx)
         w.mkdir()
+        populate_salmon_inputs(w, entry)
+        # Seed stale output files to prove the rule clears its own outputs.
+        stale_dir = w / (outs[0].split("/quant.sf")[0] if outs[0].endswith("quant.sf") else "results")
+        write(stale_dir / "stale.txt", "STALE\n")
         log = TMP / ("salmon_ok_%d.log" % idx)
         log.write_text("")
         r = run_shell(w, cmd, {"STUB_SALMON_LOG": str(log)}, path_prefix=str(stub_dir))
         check(r.returncode == 0, "Salmon success failed for %s: %s" % (name, r.stderr[-800:]))
+        check(not (stale_dir / "stale.txt").exists(),
+              "Salmon stale output survived rerun for %s" % name)
         for rel in outs:
             p = w / rel
             check(p.is_file() and p.stat().st_size > 0,
@@ -599,10 +624,13 @@ def run_salmon_matrix():
         fmt_outs = [o for o in outs if o.endswith("_lib_format_counts.json")]
         check(len(meta_outs) == 1 and len(fmt_outs) == 1,
               "Salmon meta/lib outputs missing from plan for %s: %s" % (name, outs))
+        check("-o /" in log.read_text(),
+              "Salmon %s did not write into scratch: %s" % (name, log.read_text()))
 
         mode = "no-meta" if idx % 2 == 0 else "no-fmt"
         wf = TMP / ("salmon_fail_%d" % idx)
         wf.mkdir()
+        populate_salmon_inputs(wf, entry)
         logf = TMP / ("salmon_fail_%d.log" % idx)
         logf.write_text("")
         rf = run_shell(wf, cmd, {"STUB_SALMON_LOG": str(logf), "STUB_SALMON_MODE": mode},
@@ -611,6 +639,8 @@ def run_salmon_matrix():
         for rel in meta_outs + fmt_outs:
             check(not (wf / rel).exists(),
                   "Salmon failure published %s for %s (%s)" % (rel, name, mode))
+        check(not (wf / outs[0]).exists(),
+              "Salmon failure published %s for %s (%s)" % (outs[0], name, mode))
         expected = "meta_info.json missing" if mode == "no-meta" else "lib_format_counts.json missing"
         check(expected in (rf.stdout + rf.stderr),
               "Salmon failure diagnostic %r missing for %s: %s" % (expected, name, rf.stderr[-800:]))

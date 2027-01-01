@@ -219,32 +219,57 @@ output = [
 ]
 shell = """
 set -euo pipefail
-BCP1="{umi1_pattern}"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/umitools_extract.{sample}.XXXXXX")
+cleanup_umitools_extract() { rm -rf "$SCRATCH"; }
+trap cleanup_umitools_extract EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+OUTDIR="{config.out_dir}/umitools"
+mkdir -p "$OUTDIR"
+clear_rule_output "$OUTDIR/{sample}.umi_extract_1.fastq.gz"
+clear_rule_output "$OUTDIR/{sample}.umi_extract_2.fastq.gz"
+clear_rule_output "$OUTDIR/{sample}.umi_extract.log"
 if [ "{config.umi_discard_read}" != "0" ]; then
     echo "ERROR: umi_discard_read={config.umi_discard_read} requests the upstream R1/R2 read-discard option; this paired-end port fails closed for non-zero values" >&2
     exit 1
 fi
+BCP1="{umi1_pattern}"
 BCP2="{umi2_pattern}"
 if [ -z "$BCP1" ]; then
     echo "[oxo-flow-rnaseq] error: with_umi needs a UMI barcode pattern — set umi1_pattern in the [[sample_groups]] metadata (upstream samplesheet umi1_pattern column)" >&2
     exit 1
 fi
+BCP2_ARG=""
 if [ -n "$BCP2" ]; then
     BCP2_ARG="--bc-pattern2 $BCP2"
-else
-    BCP2_ARG=""
 fi
-umi_tools \\
-    extract \\
-    --bc-pattern "$BCP1" \\
-    $BCP2_ARG \\
-    -I {input[0]} \\
-    --read2-in={input[1]} \\
-    -S {sample}.umi_extract_1.fastq.gz \\
-    --read2-out={sample}.umi_extract_2.fastq.gz \\
-    > {sample}.umi_extract.log
-mkdir -p {config.out_dir}/umitools
-mv {sample}.umi_extract_1.fastq.gz {sample}.umi_extract_2.fastq.gz {sample}.umi_extract.log {config.out_dir}/umitools/
+EXTRACT_METHOD_FLAG=""
+if [ -n "{config.umitools_extract_method}" ]; then
+    EXTRACT_METHOD_FLAG="--extract-method={config.umitools_extract_method}"
+fi
+UMI_SEP_FLAG=""
+if [ -n "{config.umitools_umi_separator}" ]; then
+    UMI_SEP_FLAG="--umi-separator={config.umitools_umi_separator}"
+fi
+R1_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+R2_ABS=$(cd "$(dirname "{input[1]}")" && pwd)/$(basename "{input[1]}")
+( cd "$SCRATCH" && umi_tools extract --bc-pattern "$BCP1" $BCP2_ARG $EXTRACT_METHOD_FLAG $UMI_SEP_FLAG -I "$R1_ABS" --read2-in="$R2_ABS" -S "{sample}.umi_extract_1.fastq.gz" --read2-out="{sample}.umi_extract_2.fastq.gz" > "{sample}.umi_extract.log" )
+for f in {sample}.umi_extract_1.fastq.gz {sample}.umi_extract_2.fastq.gz; do
+    [ -s "$SCRATCH/$f" ] || { echo "ERROR: umi_tools extract produced missing or empty $f for {sample}" >&2; exit 1; }
+    gzip -t "$SCRATCH/$f" || { echo "ERROR: umi_tools extract produced an invalid gzip FASTQ for {sample}: $f" >&2; exit 1; }
+done
+[ -s "$SCRATCH/{sample}.umi_extract.log" ] || { echo "ERROR: umi_tools extract produced no log for {sample}" >&2; exit 1; }
+mv "$SCRATCH/{sample}.umi_extract_1.fastq.gz" "$OUTDIR/{sample}.umi_extract_1.fastq.gz"
+mv "$SCRATCH/{sample}.umi_extract_2.fastq.gz" "$OUTDIR/{sample}.umi_extract_2.fastq.gz"
+mv "$SCRATCH/{sample}.umi_extract.log" "$OUTDIR/{sample}.umi_extract.log"
+[ -s "$OUTDIR/{sample}.umi_extract_1.fastq.gz" ] && [ -s "$OUTDIR/{sample}.umi_extract_2.fastq.gz" ] && [ -s "$OUTDIR/{sample}.umi_extract.log" ] || { echo "ERROR: UMI extract outputs not published for {sample}" >&2; exit 1; }
 """
 when = "config.with_umi && !config.skip_umi_extract"
 [rules.resources]

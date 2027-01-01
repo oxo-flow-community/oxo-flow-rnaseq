@@ -550,6 +550,8 @@ def rsem_fixture_w(name, s1_reads=11, s2_reads=None):
     write(w / "results/reference/rsem_index/genome.idx.fa", "IDX\n")
     write(w / "logs/trim_gate/S1.pass", "1\n")
     write(w / "logs/trim_gate/S2.pass", "1\n")
+    write(w / "logs/mapped_gate/S1.pass", "1\n")
+    write(w / "logs/mapped_gate/S2.pass", "1\n")
     link_repo_utils(w)
     return w
 
@@ -670,10 +672,10 @@ def static_section():
     rsem_base = rules["rsem_calculateexpression"]
     rsem_umi = rules["rsem_calculateexpression_umi"]
     check(rsem_base["when"] ==
-          "(config.aligner == 'star_rsem' && !config.skip_alignment && !config.with_umi) && (%s)" % marker_gate,
+          "(config.aligner == 'star_rsem' && !config.skip_alignment && !config.with_umi) && (%s) && (%s)" % (marker_gate, marker_gate.replace("trim_gate", "mapped_gate")),
           "rsem_calculateexpression when gate unexpected: %r" % rsem_base["when"])
     check(rsem_umi["when"] ==
-          "(config.aligner == 'star_rsem' && !config.skip_alignment && config.with_umi) && (%s)" % marker_gate,
+          "(config.aligner == 'star_rsem' && !config.skip_alignment && config.with_umi) && (%s) && (%s)" % (marker_gate, marker_gate.replace("trim_gate", "mapped_gate")),
           "rsem_calculateexpression_umi when gate unexpected: %r" % rsem_umi["when"])
     check(rsem_base["input"][0] ==
           "{config.out_dir}/{config.aligner}/{sample}.Aligned.toTranscriptome.out.bam",
@@ -715,7 +717,7 @@ def static_section():
 
     umi = rules["umitools_prepareforrsem"]
     check(umi["when"] ==
-          "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')) && (%s)" % marker_gate,
+          "(config.with_umi && !config.skip_alignment && (config.aligner == 'star_salmon' || config.aligner == 'star_rsem' || config.aligner == 'bowtie2_salmon')) && (%s) && (%s)" % (marker_gate, marker_gate.replace("trim_gate", "mapped_gate")),
           "umitools_prepareforrsem when gate unexpected: %r" % umi["when"])
     for tok in ("set -euo pipefail",
                 'mktemp -d "${TMPDIR:-/tmp}/umitools_prepareforrsem.{sample}.XXXXXX"',
@@ -1262,6 +1264,7 @@ def rsem_section():
               "ALIGNED_TRANSCRIPTOME_READS=11\n")
         write(w / "results/reference/rsem_index/genome.grp", "GRP\n")
         write(w / ("logs/trim_gate/%s.pass" % sid), "1\n")
+        write(w / ("logs/mapped_gate/%s.pass" % sid), "1\n")
         tmpdir = new_tmpdir("rsem_meta_" + sid)
         log = TMP / ("rsem_meta_%s.log" % sid)
         log.write_text("")
@@ -1434,6 +1437,7 @@ def umi_section():
         write(w / "results/star_rsem/S1.umi_dedup.transcriptome.bam",
               "UMI_INPUT_READS=17\n")
         write(w / "logs/trim_gate/S1.pass", "1\n")
+        write(w / "logs/mapped_gate/S1.pass", "1\n")
         write(w / out_bam, "STALE\n")
         write(w / out_log, "STALE\n")
         tmpdir = new_tmpdir("umi_" + label)

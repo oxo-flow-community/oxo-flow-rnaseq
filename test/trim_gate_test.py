@@ -74,7 +74,7 @@ def is_downstream(rule):
 
 def static_checks():
     rules = load_rules()
-    check(len(rules) == 178, "expected 178 rule templates, got %d" % len(rules))
+    check(len(rules) == 181, "expected 181 rule templates, got %d" % len(rules))
     gate_rule = rules.get("trimmed_read_gate", (None, {}))[1]
     check(gate_rule.get("input") ==
           ["{config.out_dir}/trimgalore/{sample}_trimmed_2_val_2.fq.gz"],
@@ -85,7 +85,7 @@ def static_checks():
           "trimmed_read_gate shell does not call scripts/trim_gate.py")
 
     downstream = [name for name, (_f, r) in rules.items() if is_downstream(r)]
-    check(len(downstream) == 119, "expected 119 downstream rules, got %d" % len(downstream))
+    check(len(downstream) == 122, "expected 122 downstream rules, got %d" % len(downstream))
     for name in downstream:
         fname, rule = rules[name]
         inputs = [str(x) for x in rule.get("input", [])]
@@ -131,7 +131,7 @@ def static_checks():
           "metadata rule_count %r != %d" % (meta.get("rule_count"), len(rules)))
     check("trimmed_read_gate" in meta.get("scope", []),
           "metadata scope missing trimmed_read_gate")
-    print("  static contract: 119 post-trim rules gated, 178 templates, metadata aligned")
+    print("  static contract: 122 post-trim rules gated, 181 templates, metadata aligned")
 
 
 def write_fastq_gz(path, n):
@@ -222,7 +222,11 @@ elif tool == "STAR":
         r1, r2 = args[i + 1], args[i + 2]
         n = count_reads(r2)
         prefix = opt("--outFileNamePrefix", "sample.")
-        open(prefix + "Log.final.out", "w").write("Uniquely mapped reads %% | 90.00%%\n")
+        low_sample = os.environ.get("STUB_LOW_MAP_SAMPLE", "")
+        low_pct = os.environ.get("STUB_LOW_MAP_PCT", "2.00")
+        pref_base = os.path.basename(prefix)
+        pct = low_pct if (low_sample and pref_base.startswith(low_sample + ".")) else "90.00"
+        open(prefix + "Log.final.out", "w").write("Uniquely mapped reads %% | %s%%\n" % pct)
         open(prefix + "Log.out", "w").write("stub log\n")
         open(prefix + "Log.progress.out", "w").write("stub progress\n")
         open(prefix + "SJ.out.tab", "w").write("chr1\t1\t100\t+\t1\n")
@@ -362,6 +366,14 @@ def make_sandbox(tmp):
         wrapper.chmod(0o755)
     (bin_dir / "python").write_text('#!/bin/sh\nexec "%s" "$@"\n' % py)
     (bin_dir / "python").chmod(0o755)
+    # gawk shim: the STAR genomeGenerate rule uses upstream's gawk expression;
+    # macOS ships BSD awk only. Prefer real gawk when present.
+    (bin_dir / "gawk").write_text(
+        '#!/bin/sh\n'
+        'if command -v /opt/homebrew/bin/gawk >/dev/null 2>&1; then exec /opt/homebrew/bin/gawk "$@"; fi\n'
+        'if command -v /usr/local/bin/gawk >/dev/null 2>&1; then exec /usr/local/bin/gawk "$@"; fi\n'
+        'exec awk "$@"\n')
+    (bin_dir / "gawk").chmod(0o755)
     (bin_dir / "conda").write_text(
         '#!/usr/bin/env bash\n'
         'if [ "${1:-}" = "--version" ]; then echo "conda 4.12.0"; exit 0; fi\n'
@@ -381,9 +393,11 @@ def make_sandbox(tmp):
     return sb, bin_dir
 
 
-def run_workflow(sb, bin_dir, extra=(), min_trimmed_reads=1000):
+def run_workflow(sb, bin_dir, extra=(), min_trimmed_reads=1000, extra_env=None):
     env = dict(os.environ)
     env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+    if extra_env:
+        env.update(extra_env)
     log = pathlib.Path(sb).parent / "deseq2_input.log"
     cmd = [OXO, "run", "main.oxoflow", "-j", "2", "--skip-env-setup", "--yes",
            "--rerun", "-t", "quantification::deseq2_qc",
@@ -491,9 +505,11 @@ def engine_all_dropped_checks(tmp):
     """Re-run an initially green cohort at default min_trimmed_reads=10000.
 
     Both tiny fixture samples (S1 1200 reads, S2 5 reads) drop out of the
-    per-sample chain; the quant merge must fail closed with the all-dropped
-    guidance instead of calling R with zero quant files or leaving the stale
-    first-pass matrices in place.
+    per-sample chain; tx2gene must fail closed with the all-dropped guidance
+    and clear its stale first-pass mapping before tximport runs, so the run
+    never invokes R with zero quant files. The aggregation rules' own
+    all-dropped guards and stale-output clearing are exercised directly in
+    marker_filter_checks.
     """
     base = pathlib.Path(tmp) / "all_dropped"
     base.mkdir(parents=True, exist_ok=True)
@@ -505,8 +521,10 @@ def engine_all_dropped_checks(tmp):
               % (proc1.returncode, proc1.stderr[-2500:]))
         if proc1.returncode != 0:
             return
-        plan = engine_dry_plan([], ["quantification::tximport"])
-        outputs = plan["quantification::tximport"]["outputs_expanded"]
+        tx2gene_plan = engine_dry_plan([], ["quantification::tx2gene"])
+        tx2gene_outputs = tx2gene_plan["quantification::tx2gene"]["outputs_expanded"]
+        check((sandbox / "results/star_salmon/salmon.merged.tx2gene.tsv").is_file(),
+              "all-dropped baseline first pass missing tx2gene mapping")
         check((sandbox / "results/star_salmon/salmon.merged.gene_counts.tsv").is_file(),
               "all-dropped baseline first pass missing tximport matrix")
         proc2, _ = run_workflow(sandbox, bin_dir, min_trimmed_reads=10000)
@@ -514,6 +532,9 @@ def engine_all_dropped_checks(tmp):
         check(proc2.returncode != 0,
               "all-dropped rerun at min_trimmed_reads=10000 should fail closed; rc=%s"
               % proc2.returncode)
+        check("ERROR: tx2gene" in err,
+              "engine all-dropped rerun should fail closed at tx2gene: %r"
+              % err[-2000:])
         check("all samples were dropped" in err,
               "engine all-dropped rerun missing all-samples-dropped message: %r"
               % err[-2000:])
@@ -528,9 +549,9 @@ def engine_all_dropped_checks(tmp):
             marker = sandbox / ("logs/trim_gate/%s.pass" % s)
             check(marker.is_file() and marker.read_text().strip() == "0",
                   "engine all-dropped rerun marker for %s should be 0" % s)
-        present = existing_outputs(sandbox, outputs)
+        present = existing_outputs(sandbox, tx2gene_outputs)
         check(not present,
-              "engine all-dropped rerun left stale/partial tximport outputs: %r"
+              "engine all-dropped rerun left stale tx2gene outputs: %r"
               % present)
     finally:
         shutil.rmtree(base, ignore_errors=True)
@@ -553,6 +574,12 @@ def make_stub_bin(tmp, name):
         wrapper.chmod(0o755)
     (bin_dir / "python").write_text('#!/bin/sh\nexec "%s" "$@"\n' % py)
     (bin_dir / "python").chmod(0o755)
+    (bin_dir / "gawk").write_text(
+        '#!/bin/sh\n'
+        'if command -v /opt/homebrew/bin/gawk >/dev/null 2>&1; then exec /opt/homebrew/bin/gawk "$@"; fi\n'
+        'if command -v /usr/local/bin/gawk >/dev/null 2>&1; then exec /usr/local/bin/gawk "$@"; fi\n'
+        'exec awk "$@"\n')
+    (bin_dir / "gawk").chmod(0o755)
     return bin_dir
 
 
@@ -760,6 +787,8 @@ def write_rsem_fixture(w, s2_file=True):
                     "transcript_id\tgene_id\tgene_name\nT1\tG1\tGENE1\n")
     write_text_file(w / "logs/trim_gate/S1.pass", "1\n")
     write_text_file(w / "logs/trim_gate/S2.pass", "0\n")
+    write_text_file(w / "logs/mapped_gate/S1.pass", "1\n")
+    write_text_file(w / "logs/mapped_gate/S2.pass", "0\n")
 
 
 def write_tximport_fixture(w, s2_file=True):
@@ -773,6 +802,8 @@ def write_tximport_fixture(w, s2_file=True):
                         "Name\tLength\tEffectiveLength\tTPM\tNumReads\nT1\t100\t100\t1000\t5\n")
     write_text_file(w / "logs/trim_gate/S1.pass", "1\n")
     write_text_file(w / "logs/trim_gate/S2.pass", "0\n")
+    write_text_file(w / "logs/mapped_gate/S1.pass", "1\n")
+    write_text_file(w / "logs/mapped_gate/S2.pass", "0\n")
 
 
 def write_pseudo_fixture(w, mode, s2_file=True):
@@ -914,6 +945,11 @@ def marker_filter_checks(tmp):
 
     skip_old = '[ "$(cat "$gate")" = "1" ] || continue'
     skip_new = '[ "$(cat "$gate")" = "1" ] || true'
+    mapped_old = '[ "$(cat "$mapped")" = "1" ] || continue'
+    mapped_new = '[ "$(cat "$mapped")" = "1" ] || true'
+
+    def drop_skip_mutation(command):
+        return command.replace(skip_old, skip_new).replace(mapped_old, mapped_new)
 
     # --- tximport ---
     cmd = tximport_cmds["quantification::tximport"]
@@ -945,7 +981,7 @@ def marker_filter_checks(tmp):
           "tximport missing passing file did not fail closed: %r" % p.stderr[-800:])
     w4 = filter_work(tmp, "tximport_mutation")
     write_tximport_fixture(w4)
-    p = run_bash(cmd.replace(skip_old, skip_new), w4, bin_dir)
+    p = run_bash(drop_skip_mutation(cmd), w4, bin_dir)
     mut_out = w4 / "results/star_salmon/salmon.merged.gene_counts.tsv"
     if mut_out.is_file():
         mut_hdr, _rows = header_and_rows(mut_out)
@@ -985,7 +1021,7 @@ def marker_filter_checks(tmp):
           "rsem_merge_counts missing passing file did not fail closed: %r" % p.stderr[-800:])
     w4 = filter_work(tmp, "rsem_merge_mutation")
     write_rsem_fixture(w4)
-    p = run_bash(cmd.replace(skip_old, skip_new), w4, bin_dir)
+    p = run_bash(drop_skip_mutation(cmd), w4, bin_dir)
     mut_out = w4 / "results/star_rsem/rsem_merge_counts/all_samples.gene_counts.tsv"
     if mut_out.is_file():
         mut_hdr, _rows = header_and_rows(mut_out)
@@ -1025,7 +1061,7 @@ def marker_filter_checks(tmp):
           "tximport_rsem missing passing file did not fail closed: %r" % p.stderr[-800:])
     w4 = filter_work(tmp, "tximport_rsem_mutation")
     write_rsem_fixture(w4)
-    p = run_bash(cmd.replace(skip_old, skip_new), w4, bin_dir)
+    p = run_bash(drop_skip_mutation(cmd), w4, bin_dir)
     mut_out = w4 / "results/star_rsem/rsem.merged.gene_counts.tsv"
     if mut_out.is_file():
         mut_hdr, _rows = header_and_rows(mut_out)
@@ -1072,7 +1108,7 @@ def marker_filter_checks(tmp):
               "tximport_pseudo %s missing passing file did not fail closed: %r" % (mode, p.stderr[-800:]))
         w4 = filter_work(tmp, "tximport_pseudo_%s_mutation" % mode)
         write_pseudo_fixture(w4, mode)
-        p = run_bash(cmd.replace(skip_old, skip_new), w4, bin_dir)
+        p = run_bash(drop_skip_mutation(cmd), w4, bin_dir)
         mut_out = w4 / ("results/%s/%s.merged.gene_counts.tsv" % (mode, mode))
         if mut_out.is_file():
             mut_hdr, _rows = header_and_rows(mut_out)
@@ -1115,6 +1151,436 @@ def marker_filter_checks(tmp):
     print("  aggregation marker filters (tximport/rsem_merge_counts/tximport_rsem/tximport_pseudo both modes): mixed drop, missing-marker/file, all-dropped fail-closed + guard-removal mutations PASS")
 
 
+
+MAPPED_MARKER = "logs/mapped_gate/{sample}.pass"
+MAPPED_GATE = ("regex_extract('logs/mapped_gate/{sample}.pass', "
+               "'([01])', 1) == 1")
+EXPECTED_MAPPED_GATED = {
+    "bam_dedup_genome_umicollapse", "bam_dedup_genome_umitools",
+    "bam_dedup_genome_umitools_primary", "bam_dedup_genome_umitools_primary_stats",
+    "bam_dedup_genome_umitools_stats", "bam_dedup_transcriptome_umicollapse",
+    "bam_dedup_transcriptome_umitools", "bam_dedup_transcriptome_umitools_primary",
+    "bam_dedup_transcriptome_umitools_primary_stats",
+    "bam_dedup_transcriptome_umitools_stats", "bam_sort_transcriptome",
+    "bam_sort_transcriptome_bowtie2", "bedclip_combined", "bedclip_fw", "bedclip_rev",
+    "bigwig_combined", "bigwig_fw", "bigwig_rev", "biotype_multiqc", "dupradar",
+    "featurecounts", "genomecov_combined", "genomecov_fw", "genomecov_rev",
+    "markdup_skip_passthrough", "picard_markduplicates", "qualimap_rnaseq",
+    "rsem_calculateexpression", "rsem_calculateexpression_umi", "rseqc_bam_stat",
+    "rseqc_infer_experiment", "rseqc_inner_distance", "rseqc_junction_annotation",
+    "rseqc_junction_saturation", "rseqc_read_distribution", "rseqc_read_duplication",
+    "salmon_quant", "salmon_quant_bowtie2", "salmon_quant_umi",
+    "samtools_flagstat_dedup", "samtools_flagstat_markdup",
+    "samtools_flagstat_transcriptome_dedup", "samtools_idxstats_dedup",
+    "samtools_idxstats_markdup", "samtools_idxstats_transcriptome_dedup",
+    "samtools_index_dedup", "samtools_index_markdup", "samtools_index_primary",
+    "samtools_index_primary_transcriptome", "samtools_sort_name_transcriptome",
+    "samtools_sort_qualimap", "samtools_stats_dedup", "samtools_stats_markdup",
+    "samtools_stats_transcriptome_dedup", "samtools_view_primary",
+    "samtools_view_primary_transcriptome", "stringtie", "umitools_prepareforrsem",
+}
+PSEUDO_RULES = {
+    "multiqc_pseudo", "kallisto_quant_pseudo", "kallisto_quant_pseudo_bbsplit",
+    "kallisto_quant_pseudo_sortmerna", "kallisto_quant_pseudo_bowtie2",
+    "kallisto_quant_pseudo_ribodetector", "salmon_quant_pseudo",
+    "salmon_quant_pseudo_bbsplit", "salmon_quant_pseudo_sortmerna",
+    "salmon_quant_pseudo_bowtie2", "salmon_quant_pseudo_ribodetector",
+    "tx2gene_pseudo", "tximport_pseudo", "summarizedexperiment_pseudo",
+    "deseq2_qc_pseudo",
+}
+MAPPED_AGGREGATES = {"tx2gene", "tx2gene_rsem", "tximport", "rsem_merge_counts",
+                     "tximport_rsem"}
+
+
+def mapped_static_checks():
+    rules = load_rules()
+    check(len(rules) == 181, "expected 181 rule templates, got %d" % len(rules))
+    main_text = (ROOT / "main.oxoflow").read_text()
+    check("min_mapped_reads = 5" in main_text,
+          "main.oxoflow default min_mapped_reads should be 5 (upstream percent)")
+    gate_specs = {
+        "mapped_read_gate_star": ("{config.out_dir}/{config.aligner}/log/{sample}.Log.final.out", "star"),
+        "mapped_read_gate_hisat2": ("{config.out_dir}/{config.aligner}/log/{sample}.hisat2.summary.log", "hisat2"),
+        "mapped_read_gate_bowtie2": ("{config.out_dir}/{config.aligner}/log/{sample}.bowtie2.log", "bowtie2"),
+    }
+    for name, (log_path, aligner) in gate_specs.items():
+        fname, rule = rules[name]
+        check(rule.get("input") == [log_path, MARKER_INPUT],
+              "%s input wrong: %r" % (name, rule.get("input")))
+        check(rule.get("output") == [MAPPED_MARKER],
+              "%s output wrong: %r" % (name, rule.get("output")))
+        check("scripts/mapped_gate.py" in rule.get("shell", "") and
+              ("--aligner " + aligner) in rule.get("shell", "") and
+              '--min-mapped-reads "{config.min_mapped_reads}"' in rule.get("shell", ""),
+              "%s shell does not call mapped_gate.py with aligner/threshold" % name)
+        check(rule.get("when", "").count(GATE) == 1 and "skip_alignment" in rule.get("when", ""),
+              "%s when missing trim gate/skip_alignment: %r" % (name, rule.get("when")))
+    gated = {name for name, (_f, r) in rules.items()
+             if MAPPED_MARKER in [str(x) for x in r.get("input", [])]
+             and not name.startswith("mapped_read_gate_")}
+    check(gated == EXPECTED_MAPPED_GATED,
+          "mapped-gated rule set mismatch: extra=%r missing=%r"
+          % (sorted(gated - EXPECTED_MAPPED_GATED),
+             sorted(EXPECTED_MAPPED_GATED - gated)))
+    for name in sorted(gated):
+        fname, rule = rules[name]
+        inputs = [str(x) for x in rule.get("input", [])]
+        check(inputs[-2:] == [MAPPED_MARKER, MARKER_INPUT],
+              "%s (%s): mapped marker must precede trim marker: %r"
+              % (name, fname, inputs[-3:]))
+        when = rule.get("when", "")
+        check(when.count(MAPPED_GATE) == 1,
+              "%s (%s): mapped gate missing/duplicated: %r" % (name, fname, when))
+        check(when.count(GATE) == 1,
+              "%s (%s): trim gate missing/duplicated after mapped gating: %r"
+              % (name, fname, when))
+    for name in sorted(PSEUDO_RULES):
+        if name not in rules:
+            continue
+        blob = json.dumps(rules[name])
+        check("mapped_gate" not in blob,
+              "%s must remain unfiltered by min_mapped_reads (pseudo path)" % name)
+    for name in sorted(MAPPED_AGGREGATES):
+        fname, rule = rules[name]
+        expanded = json.dumps(rule.get("expand_inputs", []))
+        check(MAPPED_MARKER in expanded,
+              "%s (%s): mapped marker expand_input missing" % (name, fname))
+    for name in ("tximport", "rsem_merge_counts", "tximport_rsem"):
+        shell = rules[name][1].get("shell", "")
+        for token in ("mapped_gate", "min_mapped_reads"):
+            check(token in shell,
+                  "%s shell missing mapped-gate filter token %r" % (name, token))
+    pseudo = rules["tximport_pseudo"][1]
+    check("mapped_gate" not in json.dumps(pseudo),
+          "tximport_pseudo must stay trim-gate only")
+    meta = json.loads((ROOT / "metadata.json").read_text())
+    for name in gate_specs:
+        check(name in meta.get("scope", []),
+              "metadata scope missing %s" % name)
+    print("  mapped static contract: 58 alignment-dependent rules gated, 3 log gates, pseudo path unfiltered")
+
+
+def mapped_unit_checks(tmp):
+    script = str(ROOT / "scripts" / "mapped_gate.py")
+    work = pathlib.Path(tmp) / "mapped_unit"
+    work.mkdir(parents=True, exist_ok=True)
+    out = work / "marker" / "S1.pass"
+
+    def run(aligner, text, threshold="5", out_path=None):
+        log = work / ("log_%s.txt" % aligner)
+        log.write_text(text)
+        target = out_path or out
+        p = subprocess.run([sys.executable, script, "--aligner", aligner,
+                            "--alignment-log", str(log),
+                            "--min-mapped-reads", str(threshold),
+                            "--out", str(target)],
+                           capture_output=True, text=True)
+        return p, target
+
+    cases = [
+        ("star", "Uniquely mapped reads % | 5.00%\n", "1"),
+        ("star", "Uniquely mapped reads % | 4.99%\n", "0"),
+        ("bowtie2", "5.00% overall alignment rate\n", "1"),
+        ("bowtie2", "4.99% overall alignment rate\n", "0"),
+        ("hisat2", "Overall alignment rate: 5.00%\n", "1"),
+        ("hisat2", "Overall alignment rate: 4.99%\n", "0"),
+    ]
+    for aligner, text, expect in cases:
+        out.unlink(missing_ok=True)
+        p, _ = run(aligner, text)
+        got = out.read_text().strip() if out.exists() else None
+        check(p.returncode == 0 and got == expect,
+              "mapped_gate %s boundary wrong: rc=%s marker=%r expect=%r (%s)"
+              % (aligner, p.returncode, got, expect, p.stderr[-400:]))
+
+    # Missing percentage line: STAR/Bowtie2 default 0 (dropped), HISAT2 None=>pass with warning.
+    for aligner, expect, warn in (("star", "0", "treating as 0%"),
+                                  ("bowtie2", "0", "treating as 0%"),
+                                  ("hisat2", "1", "will not be filtered")):
+        out.unlink(missing_ok=True)
+        p, _ = run(aligner, "no mapped summary here\n")
+        got = out.read_text().strip() if out.exists() else None
+        check(p.returncode == 0 and got == expect and warn in p.stderr,
+              "mapped_gate %s missing-rate default wrong: rc=%s marker=%r stderr=%r"
+              % (aligner, p.returncode, got, p.stderr[-400:]))
+
+    # Malformed percentage, negative threshold, and missing log fail closed and clear stale marker.
+    for label, aligner, text, threshold in (
+            ("malformed", "star", "Uniquely mapped reads % | .%\n", "5"),
+            ("negative", "star", "Uniquely mapped reads % | 90.00%\n", "-1")):
+        out.write_text("1\n")
+        p, _ = run(aligner, text, threshold)
+        check(p.returncode != 0 and not out.exists(),
+              "mapped_gate %s did not fail closed / clear stale marker: rc=%s err=%r"
+              % (label, p.returncode, p.stderr[-400:]))
+    out.write_text("1\n")
+    missing = work / "no_such_log.txt"
+    p = subprocess.run([sys.executable, script, "--aligner", "star",
+                        "--alignment-log", str(missing),
+                        "--min-mapped-reads", "5", "--out", str(out)],
+                       capture_output=True, text=True)
+    check(p.returncode != 0 and not out.exists(),
+          "mapped_gate missing log did not fail closed / clear stale marker")
+    leftovers = [x.name for x in out.parent.iterdir() if x.name.startswith(".mapped_gate.")]
+    check(not leftovers, "mapped_gate left temp files behind: %r" % leftovers)
+    print("  mapped_gate.py boundary/defaults/missing/malformed/fail-closed unit checks passed")
+
+
+def mapped_engine_checks(tmp):
+    base = pathlib.Path(tmp) / "mapped_engine"
+    base.mkdir(parents=True, exist_ok=True)
+    sandbox, bin_dir = make_sandbox(base)
+    # Rule shells use the engine's env_clear allowlist, so the stub-only
+    # variables must be re-admitted explicitly via OXO_FLOW_ENV_PASSTHROUGH.
+    low_env = {"STUB_LOW_MAP_SAMPLE": "S2", "STUB_LOW_MAP_PCT": "2.00",
+               "OXO_FLOW_ENV_PASSTHROUGH": "STUB_LOW_MAP_SAMPLE,STUB_LOW_MAP_PCT"}
+    try:
+        # Default min_mapped_reads=5, min_trimmed_reads=1: both trimmed samples
+        # align (pre-mapped artifacts exist), S2 maps 2% and must be dropped
+        # from quantification/matrix while S1 keeps its 1200-read count.
+        proc, log = run_workflow(sandbox, bin_dir, min_trimmed_reads=1,
+                                 extra_env=low_env)
+        check(proc.returncode == 0,
+              "low-mapped baseline engine run failed: %s\n%s"
+              % (proc.returncode, proc.stderr[-3000:]))
+        if proc.returncode != 0:
+            return
+        for s in ("S1", "S2"):
+            check((sandbox / ("logs/trim_gate/%s.pass" % s)).read_text().strip() == "1",
+                  "low-mapped baseline trim marker for %s should be 1" % s)
+        check((sandbox / "logs/mapped_gate/S1.pass").read_text().strip() == "1",
+              "S1 mapped marker should be 1 (90%%)")
+        check((sandbox / "logs/mapped_gate/S2.pass").read_text().strip() == "0",
+              "S2 mapped marker should be 0 (2%% < 5%%)")
+        s2_log = sandbox / "results/star_salmon/log/S2.Log.final.out"
+        check(s2_log.is_file() and "2.00%" in s2_log.read_text(),
+              "S2 pre-mapped STAR alignment log missing/wrong")
+        check((sandbox / "results/star_salmon/log/S1.Log.final.out").is_file(),
+              "S1 STAR alignment log missing")
+        check((sandbox / "results/star_salmon/S1/quant.sf").is_file(),
+              "S1 Salmon quant missing")
+        check(not (sandbox / "results/star_salmon/S2/quant.sf").exists(),
+              "S2 (low-mapped) was quantified downstream")
+        header = matrix_header(sandbox)
+        check(header == ["gene_id", "gene_name", "S1"],
+              "low-mapped tximport matrix columns should be S1 only, got %r" % header)
+        rows = matrix_rows(sandbox)
+        check(rows.get("GENE1") == ["GENE1", "GENE1", "1200"],
+              "low-mapped S1 numeric count should be 1200, got %r" % (rows.get("GENE1"),))
+        log_text = log.read_text() if log.exists() else ""
+        hdr = log_text.splitlines()[0].split("\t") if log_text else []
+        check(hdr == ["gene_id", "gene_name", "S1"],
+              "low-mapped DESeq2 columns should be S1 only, got %r" % hdr)
+
+        # Threshold 0 disables the drop filter (2% >= 0): S2 joins the matrix with 5 reads.
+        shutil.rmtree(sandbox / "results")
+        shutil.rmtree(sandbox / ".oxo-flow", ignore_errors=True)
+        proc2, _ = run_workflow(sandbox, bin_dir,
+                                extra=["--arg", "min_mapped_reads=0"],
+                                min_trimmed_reads=1, extra_env=low_env)
+        check(proc2.returncode == 0,
+              "min_mapped_reads=0 engine run failed: %s\n%s"
+              % (proc2.returncode, proc2.stderr[-2500:]))
+        if proc2.returncode == 0:
+            check((sandbox / "logs/mapped_gate/S2.pass").read_text().strip() == "1",
+                  "min_mapped_reads=0 should pass the 2%% S2 sample")
+            hdr2 = matrix_header(sandbox)
+            check(hdr2 == ["gene_id", "gene_name", "S1", "S2"],
+                  "min_mapped_reads=0 matrix should include S2: %r" % hdr2)
+            row2 = matrix_rows(sandbox).get("GENE1")
+            check(row2 is not None and row2[-1] == "5",
+                  "min_mapped_reads=0 S2 numeric count should be 5, got %r" % (row2,))
+
+        # All samples below threshold: fail closed at tx2gene, never publish matrices.
+        shutil.rmtree(sandbox / "results")
+        shutil.rmtree(sandbox / ".oxo-flow", ignore_errors=True)
+        proc3, _ = run_workflow(sandbox, bin_dir,
+                                extra=["--arg", "min_mapped_reads=101"],
+                                min_trimmed_reads=1, extra_env=low_env)
+        err3 = (proc3.stderr or "") + (proc3.stdout or "")
+        check(proc3.returncode != 0,
+              "all-samples low-mapped run should fail closed; rc=%s" % proc3.returncode)
+        check("min_mapped_reads" in err3 and "mapped_gate" in err3,
+              "all-samples low-mapped error should name min_mapped_reads/mapped_gate: %r"
+              % err3[-2000:])
+        for s in ("S1", "S2"):
+            check((sandbox / ("logs/mapped_gate/%s.pass" % s)).read_text().strip() == "0",
+                  "all-dropped mapped marker for %s should be 0" % s)
+            check((sandbox / ("logs/trim_gate/%s.pass" % s)).read_text().strip() == "1",
+                  "all-dropped trim marker for %s should remain 1" % s)
+            check(not (sandbox / ("results/star_salmon/%s/quant.sf" % s)).exists(),
+                  "all-dropped run quantified %s" % s)
+        check(not (sandbox / "results/star_salmon/salmon.merged.gene_counts.tsv").exists(),
+              "all-dropped run published a stale matrix")
+
+        # Mutation: mapped_gate always passes leaks low-mapped S2 downstream.
+        shutil.rmtree(sandbox / "results")
+        shutil.rmtree(sandbox / ".oxo-flow", ignore_errors=True)
+        script = sandbox / "scripts/mapped_gate.py"
+        text = script.read_text()
+        old = "value = 1 if percent >= args.min_mapped_reads else 0"
+        check(old in text, "mutation target missing in scripts/mapped_gate.py")
+        script.write_text(text.replace(old, "value = 1", 1))
+        proc4, _ = run_workflow(sandbox, bin_dir, min_trimmed_reads=1,
+                                extra_env=low_env)
+        check(proc4.returncode == 0,
+              "mapped gate mutation run failed unexpectedly: %s\n%s"
+              % (proc4.returncode, proc4.stderr[-2000:]))
+        if proc4.returncode == 0:
+            hdr4 = matrix_header(sandbox)
+            row4 = matrix_rows(sandbox).get("GENE1")
+            check("S2" in hdr4 and row4 is not None and row4[-1] == "5",
+                  "mapped-gate mutation did not leak S2 (5 reads): %r %r"
+                  % (hdr4, row4))
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+# Two alternative transcript-identifier attributes so the selected sample's
+# quant file is observable in tx2gene.py output: top transcript "T1" matches
+# transcript_id, while "TXA" matches transcript_name only.
+TX2GENE_GTF = ('chr1\tsrc\ttranscript\t1\t100\t.\t+\t.\t'
+               'gene_id "G1"; gene_name "GN1"; transcript_id "T1"; transcript_name "TXA";\n'
+               'chr1\tsrc\ttranscript\t201\t300\t.\t+\t.\t'
+               'gene_id "G2"; gene_name "GN2"; transcript_id "T2"; transcript_name "TXB";\n')
+
+
+def _tx2gene_quant_path(w, rule, mode, sample):
+    if rule == "quantification::tx2gene":
+        return w / "results/star_salmon" / sample / "quant.sf"
+    if rule == "quantification::tx2gene_rsem":
+        return w / "results/star_rsem" / (sample + ".isoforms.results")
+    pa = mode
+    return w / "results" / pa / sample / ("abundance.tsv" if pa == "kallisto" else "quant.sf")
+
+
+def _tx2gene_write_quant(w, rule, mode, sample, content=None, tx="T1"):
+    path = _tx2gene_quant_path(w, rule, mode, sample)
+    if content is None:
+        if rule == "quantification::tx2gene_rsem":
+            content = ("transcript_id\tgene_id\tlength\tTPM\tFPKM\n"
+                       "%s\tG1\t100\t10\t5\n" % tx)
+        elif rule == "quantification::tx2gene_pseudo" and mode == "kallisto":
+            content = ("target_id\tlength\teff_length\test_counts\ttpm\n"
+                       "%s\t100\t90\t10\t5\n" % tx)
+        else:
+            content = ("Name\tLength\tEffectiveLength\tTPM\tNumReads\n"
+                       "%s\t100\t90\t10\t5\n" % tx)
+    write_text_file(path, content)
+
+
+def _tx2gene_write_markers(w, rule, trim1, trim2, mapped1=1, mapped2=1):
+    write_text_file(w / "logs/trim_gate/S1.pass", "%d\n" % trim1)
+    write_text_file(w / "logs/trim_gate/S2.pass", "%d\n" % trim2)
+    if rule != "quantification::tx2gene_pseudo":
+        write_text_file(w / "logs/mapped_gate/S1.pass", "%d\n" % mapped1)
+        write_text_file(w / "logs/mapped_gate/S2.pass", "%d\n" % mapped2)
+
+
+def tx2gene_selection_checks(tmp):
+    bin_dir = make_stub_bin(tmp, "tx2gene")
+    plans = {
+        ("quantification::tx2gene", ""): engine_dry_plan(
+            [], ["quantification::tx2gene"]),
+        ("quantification::tx2gene_rsem", "star_rsem"): engine_dry_plan(
+            ["aligner=star_rsem"], ["quantification::tx2gene_rsem"]),
+        ("quantification::tx2gene_pseudo", "salmon"): engine_dry_plan(
+            ["pseudo_aligner=salmon"], ["quantification::tx2gene_pseudo"]),
+        ("quantification::tx2gene_pseudo", "kallisto"): engine_dry_plan(
+            ["pseudo_aligner=kallisto"], ["quantification::tx2gene_pseudo"]),
+    }
+
+    def output_rel(rule, mode):
+        if rule == "quantification::tx2gene":
+            return "results/star_salmon/salmon.merged.tx2gene.tsv"
+        if rule == "quantification::tx2gene_rsem":
+            return "results/star_rsem/rsem.merged.tx2gene.tsv"
+        return "results/%s/%s.merged.tx2gene.tsv" % (mode, mode)
+
+    for (rule, mode), plan in plans.items():
+        entry = plan[rule]
+        cmd = entry["command"]
+        label = rule.split("::")[-1] + ("_" + mode if mode else "")
+        out_rel = output_rel(rule, mode)
+        scratch_prefix = rule.split("::")[-1] + "."
+
+        def fixture(name, trim1, trim2, mapped1=1, mapped2=1,
+                    s1_quant=True, s2_quant=True, s1_empty=False):
+            w = filter_work(tmp, "%s_%s" % (label, name))
+            write_text_file(w / "results/reference/gtf.processed.gtf", TX2GENE_GTF)
+            _tx2gene_write_markers(w, rule, trim1, trim2, mapped1, mapped2)
+            if s1_quant:
+                # S1's quant file selects the transcript_name attribute (TXA),
+                # so picking S1 instead of S2 is observable in the output.
+                _tx2gene_write_quant(w, rule, mode, "S1",
+                                     "" if s1_empty else None, tx="TXA")
+            if s2_quant:
+                _tx2gene_write_quant(w, rule, mode, "S2", tx="T1")
+            return w
+
+        # First lexicographically sorted sample dropped by trim gate (with a
+        # stale quant dir still present): must select S2 and clear stale output.
+        w = fixture("first_trim_dropped", 0, 1)
+        write_text_file(w / out_rel, "STALE\n")
+        p = run_bash(cmd, w, bin_dir)
+        out = w / out_rel
+        check(p.returncode == 0 and out.is_file() and "STALE" not in out.read_text(),
+              "%s first-dropped success failed: %s" % (label, p.stderr[-1000:]))
+        if out.is_file():
+            body = out.read_text()
+            check("T1\tG1" in body and "TXA" not in body,
+                  "%s output did not map selected S2 transcript: %r" % (label, body))
+        check_no_scratch(w, scratch_prefix, "%s first-dropped" % label)
+
+        # First sorted sample passes trim but is dropped by min_mapped_reads
+        # (alignment chains only); a stale S1 quant must not be selected.
+        if rule != "quantification::tx2gene_pseudo":
+            w = fixture("first_mapped_dropped", 1, 1, mapped1=0, mapped2=1)
+            p = run_bash(cmd, w, bin_dir)
+            out = w / out_rel
+            check(p.returncode == 0 and out.is_file() and "T1\tG1" in out.read_text()
+                  and "TXA" not in out.read_text(),
+                  "%s first-mapped-dropped failed or selected stale S1: %s"
+                  % (label, p.stderr[-1000:]))
+
+        # First sorted sample passes gates but quant file is missing (or empty):
+        # must skip to S2 because the quant file is not present/non-empty.
+        for qlabel, s1_empty in (("missing_quant", False), ("empty_quant", True)):
+            w = fixture("first_" + qlabel, 1, 1,
+                        s1_quant=qlabel != "missing_quant", s1_empty=s1_empty)
+            p = run_bash(cmd, w, bin_dir)
+            out = w / out_rel
+            check(p.returncode == 0 and out.is_file() and "T1\tG1" in out.read_text()
+                  and "TXA" not in out.read_text(),
+                  "%s first-%s fallback to S2 failed: %s"
+                  % (label, qlabel, p.stderr[-1000:]))
+
+        # Missing gate marker fails closed.
+        w = fixture("missing_marker", 1, 1)
+        write_text_file(w / out_rel, "STALE\n")
+        (w / "logs/trim_gate/S1.pass").unlink()
+        p = run_bash(cmd, w, bin_dir)
+        check(p.returncode != 0 and "missing trim gate marker for S1" in p.stderr,
+              "%s missing marker did not fail closed: %r" % (label, p.stderr[-800:]))
+        check(not (w / out_rel).exists(),
+              "%s missing marker left stale output" % label)
+
+        # All samples dropped fails closed with gate-specific error and no output.
+        w = fixture("all_dropped", 0, 0, mapped1=0, mapped2=0)
+        write_text_file(w / out_rel, "STALE\n")
+        p = run_bash(cmd, w, bin_dir)
+        err = (p.stderr or "") + (p.stdout or "")
+        check(p.returncode != 0 and "all samples were dropped" in err
+              and "no sample passed" in err,
+              "%s all-dropped did not fail closed: %r" % (label, err[-800:]))
+        check("min_trimmed_reads" in err and
+              (rule == "quantification::tx2gene_pseudo" or "min_mapped_reads" in err),
+              "%s all-dropped message should name gates: %r" % (label, err[-800:]))
+        check(not (w / out_rel).exists(),
+              "%s all-dropped published stale output" % label)
+        check_no_scratch(w, scratch_prefix, "%s all-dropped" % label)
+    print("  tx2gene/tx2gene_rsem/tx2gene_pseudo first-sorted-passing selection, fallback, fail-closed PASS")
+
 def main():
     if not (os.path.isfile(OXO) or shutil.which(OXO)):
         raise SystemExit("oxo-flow binary not available (pass path or set OXO)")
@@ -1123,19 +1589,29 @@ def main():
     # unit boundary, or the executed engine run) so each mutation exercises
     # its targeted check without re-running unrelated engine closures.
     only = os.environ.get("TRIM_GATE_ONLY", "all")
-    if only not in ("all", "static", "unit", "engine", "filters"):
-        raise SystemExit("TRIM_GATE_ONLY must be all, static, unit, engine or filters")
+    if only not in ("all", "static", "unit", "engine", "filters",
+                    "mapped-static", "mapped-unit", "mapped-engine", "tx2gene"):
+        raise SystemExit("TRIM_GATE_ONLY must be all, static, unit, engine, filters, "
+                         "mapped-static, mapped-unit, mapped-engine or tx2gene")
     if only in ("all", "static"):
         static_checks()
+    if only in ("all", "mapped-static"):
+        mapped_static_checks()
     with tempfile.TemporaryDirectory(prefix="rnaseq-trim-gate-") as tmp:
         if only in ("all", "unit"):
             script_unit_checks(tmp)
+        if only in ("all", "mapped-unit"):
+            mapped_unit_checks(tmp)
         if only in ("all", "engine"):
             engine_run_checks(tmp)
             engine_all_dropped_checks(tmp)
+        if only in ("all", "mapped-engine"):
+            mapped_engine_checks(tmp)
         if only in ("all", "filters"):
             custom_content_drop_checks(tmp)
             marker_filter_checks(tmp)
+        if only in ("all", "tx2gene"):
+            tx2gene_selection_checks(tmp)
     if failures:
         print("\n%d trim-gate FAILURE(S)" % len(failures))
         for f in failures:

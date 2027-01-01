@@ -17,8 +17,10 @@ counts, RSeQC / dupRadar / Qualimap QC, DESeq2 sample-level QC (PCA, sample
 distances, size factors), strand-specific bigWig tracks, and one final
 MultiQC report with the nf-core/rnaseq custom content. The pipeline follows
 the upstream default path (aligner `star_salmon`, trimmer `trimgalore`),
-with every tool version pinned to nf-core/rnaseq 3.28.0 and the port's
-documented command deviations recorded in [`PORTING.md`](PORTING.md) — from raw
+with tool versions pinned to the upstream nf-core/rnaseq 3.28.0 module
+environments (the few port-only additions are recorded in
+[`PORTING.md`](PORTING.md)) and the port's documented command deviations
+recorded in [`PORTING.md`](PORTING.md) — from raw
 FASTQs to a single report with gene counts, transcript-level quantification
 and per-sample QC.
 
@@ -81,6 +83,14 @@ may also set `config.star_index` / `config.hisat2_index` /
 `config.kallisto_index` to your own index directories, which are validated and
 staged instead of rebuilt.
 
+`prepare_genome::star_index` mirrors upstream `STAR_GENOMEGENERATE`
+(`modules/nf-core/star/genomegenerate/main.nf:6,31,48,57-58`): it indexes the
+FASTA with `samtools faidx`, computes `--genomeSAindexNbases` with the upstream
+`gawk` `NUM_BASES` formula (capped at 14; 10 for the 4.2 Mb fixture) and passes
+`--limitGenomeGenerateRAM` equal to 90% of the rule's effective memory. The
+rule requests upstream `process_high` resources (12 CPUs / 72 GB,
+`conf/base.config:43-47`).
+
 **rRNA removal reference (`remove_ribo_rna = true`):**
 `ribo_database_manifest` is a local manifest file; each non-empty line must be
 a **local path** to an rRNA FASTA file (plain or `.gz`).
@@ -108,9 +118,9 @@ The repository ships tiny synthetic fixtures for all of the above
 (`test/fixtures/`), so the default config validates and dry-runs cleanly.
 
 **Compute:** per-rule resources reproduce the upstream process labels
-(`[rules.resources]`). On the default `star_salmon` path, STAR alignment is the
-most demanding rule — 12 CPUs / 72 GB; the majority of rules run on 6 CPUs /
-36 GB or 1 CPU / 6 GB. Gated branches declare larger rules: UMI UMICollapse
+(`[rules.resources]`). On the default `star_salmon` path, STAR alignment and the
+STAR index builder are the most demanding rules — 12 CPUs / 72 GB; the majority
+of rules run on 6 CPUs / 36 GB or 1 CPU / 6 GB. Gated branches declare larger rules: UMI UMICollapse
 dedup (`with_umi = true`, `umi_dedup_tool = "umicollapse"`; genome and
 transcriptome chains) and the HISAT2 index builder (`aligner = "hisat2"`) each
 request 12 CPUs / 200 GB. Plan node capacity and `--max-memory` for the branch
@@ -118,10 +128,16 @@ you intend to run (see "Sizing" below).
 
 **Tool delivery and environments:** conda environments with pinned versions.
 Every rule declares `[rules.environment] conda = "envs/<tool>.yaml"` (38
-environments in `envs/`), with each package version pinned exactly to the
-upstream nf-core/rnaseq 3.28.0 module environment (e.g. `star=2.7.11b`,
-`salmon=2.11.0`, `multiqc=1.35`; `envs/cat_fastq.yaml` carries the upstream
-CAT_FASTQ coreutils/grep/gzip/lbzip2/sed/tar pins). No containers are used —
+environments in `envs/`), with each package version pinned to the upstream
+nf-core/rnaseq 3.28.0 module environment where upstream provides one (e.g.
+`star=2.7.11b`, `salmon=2.11.0`, `multiqc=1.35`, `subread=2.1.1`,
+`ucsc-bedclip=482`, `ucsc-bedgraphtobigwig=482`, `sylph-tax=1.9.0`;
+`envs/cat_fastq.yaml` carries the upstream CAT_FASTQ
+coreutils/grep/gzip/lbzip2/sed/tar pins). Documented port-only additions are
+`samtools=1.25` in `envs/umitools.yaml` and `envs/umicollapse.yaml` (for the
+transcriptome scratch index and `samtools quickcheck`; upstream runs
+`SAMTOOLS_INDEX` as a separate process in its samtools environment) plus the
+merged python/multiqc entries in `PORTING.md` row 32. No containers are used —
 you need **conda or mamba** installed. `oxo-flow run` creates each
 content-addressed conda environment (`<name>-<hash8>`, hash of the YAML
 content) on first use and reuses it; no manual activation is required. To
@@ -290,6 +306,21 @@ Key points:
   MultiQC fail_trimmed table; if every sample is dropped the run fails closed
   before quantification. The shipped fixtures have 1200 reads/sample, so a
   fixture smoke run needs a lower threshold (e.g. `min_trimmed_reads=1000`).
+- **Mapped-read threshold:** `min_mapped_reads` (default `5`) is a **percentage**
+  of uniquely/overall mapped reads, matching upstream
+  (`nextflow_schema.json:511-516`). After alignment,
+  `mapped_read_gate_star` / `_hisat2` / `_bowtie2` parse the active aligner log
+  into `logs/mapped_gate/{sample}.pass` (`1` when
+  `percent >= min_mapped_reads`, `0` otherwise; a missing HISAT2 rate passes
+  with a warning, a missing STAR/Bowtie2 rate is treated as 0 like upstream).
+  Samples with marker `0` are excluded from alignment-derived quantification,
+  markdup/UMI dedup, StringTie, featureCounts, BAM QC and bigWig and from the
+  tximport/DESeq2 matrices; pseudo-alignment (`salmon`/`kallisto`) is not gated
+  on it (`workflows/rnaseq/main.nf:414-471`). If every sample fails a gate the
+  tx2gene/aggregation rules fail closed. The MultiQC `fail_mapped` table uses
+  the same threshold. The shipped fixtures map at the stub rate (90% / 95%),
+  so the default `min_mapped_reads=5` keeps them; set `min_mapped_reads=0` only
+  when you intentionally want all aligned samples retained.
 
 #### Sizing `--max-threads` and `--max-memory` on shared servers
 
@@ -359,9 +390,14 @@ The default fixture cohort is the inline `[[sample_groups]]` table
 
 #### `[config]` keys
 
-All upstream `params.*` of the ported path are exposed as `[config]` keys with
-the upstream defaults. Main/default-path keys are listed first; keys for
-default-off/gated branches follow in separate tables.
+The parameters listed below are exposed as `[config]` keys with the upstream
+defaults. Upstream parameters that are not listed here (for example
+`rseqc_modules`, `tin`, `skip_preseq`, `skip_biotype_qc`, `skip_qualimap`,
+`skip_dupradar`, `skip_rseqc`, `multiqc_title`, `seq_platform`, `seq_center`,
+and the per-tool `extra_*_args` overrides) are not ported — see
+"Supported branches and known limitations" and "Not ported". Main/default-path
+keys are listed first; keys for default-off/gated branches follow in separate
+tables.
 
 | config key | upstream | default | notes |
 |---|---|---|---|
@@ -375,18 +411,18 @@ default-off/gated branches follow in separate tables.
 | `pseudo_aligner` | `--pseudo_aligner` | (empty) | empty = alignment-mode Salmon only; `salmon` / `kallisto` ported (see "Supported branches and known limitations") |
 | `bowtie2_index` | `--bowtie2_index` | (empty) | empty = built from `transcript_fasta` by the `bowtie2_index` builder when the branch is enabled; a user-supplied path is symlinked in |
 | `kallisto_index` | `--kallisto_index` | (empty) | empty = built from `transcript_fasta` by the `kallisto_index` builder when the branch is enabled; a user-supplied path is symlinked in |
-| `pseudo_aligner_kmer_size` | `--pseudo_aligner_kmer_size` | `31` | `kallisto index -k` (upstream default) |
+| `pseudo_aligner_kmer_size` | `--pseudo_aligner_kmer_size` | `31` | guarded `-k` for both `kallisto index` and `salmon index` builders (`conf/modules/prepare_genome.config:101-118`, `modules/nf-core/salmon/index/main.nf:43-49`; upstream default 31) |
 | `gene_bed` | `--gene_bed` | `test/fixtures/reference/gene.bed` | 12-column BED for RSeQC; empty = derived from the GTF by `prepare_genome::gene_bed` (ea-utils gtf2bed) |
 | `chrom_sizes` | `--chrom_sizes` | `test/fixtures/reference/chrom_sizes.txt` | UCSC chrom.sizes for the bigWig rules; empty = derived from the fasta by `prepare_genome::chrom_sizes` (`samtools faidx`) |
-| `transcript_fasta` | `--transcript_fasta` | `test/fixtures/reference/transcripts.fa` | Salmon alignment-mode quant + the bowtie2 / salmon / kallisto index builders; empty = derived from fasta + gtf by `prepare_genome::transcript_fasta` (RSEM); plain or `.gz` paths accepted; with `gencode=true` the header `\|`-joined identifiers are truncated (`cut -d '\|' -f1`, upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE) — the same truncation also applies to a user-provided transcript FASTA when `gencode=true` |
+| `transcript_fasta` | `--transcript_fasta` | `test/fixtures/reference/transcripts.fa` | Salmon alignment-mode quant + the bowtie2 / salmon / kallisto index builders + the `with_umi` transcriptome coordinate sort of alignment modes (including `star_rsem`); empty = derived from fasta + gtf by `prepare_genome::transcript_fasta` (RSEM); plain or `.gz` paths accepted; with `gencode=true` the header `\|`-joined identifiers are truncated (`cut -d '\|' -f1`, upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE) — the same truncation also applies to a user-provided transcript FASTA when `gencode=true` |
 | `gff` | `--gff` | (empty) | annotation in GFF3 format; set instead of `gtf` — converted to GTF by `prepare_genome::gffread_gtf` (gffread `--keep-exon-attrs -F -T`, plain or `.gz`) |
 | `additional_fasta` | `--additional_fasta` | (empty) | extra genome sequences (e.g. ERCC spike-ins): concatenated onto the genome and appended to the GTF as transgenes (fasta2gtf.py, biotype from `featurecounts_group_type` — or `gene_type` when `gencode=true`), like upstream CUSTOM_CATADDITIONALFASTA; plain or `.gz` |
 | `skip_gtf_filter` | `--skip_gtf_filter` | `false` | skip CUSTOM_GTFFILTER (GTF filtered to the genome's sequence names; runs when the upstream `filter_gtf_needed` gate holds) |
 | `skip_gtf_transcript_filter` | `--skip_gtf_transcript_filter` | `false` | keep GTF lines without a `transcript_id` (gtffilter.py `--skip_transcript_id_check`) |
 | `gencode` | (GENCODE genome config) | `false` | **Set for GENCODE/Ensembl annotations.** Switches featureCounts/biotype grouping to `-g gene_type` (instead of `featurecounts_group_type`), sets `additional_fasta` transgenes to `gene_type`, truncates `\|`-joined transcript-FASTA headers (`cut -d '\|' -f1`, upstream PREPROCESS_TRANSCRIPTS_FASTA_GENCODE), and passes `--gencode` to the Salmon pseudo index. tx2gene/tximport keeps `gtf_group_features` (default `gene_id`) as upstream does |
-| `salmon_quant_libtype` | `--salmon_quant_libtype` | (empty) | empty = derive from `strandedness` (forward → ISF, reverse → ISR, else IU); set e.g. `A` for auto-detection |
-| `min_trimmed_reads` | `--min_trimmed_reads` | `10000` | chain-wide per-sample drop filter (integer read count): `fastq_qc::trimmed_read_gate` counts each sample's trimmed R2 FASTQ once (4-line records) into `logs/trim_gate/{sample}.pass` (`1` pass / `0` drop, threshold `reads >= min_trimmed_reads`); every post-trim per-sample rule declares the marker input and gates its `when` on it, aggregation rules filter quant inputs by the marker, and `stage_multiqc.sh`/`multiqc_custom_content.py` exclude dropped samples from downstream contributors; if every sample is dropped (zero passing markers, e.g. threshold above all samples' trimmed reads), `tximport`/`tximport_rsem`/`tximport_pseudo`/`rsem_merge_counts` fail closed before R/merge with an error naming `min_trimmed_reads` and the `logs/trim_gate` markers, exit nonzero, remove stale declared outputs, and publish no empty/placeholder matrices (adjust `min_trimmed_reads` to your data or use `skip_trimming=true` where appropriate); bypassed when `skip_trimming=true` (marker `1`, upstream runs no trim-count drop filter there); also drives the MultiQC fail_trimmed table (`n <= threshold` listing quirk preserved) |
-| `min_mapped_reads` | `--min_mapped_reads` | `5` | read-count threshold for the MultiQC fail_mapped table |
+| `salmon_quant_libtype` | `--salmon_quant_libtype` | (empty) | empty = derive from `strandedness` (forward → ISF, reverse → ISR, else IU); set e.g. `A` for auto-detection. Values are validated against the upstream list (`A,U,SF,SR,IS,IU,ISF,ISR,OS,OU,OSF,OSR,MS,MU,MSF,MSR`); an invalid value logs the upstream warning (`[Salmon Quant] Invalid library type specified '--libType=<v>', defaulting to auto-detection with '--libType=A'.`) and falls back to `A` (`conf/modules/quantify_pseudo_alignment.config:7-24`) |
+| `min_trimmed_reads` | `--min_trimmed_reads` | `10000` | chain-wide per-sample drop filter (integer read count): `fastq_qc::trimmed_read_gate` counts each sample's trimmed R2 FASTQ once (4-line records) into `logs/trim_gate/{sample}.pass` (`1` pass / `0` drop, threshold `reads >= min_trimmed_reads`); all 122 post-trim marker-gated per-sample rules declare the marker input and gate their `when` on it (58 alignment-derived rules also require the mapped-read marker), aggregation rules filter quant inputs by both markers, and `stage_multiqc.sh`/`multiqc_custom_content.py` exclude dropped samples from downstream contributors; if every sample is dropped (zero passing markers, e.g. threshold above all samples' trimmed reads), `tx2gene*`/`tximport*`/`rsem_merge_counts` fail closed before R/merge with an error naming `min_trimmed_reads`, `min_mapped_reads` and the `logs/trim_gate`/`logs/mapped_gate` markers, exit nonzero, remove stale declared outputs, and publish no empty/placeholder matrices (adjust `min_trimmed_reads` to your data or use `skip_trimming=true` where appropriate); bypassed when `skip_trimming=true` (marker `1`, upstream runs no trim-count drop filter there); also drives the MultiQC fail_trimmed table (`n <= threshold` listing quirk preserved) |
+| `min_mapped_reads` | `--min_mapped_reads` | `5` | **percentage** mapped-read threshold (not a read count; upstream default 5%) applied once per sample after alignment into `logs/mapped_gate/{sample}.pass` (`1` when mapped percent `>= min_mapped_reads`, `0` drop; `conf/base.config` / `workflows/rnaseq/main.nf:414-471`, `nextflow_schema.json:511-516`). Excludes failing samples from alignment-derived quantification, markdup/UMI dedup, StringTie, featureCounts, BAM QC and bigWig plus tximport/DESeq2 matrices; pseudo-alignment is not filtered; failing markers are reported in the MultiQC fail_mapped table; an all-dropped cohort fails closed at tx2gene/tximport |
 | `stranded_threshold` | `--stranded_threshold` | `0.8` | RSeQC strand classification fraction (0–1) |
 | `unstranded_threshold` | `--unstranded_threshold` | `0.1` | RSeQC strand classification fraction (0–1) |
 | `featurecounts_group_type` | `--featurecounts_group_type` | `gene_biotype` | GTF attribute used as the group feature (biotype table + `additional_fasta` transgenes); ignored for featureCounts/transgenes when `gencode=true` (uses `gene_type`) |
@@ -417,11 +453,12 @@ its gate key (`with_umi`, `remove_ribo_rna`, or `skip_bbsplit=false`) and see
 |---|---|---|---|
 | `with_umi` | `--with_umi` | `false` | UMI extraction (UMI-tools) + UMI-tools/UMICollapse dedup branch |
 | `skip_umi_extract` | `--skip_umi_extract` | `false` | skip UMI-tools extraction and use already-UMI-annotated reads |
+| `umitools_extract_method` | `--umitools_extract_method` | `string` | passed to UMI-tools extract `--extract-method` (`string` or `regex`; upstream schema default `string`, `conf/modules/trimgalore.config:54-60`, `nextflow_schema.json:378-384`) |
 | `umi_dedup_tool` | `--umi_dedup_tool` | `umitools` | `umitools` or `umicollapse` (UMICollapse requests 12 CPUs / 200 GB in the genome and transcriptome chains) |
 | `umitools_grouping_method` | `--umitools_grouping_method` | `directional` | passed to UMI-tools `--method` and mapped to UMICollapse `--algo` (`directional→dir`, `adjacency→adj`, `cluster→cc`); UMICollapse accepts only those three (UMI-tools-only `unique`/`percentile` fail closed) and resolves its jar dynamically from the installed wrapper's share directory |
 | `umitools_dedup_stats` | `--umitools_dedup_stats` | `false` | emit UMI-tools dedup stats |
 | `umitools_dedup_primary_only` | `--umitools_dedup_primary_only` | `false` | restrict dedup output to primary alignments |
-| `umitools_umi_separator` | `--umitools_umi_separator` | (empty) | when non-empty passed as `--umi-separator` (UMI-tools) / `--umi-sep` (UMICollapse) |
+| `umitools_umi_separator` | `--umitools_umi_separator` | (empty) | when non-empty passed as `--umi-separator` to UMI-tools extract and UMI-tools dedup, and `--umi-sep` to UMICollapse (`conf/modules/trimgalore.config:54-60`; upstream extract and dedup must agree on the separator) |
 | `umi_discard_read` | `--umi_discard_read` | `0` | only `0` is supported; `1`/`2` (upstream R1/R2 read-discard option after UMI extraction) fail closed instead of dropping a mate |
 | `save_umi_intermeds` | `--save_umi_intermeds` | `false` | accepted for parity; UMI intermediates are kept at results/ paths regardless |
 | `skip_bbsplit` | `--skip_bbsplit` | `true` | BBSplit genome-filtering branch is off by default; set `false` to enable (gate: `!skip_bbsplit` only; not gated by `skip_qc`) |
@@ -592,7 +629,9 @@ report):
   `min_trimmed_reads = 10000`).
 - **Alignment:** `results/<aligner>/log/<id>.Log.final.out` unique mapping
   rate, `samtools_stats`, and RSeQC `infer_experiment` against your declared
-  `strandedness`; check `fail_mapped_samples_mqc.tsv`.
+  `strandedness`; check `fail_mapped_samples_mqc.tsv` and
+  `logs/mapped_gate/<id>.pass` (marker `0` means the sample was below
+  `min_mapped_reads` percent and excluded downstream).
 - **Duplicates/complexity:** Picard
   `results/<aligner>/picard_metrics/<id>.markdup.sorted.metrics.txt`, dupRadar
   plots, Qualimap `results/<aligner>/qualimap/<id>/`.
@@ -653,6 +692,20 @@ Known limitations and deviations:
   for parity; intermediates are kept under `results/` regardless.
 - `pipeline_info/` is not produced; MultiQC custom content is published under
   `results/multiqc/` instead.
+- `rseqc_modules` subset selection is not ported: when `skip_qc=false` all
+  seven RSeQC rules run. The upstream per-module `skip_rseqc` and the other
+  BAM-QC toggles (`skip_preseq`, `skip_biotype_qc`, `skip_qualimap`,
+  `skip_dupradar`) are also not exposed — `skip_qc` is the single BAM-QC
+  switch (`subworkflows/local/utils_nfcore_rnaseq_pipeline/main.nf:756-782`
+  lists upstream's selectable modules including `tin`/`preseq`, which are not
+  ported).
+- `multiqc_title`/`--title` is not exposed, and the MultiQC report is always
+  published to `results/multiqc/<aligner>/`; upstream omits `/<aligner>` when
+  `skip_alignment=true` (`conf/modules/multiqc.config:7-14`).
+- `seq_platform` and `seq_center` are not exposed (STAR read groups carry
+  `ID`/`SM` only; upstream schema `nextflow_schema.json:518-529`).
+- Per-tool `extra_*_args` overrides (e.g. `extra_salmon_index_args`,
+  `extra_kallisto_quant_args`) are not exposed.
 
 See [`PORTING.md`](PORTING.md) for the detailed rule-by-rule porting notes and
 per-rule deviations.
@@ -667,6 +720,55 @@ per-rule deviations.
 - `--use_gpu_ribodetector` (the port always runs `ribodetector_cpu`).
 - `contaminant_screening_input = unmapped` (upstream STAR `Unmapped.out` reads;
   the port supports `trimmed` and fails closed on other values).
+- `rseqc_modules` subset selection and the `skip_rseqc` / `skip_dupradar` /
+  `skip_qualimap` / `skip_biotype_qc` / `skip_preseq` toggles (`skip_qc` is the
+  only switch; all seven RSeQC rules run when `skip_qc=false`).
+- `tin` and `preseq` BAM-QC modules.
+- `multiqc_title` / `--title`; `seq_platform` / `seq_center` read-group fields;
+  per-tool `extra_*_args` overrides.
+- The upstream `skip_alignment=true` MultiQC publish-path variant
+  (`results/multiqc/` without `/<aligner>`); the port always publishes under
+  `results/multiqc/<aligner>/`.
+
+### Upstream alignment audit (2027-01-01)
+
+An independent audit of this port against nf-core/rnaseq 3.28.0
+(`f24c6c0e9469d04975d87c3a8bf9020800978782`) found and this branch fixes:
+
+| finding | upstream anchor | fix |
+|---|---|---|
+| STAR index omitted `--genomeSAindexNbases` / `--limitGenomeGenerateRAM` and used 8 CPUs / 16 GB | `modules/nf-core/star/genomegenerate/main.nf:6,31,48,57-58`; `conf/base.config:43-47` | compute upstream `NUM_BASES` with `samtools faidx` + `gawk` and pass both flags; 12 CPUs / 72 GB; covered by `star_index_test.sh` argv/derivation/fail-closed tests |
+| `min_mapped_reads` was only a MultiQC table threshold, not a sample filter | `workflows/rnaseq/main.nf:414-471`; `subworkflows/local/align_star/main.nf:11-24`; `subworkflows/local/align_bowtie2/main.nf:11-25`; `subworkflows/local/utils_nfcore_rnaseq_pipeline/main.nf:836-849`; `nextflow_schema.json:511-516` | added `mapped_read_gate_star/_hisat2/_bowtie2` + `scripts/mapped_gate.py`, gated 58 alignment-derived rules on `logs/mapped_gate/{sample}.pass`, filtered tx2gene/tximport/merge aggregation on both gates; pseudo-alignment stays unfiltered |
+| `tx2gene*` assumed the first samples-list quant dir existed | `subworkflows/nf-core/quant_tximport_summarizedexperiment/main.nf:41-44,63-68`; `subworkflows/nf-core/fastq_fastqc_umitools_trimgalore/main.nf:87-103` | select first lexicographically sorted sample passing trim+mapped gates (trim only for pseudo) with non-empty quant; fail closed only when none; stale output cleared |
+| MultiQC omitted HISAT2 summaries and contaminant-screening outputs | `workflows/rnaseq/main.nf:365,756,764,783-785` | added expand inputs/staging for `.hisat2.summary.log`, Kraken2 report, Bracken `.txt`, Sylph-tax `.sylphmpa` with conditional requiredness |
+| `salmon_index` ignored `pseudo_aligner_kmer_size` | `conf/modules/prepare_genome.config:101-118`; `modules/nf-core/salmon/index/main.nf:43-49` | guarded `-k {config.pseudo_aligner_kmer_size}` |
+| non-primary UMI dedup variants lacked scratch/clear/validation; transcriptome UMI-tools wrote an undeclared index beside the input; dead template conditionals | `subworkflows/nf-core/bam_dedup_stats_samtools_umitools/main.nf:45-54`; `subworkflows/nf-core/bam_sort_stats_samtools/main.nf:18-26`; `conf/modules/quantify_bam_salmon.config:77-84,143-150` | hardened the four non-primary genome/transcriptome UMI-tools/UMICollapse shells (scratch symlink BAM+BAI, index in scratch, `samtools quickcheck`, stale clear, non-empty validation, dynamic jar), removed dead conditionals, rerun/failure tests |
+| `umitools_extract_umis` ignored `umitools_extract_method`/`umitools_umi_separator` and wrote without scratch/clear/validation | `conf/modules/trimgalore.config:54-60`; `nextflow_schema.json:378-384` | exposed `umitools_extract_method` (default `string`), passed `--extract-method`/`--umi-separator` to extract, hardened scratch/clear/gzip validation |
+| `salmon_quant_libtype` was unvalidated | `conf/modules/quantify_pseudo_alignment.config:7-24` | validate all 16 upstream libtypes and fall back to `A` with the upstream warning |
+| env pin/doc mismatches (`subread=2.0.6`, `bedgraphtobigwig=469`, sylph-tax `1.2.0` text) | `modules/nf-core/subread/featurecounts/environment.yml:7`; `modules/nf-core/ucsc/bedgraphtobigwig/environment.yml:7`; `modules/nf-core/sylphtax/taxprof/environment.yml:7` | updated pins to upstream 3.28.0 (`subread=2.1.1`, `ucsc-bedgraphtobigwig=482`, `sylph-tax=1.9.0`), added port-only `samtools=1.25` note for UMI envs, corrected docs |
+| minor parity/hardening gaps: transcriptome sort/dedup samtools references, unhardened prepare_genome pass-through and salmon quant final writes, misleading `rseqc_junction_saturation` comment | `workflows/rnaseq/main.nf:119`; `subworkflows/nf-core/bam_sort_stats_samtools/main.nf:18,26`; `subworkflows/nf-core/bam_dedup_stats_samtools_umitools/main.nf:54` | transcriptome coordinate sort passes `transcripts.fa`, dedup stats pass no reference (upstream empty tuple), hardened scratch/clear/publish shells, corrected comment |
+
+Executed evidence on this branch (engine 0.38.1 local; CI pins 0.38.0):
+`trim_gate_test.py` sections `mapped-static` / `mapped-unit` / `mapped-engine` /
+`tx2gene` (58-rule exact gate set and ordering; STAR/Bowtie2/HISAT2 boundary
+5.00/4.99, missing-rate defaults/warning, malformed log and negative threshold
+fail-closed; target-scoped engine runs of the full fixture workflow with a 2%
+S2 sample showing S2 marker 0, no S2 quant or matrix column, S1 count 1200;
+`min_mapped_reads=0` retaining S2 count 5; `min_mapped_reads=101` failing
+closed; a `mapped_gate.py` mutation leaking S2; tx2gene/tx2gene_rsem/
+tx2gene_pseudo selection with stale first sample, mapped drop, missing/empty
+quant, missing marker and all-dropped), `star_index_test.sh` (STAR argv
+derivation/RAM cap/SAindex formula/fail-closed), `audit_fixes_test.sh`
+sections 5 and 8 (salmon scratch/stale/failure and salmon index `-k` plus
+valid/invalid/empty libtype across alignment and pseudo shells),
+`multiqc_stage_test.sh` (new HISAT2/contaminant cases), `branch_checks_test.sh`
+and `phase3_branches_test.sh` (UMI dedup/extract, transcriptome sort/dedup
+reference parity, hardened prepare/salmon shells). Static-only evidence: env
+pin YAML changes (no conda solve was run locally), the corrected RSeQC comment,
+and documentation/deviation lists. Residual gaps: no live cluster/real-tool
+run in this branch; env pins were not conda-solved; the port still documents
+the unsupported upstream parameters listed above rather than implementing
+them.
 
 ## Common errors
 
@@ -737,7 +839,7 @@ environments.
 
 The phase-3 rendered-shell branch suite (`test/phase3_branches_test.sh`,
 run in the `branches` shard; Python 3.6-compatible, standard library only)
-executes the production shells for a selected 65-rule slice of the 178-rule
+executes the production shells for a selected 65-rule slice of the 181-rule
 port: `bam_qc` (11: biotype MultiQC, six RSeQC rules, dupRadar,
 samtools-sort Qualimap and Qualimap RNA-seq), `alignment` (21: HISAT2/Bowtie2/
 default sorts, index/stats/flagstat/idxstats, Picard MarkDuplicates, primary
@@ -750,14 +852,14 @@ primary view/index, transcriptome UMI dedup primary/stats/combined, dedup
 stats/flagstat/idxstats, name sort, pseudo-alignment tx2gene,
 SummarizedExperiment and DESeq2 QC), and `main::multiqc_custom_content`.
 It checks 1,555 rendered rule/config shells statically, asserts the
-run/skip gate matrix across 24 dry-run configs, and executes 617 shell runs
+run/skip gate matrix across 24 dry-run configs, and executes 618 shell runs
 with deterministic tool stubs and minimal fixtures. Coverage includes success
 paths, stale-output rerun cleanup and file-vs-directory shape changes,
 missing/empty/corrupt inputs, nonzero tool failure injection, scratch
 isolation/trap cleanup, ownership and input-inside-output guards,
 absolute-path handling with spaces, numeric/format assertions on declared
 outputs, and 29 targeted mutation self-tests that revert the phase-3 fixes
-(plus earlier mutation cases; 96 total).
+(plus earlier mutation cases; 121 total).
 
 The STAR+RSEM checks execute the production shells with deterministic
 `STAR`, `rsem-prepare-reference`, `rsem-calculate-expression`, `umi_tools`,
@@ -767,7 +869,7 @@ environments. Live evidence is tracked separately on the catalog status page;
 the catalog's historical live-test profile predates the nf-core 3.28.0 re-port
 and still lists several RSEM and gated branches (including `star_rsem`) as
 `not_verified`, so this offline green must not be read as a live pass. The
-offline matrix also does not attempt every one of the port's 178 rules or
+offline matrix also does not attempt every one of the port's 181 rules or
 every default-off branch: phase-2 covers the selected contaminant, bigWig and
 rRNA/BBSplit shells above, and phase-3 adds the 65-rule slice described above;
 remaining gaps include the reference index builders (`bbsplit_index`,
@@ -799,7 +901,7 @@ accepts named shards (`core`, `branches`, `audit-fixes`, `audit-sweep`,
 CI runs those shards as parallel `ubuntu-latest` jobs with a 45-minute per-job
 cap so the long staging and regression shards do not time out the whole suite.
 `AUDIT_SWEEP_JOBS=N` sets the staging-sweep worker count, and `MUTATION_JOBS=N`
-(with `MUTATION_SHARD=K/N` for repeated-case sharding) runs the 96 mutation
+(with `MUTATION_SHARD=K/N` for repeated-case sharding) runs the 121 mutation
 self-test cases concurrently; each case executes the targeted test section
 that owns its assertion.
 

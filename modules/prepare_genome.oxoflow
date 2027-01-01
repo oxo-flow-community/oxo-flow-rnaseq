@@ -39,11 +39,26 @@ input = ["{config.gtf}"]
 output = ["{config.out_dir}/reference/gtf.gtf"]
 shell = """
 set -euo pipefail
-mkdir -p {config.out_dir}/reference
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/gtf_gunzip.XXXXXX")
+cleanup_gtf_gunzip() { rm -rf "$SCRATCH"; }
+trap cleanup_gtf_gunzip EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "{config.out_dir}/reference"
+clear_rule_output "{output[0]}"
 case "{config.gtf}" in
-    *.gz) gzip -dc {input[0]} > {output[0]} ;;
-    *)    cp {input[0]} {output[0]} ;;
+    *.gz) gzip -dc "{input[0]}" > "$SCRATCH/gtf.gtf" ;;
+    *)    cp "{input[0]}" "$SCRATCH/gtf.gtf" ;;
 esac
+[ -s "$SCRATCH/gtf.gtf" ] || { echo "ERROR: gtf_gunzip produced an empty GTF" >&2; exit 1; }
+mv "$SCRATCH/gtf.gtf" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: gtf_gunzip output not published: {output[0]}" >&2; exit 1; }
 """
 when = "config.gff == \"\""
 [rules.resources]
@@ -100,11 +115,26 @@ input = ["{config.fasta}"]
 output = ["{config.out_dir}/reference/genome.fa"]
 shell = """
 set -euo pipefail
-mkdir -p {config.out_dir}/reference
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fa_gunzip.XXXXXX")
+cleanup_fa_gunzip() { rm -rf "$SCRATCH"; }
+trap cleanup_fa_gunzip EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "{config.out_dir}/reference"
+clear_rule_output "{output[0]}"
 case "{config.fasta}" in
-    *.gz) gzip -dc {input[0]} > {output[0]} ;;
-    *)    cp {input[0]} {output[0]} ;;
+    *.gz) gzip -dc "{input[0]}" > "$SCRATCH/genome.fa" ;;
+    *)    cp "{input[0]}" "$SCRATCH/genome.fa" ;;
 esac
+[ -s "$SCRATCH/genome.fa" ] || { echo "ERROR: fa_gunzip produced an empty FASTA" >&2; exit 1; }
+mv "$SCRATCH/genome.fa" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: fa_gunzip output not published: {output[0]}" >&2; exit 1; }
 """
 when = "config.additional_fasta == \"\""
 [rules.resources]
@@ -239,11 +269,22 @@ output = ["{config.out_dir}/reference/gtf.processed.gtf"]
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/gtf_additional.XXXXXX")
-trap 'rm -rf "$SCRATCH"' EXIT
-mkdir -p {config.out_dir}/reference
+cleanup_gtf_additional() { rm -rf "$SCRATCH"; }
+trap cleanup_gtf_additional EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "ERROR: input missing or empty: {input[1]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "{config.out_dir}/reference"
+clear_rule_output "{output[0]}"
 case "{config.additional_fasta}" in
-    *.gz) gzip -dc {input[1]} > "$SCRATCH/additional_plain.fa" ;;
-    *)    cp {input[1]} "$SCRATCH/additional_plain.fa" ;;
+    *.gz) gzip -dc "{input[1]}" > "$SCRATCH/additional_plain.fa" ;;
+    *)    cp "{input[1]}" "$SCRATCH/additional_plain.fa" ;;
 esac
 if [ "{config.gencode}" = "true" ]; then
     BIOTYPE="gene_type"
@@ -252,7 +293,10 @@ else
 fi
 python scripts/fasta2gtf.py "$SCRATCH/additional_plain.fa" --biotype "$BIOTYPE" --out "$SCRATCH/transgenes.gtf"
 [ -s "$SCRATCH/transgenes.gtf" ] || { echo "ERROR: fasta2gtf.py produced no transgene GTF lines" >&2; exit 1; }
-cat {input[0]} "$SCRATCH/transgenes.gtf" > {output[0]}
+cat "{input[0]}" "$SCRATCH/transgenes.gtf" > "$SCRATCH/gtf.processed.gtf"
+[ -s "$SCRATCH/gtf.processed.gtf" ] || { echo "ERROR: gtf_additional produced an empty GTF" >&2; exit 1; }
+mv "$SCRATCH/gtf.processed.gtf" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: gtf_additional output not published: {output[0]}" >&2; exit 1; }
 """
 when = "config.additional_fasta != \"\""
 [rules.resources]
@@ -270,8 +314,23 @@ input = ["{config.out_dir}/reference/gtf.filtered.gtf"]
 output = ["{config.out_dir}/reference/gtf.processed.gtf"]
 shell = """
 set -euo pipefail
-mkdir -p {config.out_dir}/reference
-cp {input[0]} {output[0]}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/gtf_pass.XXXXXX")
+cleanup_gtf_pass() { rm -rf "$SCRATCH"; }
+trap cleanup_gtf_pass EXIT
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+mkdir -p "{config.out_dir}/reference"
+clear_rule_output "{output[0]}"
+cp "{input[0]}" "$SCRATCH/gtf.processed.gtf"
+[ -s "$SCRATCH/gtf.processed.gtf" ] || { echo "ERROR: gtf_pass produced an empty output" >&2; exit 1; }
+mv "$SCRATCH/gtf.processed.gtf" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: gtf_pass output not published: {output[0]}" >&2; exit 1; }
 """
 when = "config.additional_fasta == \"\""
 [rules.resources]
@@ -348,16 +407,29 @@ if [ -n "{config.star_index}" ]; then
 fi
 rm -rf "$TARGET"
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/star_index.XXXXXX")
-trap 'rm -rf "$SCRATCH"' EXIT
-STAR --runMode genomeGenerate --genomeDir "$SCRATCH" --genomeFastaFiles {input[0]} --sjdbGTFfile {input[1]} --runThreadN {effective_threads}
+cleanup_star_index() { rm -rf "$SCRATCH"; }
+trap cleanup_star_index EXIT
+# nf-core/rnaseq 3.28.0 modules/nf-core/star/genomegenerate/main.nf:31-60:
+# derive --limitGenomeGenerateRAM from the task memory (90% of bytes) and
+# compute --genomeSAindexNbases exactly as upstream from samtools faidx +
+# gawk (min(14, int((log2(genome_length))/2 - 1))). The faidx runs on a
+# scratch symlink so no .fai is written beside the shared reference output.
+FASTA_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
+ln -s "$FASTA_ABS" "$SCRATCH/genome.fa"
+samtools faidx "$SCRATCH/genome.fa"
+[ -s "$SCRATCH/genome.fa.fai" ] || { echo "ERROR: samtools faidx produced no .fai for {input[0]}" >&2; exit 1; }
+NUM_BASES=$(gawk '{sum = sum + $2}END{if ((log(sum)/log(2))/2 - 1 > 14) {printf "%.0f", 14} else {printf "%d", int((log(sum)/log(2))/2 - 1)}}' "$SCRATCH/genome.fa.fai")
+[ -n "$NUM_BASES" ] || { echo "ERROR: could not compute STAR --genomeSAindexNbases from $SCRATCH/genome.fa.fai" >&2; exit 1; }
+LIMIT_GENOME_GENERATE_RAM=$(( {effective_memory_mb} * 1048576 * 9 / 10 ))
+STAR --runMode genomeGenerate --genomeDir "$SCRATCH" --genomeFastaFiles {input[0]} --sjdbGTFfile {input[1]} --runThreadN {effective_threads} --genomeSAindexNbases "$NUM_BASES" --limitGenomeGenerateRAM "$LIMIT_GENOME_GENERATE_RAM"
 [ -s "$SCRATCH/SAindex" ] || { echo "ERROR: STAR genomeGenerate produced no SAindex in $SCRATCH" >&2; exit 1; }
 mv "$SCRATCH" {output[0]}
 trap - EXIT
 """
 when = "(config.aligner == 'star_salmon' || config.aligner == 'star_rsem') && !config.skip_alignment"
 [rules.resources]
-threads = 8
-memory = "16G"
+threads = 12
+memory = "72G"
 [rules.environment]
 conda = "envs/star.yaml"
 
@@ -468,12 +540,27 @@ fi
 # to the workflow root) — absolutize like the symlink branches above, or
 # the scratch genome.fa link resolves against its own directory and
 # samtools faidx fails (live: Failed to open chrom_sizes_wd/genome.fa).
-FASTA_ABS=$(cd "$(dirname {input[0]})" && pwd)/$(basename {input[0]})
+[ -s "{input[0]}" ] || { echo "ERROR: input missing or empty: {input[0]}" >&2; exit 1; }
+clear_rule_output() {
+    case "$1" in
+        "{config.out_dir}/"*) ;;
+        *) echo "ERROR: refusing to clear path outside out_dir: $1" >&2; exit 1 ;;
+    esac
+    if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; elif [ -d "$1" ]; then rm -rf "$1"; fi
+}
+FASTA_ABS=$(cd "$(dirname "{input[0]}")" && pwd)/$(basename "{input[0]}")
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/chrom_sizes.XXXXXX")
-trap 'rm -rf "$SCRATCH"' EXIT
+cleanup_chrom_sizes() { rm -rf "$SCRATCH"; }
+trap cleanup_chrom_sizes EXIT
 ln -s "$FASTA_ABS" "$SCRATCH/genome.fa"
 samtools faidx "$SCRATCH/genome.fa"
-cut -f 1,2 "$SCRATCH/genome.fa.fai" > {config.out_dir}/reference/chrom_sizes.txt
+[ -s "$SCRATCH/genome.fa.fai" ] || { echo "ERROR: samtools faidx produced no .fai for {input[0]}" >&2; exit 1; }
+cut -f 1,2 "$SCRATCH/genome.fa.fai" > "$SCRATCH/chrom_sizes.txt"
+[ -s "$SCRATCH/chrom_sizes.txt" ] || { echo "ERROR: chrom_sizes produced an empty file" >&2; exit 1; }
+mkdir -p "{config.out_dir}/reference"
+clear_rule_output "{output[0]}"
+mv "$SCRATCH/chrom_sizes.txt" "{output[0]}"
+[ -s "{output[0]}" ] || { echo "ERROR: chrom_sizes output not published: {output[0]}" >&2; exit 1; }
 """
 depends_on = ["chrom_sizes_path_guard"]
 when = "!config.skip_bigwig"
@@ -493,7 +580,7 @@ conda = "envs/samtools.yaml"
 [[rules]]
 name = "transcript_fasta_path_guard"
 description = "Preflight ownership guard for config.transcript_fasta: fail before any cleanup if the supplied path is missing or resolves to/overlaps the declared output path"
-when = "(((config.aligner == 'star_salmon' || config.aligner == 'bowtie2_salmon') && !config.skip_alignment) || ((config.pseudo_aligner == 'salmon' || config.pseudo_aligner == 'kallisto') && !config.skip_pseudo_alignment)) && config.transcript_fasta != ''"
+when = "(((config.aligner == 'star_salmon' || config.aligner == 'bowtie2_salmon' || config.aligner == 'star_rsem') && !config.skip_alignment) || ((config.pseudo_aligner == 'salmon' || config.pseudo_aligner == 'kallisto') && !config.skip_pseudo_alignment)) && config.transcript_fasta != ''"
 shell = """
 set -euo pipefail
 EXTRA_FLAG=""
@@ -561,7 +648,7 @@ cp "$SCRATCH/genome.transcripts.fa" {config.out_dir}/reference/transcripts.fa
 [ -s {config.out_dir}/reference/transcripts.fa ] || { echo "ERROR: rsem-prepare-reference produced no transcripts.fa" >&2; exit 1; }
 """
 depends_on = ["transcript_fasta_path_guard"]
-when = "((config.aligner == 'star_salmon' || config.aligner == 'bowtie2_salmon') && !config.skip_alignment) || ((config.pseudo_aligner == 'salmon' || config.pseudo_aligner == 'kallisto') && !config.skip_pseudo_alignment)"
+when = "((config.aligner == 'star_salmon' || config.aligner == 'bowtie2_salmon' || config.aligner == 'star_rsem') && !config.skip_alignment) || ((config.pseudo_aligner == 'salmon' || config.pseudo_aligner == 'kallisto') && !config.skip_pseudo_alignment)"
 [rules.resources]
 threads = 4
 memory = "12G"
