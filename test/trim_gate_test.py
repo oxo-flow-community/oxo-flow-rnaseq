@@ -232,6 +232,34 @@ elif tool == "STAR":
         open(prefix + "SJ.out.tab", "w").write("chr1\t1\t100\t+\t1\n")
         open(prefix + "Aligned.out.bam", "w").write("STUB_BAM reads=%d\n" % n)
         open(prefix + "Aligned.toTranscriptome.out.bam", "w").write("STUB_BAM reads=%d\n" % n)
+elif tool == "samtools":
+    if len(args) < 2 or args[0] != "faidx":
+        sys.stderr.write("stub samtools: unsupported args %r\n" % (args,))
+        sys.exit(1)
+    fa = args[1]
+    if not os.path.isfile(fa):
+        sys.stderr.write("stub samtools: missing fasta %s\n" % fa)
+        sys.exit(1)
+    entries = []
+    name = None
+    seqlen = 0
+    with open(fa) as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith(">"):
+                if name is not None:
+                    entries.append((name, seqlen))
+                name = line[1:].split()[0]
+                seqlen = 0
+            else:
+                seqlen += len(line)
+    if name is not None:
+        entries.append((name, seqlen))
+    with open(fa + ".fai", "w") as fh:
+        for name, seqlen in entries:
+            fh.write("%s\t%d\t0\t%d\t%d\n" % (name, seqlen, seqlen, seqlen))
 elif tool == "salmon":
     out = opt("-o")
     bam = opt("-a")
@@ -360,7 +388,7 @@ def make_sandbox(tmp):
     dispatcher = bin_dir / "_stub.py"
     dispatcher.write_text(STUB)
     py = sys.executable
-    for tool in ("trim_galore", "STAR", "salmon", "Rscript"):
+    for tool in ("trim_galore", "STAR", "salmon", "Rscript", "samtools"):
         wrapper = bin_dir / tool
         wrapper.write_text('#!/bin/sh\nexec "%s" "%s" "%s" "$@"\n' % (py, dispatcher, tool))
         wrapper.chmod(0o755)
@@ -568,7 +596,7 @@ def make_stub_bin(tmp, name):
     dispatcher = bin_dir / "_stub.py"
     dispatcher.write_text(STUB)
     py = sys.executable
-    for tool in ("trim_galore", "STAR", "salmon", "Rscript"):
+    for tool in ("trim_galore", "STAR", "salmon", "Rscript", "samtools"):
         wrapper = bin_dir / tool
         wrapper.write_text('#!/bin/sh\nexec "%s" "%s" "%s" "$@"\n' % (py, dispatcher, tool))
         wrapper.chmod(0o755)
