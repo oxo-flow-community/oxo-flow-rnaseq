@@ -1,10 +1,14 @@
 # umi_tools/pysam pinned exactly to the upstream nf-core/rnaseq 3.28.0
 # UMITOOLS_DEDUP module environment (modules/nf-core/umitools/dedup/environment.yml);
 # the extract and prepare-for-rsem modules pin the same umi_tools/pysam versions.
-# Port-only addition: samtools=1.25 (same pin as envs/samtools.yaml) because the
-# port folds transcriptome BAM indexing and samtools quickcheck validation into
-# the UMI dedup rules (upstream runs SAMTOOLS_INDEX as a separate process in
-# its own samtools environment).
+# Port-only addition: samtools=1.21 because the port folds transcriptome BAM
+# indexing and samtools quickcheck validation into the UMI dedup rules
+# (upstream runs SAMTOOLS_INDEX as a separate process in its own samtools
+# environment). 1.21 is the newest samtools co-installable with the upstream
+# pysam=0.22.0 pin: pysam 0.22.0 requires libzlib >=1.2.13,<1.3.0a0, while
+# samtools >=1.22 (via its htslib pin) requires libzlib >=1.3.1, so
+# samtools=1.25 makes the solve unsatisfiable. The rules only invoke
+# `samtools index -@ 2 -o` and `samtools quickcheck`, both supported in 1.21.
 name: umitools
 channels:
   - conda-forge
@@ -12,4 +16,4 @@ channels:
 dependencies:
   - bioconda::umi_tools=1.1.6
   - bioconda::pysam=0.22.0
-  - bioconda::samtools=1.25
+  - bioconda::samtools=1.21
