@@ -134,9 +134,12 @@ nf-core/rnaseq 3.28.0 module environment where upstream provides one (e.g.
 `ucsc-bedclip=482`, `ucsc-bedgraphtobigwig=482`, `sylph-tax=1.9.0`;
 `envs/cat_fastq.yaml` carries the upstream CAT_FASTQ
 coreutils/grep/gzip/lbzip2/sed/tar pins). Documented port-only additions are
-`samtools=1.25` in `envs/umitools.yaml` and `envs/umicollapse.yaml` (for the
-transcriptome scratch index and `samtools quickcheck`; upstream runs
-`SAMTOOLS_INDEX` as a separate process in its samtools environment) plus the
+`samtools=1.21` in `envs/umitools.yaml` and `samtools=1.25` in
+`envs/umicollapse.yaml` (for the transcriptome scratch index and
+`samtools quickcheck`; upstream runs `SAMTOOLS_INDEX` as a separate process in
+its samtools environment; 1.21 is the newest samtools co-installable with the
+upstream `pysam=0.22.0` pin, which caps libzlib below 1.3.0 while samtools
+>=1.22 requires libzlib >=1.3.1) plus the
 merged python/multiqc entries in `PORTING.md` row 32. No containers are used —
 you need **conda or mamba** installed. `oxo-flow run` creates each
 content-addressed conda environment (`<name>-<hash8>`, hash of the YAML
@@ -750,7 +753,8 @@ An independent audit of this port against nf-core/rnaseq 3.28.0
 | non-primary UMI dedup variants lacked scratch/clear/validation; transcriptome UMI-tools wrote an undeclared index beside the input; dead template conditionals | `subworkflows/nf-core/bam_dedup_stats_samtools_umitools/main.nf:45-54`; `subworkflows/nf-core/bam_sort_stats_samtools/main.nf:18-26`; `conf/modules/quantify_bam_salmon.config:77-84,143-150` | hardened the four non-primary genome/transcriptome UMI-tools/UMICollapse shells (scratch symlink BAM+BAI, index in scratch, `samtools quickcheck`, stale clear before input validation, non-empty validation, dynamic jar), removed dead conditionals; `branch_checks_test.sh` section 2 now executes stale-output rerun + tool-failure stale-clear + input/output quickcheck failure injection (seeding stale declared outputs and asserting their removal) for all four shells, with mutation cases removing each shell's stale clear and quickcheck guards plus one moving stale clear after input quickcheck |
 | `umitools_extract_umis` ignored `umitools_extract_method`/`umitools_umi_separator` and wrote without scratch/clear/validation | `conf/modules/trimgalore.config:54-60`; `nextflow_schema.json:378-384` | exposed `umitools_extract_method` (default `string`), passed `--extract-method`/`--umi-separator` to extract, hardened scratch/clear/gzip validation |
 | `salmon_quant_libtype` was unvalidated | `conf/modules/quantify_pseudo_alignment.config:7-24` | validate all 16 upstream libtypes and fall back to `A` with the upstream warning |
-| env pin/doc mismatches (`subread=2.0.6`, `bedgraphtobigwig=469`, sylph-tax `1.2.0` text) | `modules/nf-core/subread/featurecounts/environment.yml:7`; `modules/nf-core/ucsc/bedgraphtobigwig/environment.yml:7`; `modules/nf-core/sylphtax/taxprof/environment.yml:7` | updated pins to upstream 3.28.0 (`subread=2.1.1`, `ucsc-bedgraphtobigwig=482`, `sylph-tax=1.9.0`), added port-only `samtools=1.25` note for UMI envs, corrected docs |
+| env pin/doc mismatches (`subread=2.0.6`, `bedgraphtobigwig=469`, sylph-tax `1.2.0` text) | `modules/nf-core/subread/featurecounts/environment.yml:7`; `modules/nf-core/ucsc/bedgraphtobigwig/environment.yml:7`; `modules/nf-core/sylphtax/taxprof/environment.yml:7` | updated pins to upstream 3.28.0 (`subread=2.1.1`, `ucsc-bedgraphtobigwig=482`, `sylph-tax=1.9.0`), added port-only samtools notes for UMI envs, corrected docs |
+| `envs/umitools.yaml` unsolvable: port-only `samtools=1.25` conflicts with upstream `pysam=0.22.0` | host `env-prebuild` conda solve failure (`samtools-1.25 requires htslib >=1.25 -> libzlib >=1.3.2`; `pysam=0.22.0 requires libzlib >=1.2.13,<1.3.0a0`) | pinned port-only `samtools=1.21` (newest co-installable with `pysam=0.22.0`; rules only use `samtools index -@ 2 -o` and `samtools quickcheck`), guarded by `test/env_audit.py` pin-compatibility check with self-test; `conda env create --dry-run` resolves `umi_tools=1.1.6`, `pysam=0.22.0`, `samtools=1.21`, `htslib=1.21`, `libzlib=1.2.13` |
 | minor parity/hardening gaps: transcriptome sort/dedup samtools references, unhardened prepare_genome pass-through and salmon quant final writes, misleading `rseqc_junction_saturation` comment | `workflows/rnaseq/main.nf:119`; `subworkflows/nf-core/bam_sort_stats_samtools/main.nf:18,26`; `subworkflows/nf-core/bam_dedup_stats_samtools_umitools/main.nf:54` | transcriptome coordinate sort passes `transcripts.fa`, dedup stats pass no reference (upstream empty tuple), hardened scratch/clear/publish shells, corrected comment |
 
 Executed evidence on this branch (engine 0.38.1 local; CI pins 0.38.0):

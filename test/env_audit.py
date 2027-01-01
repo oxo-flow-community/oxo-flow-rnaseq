@@ -35,6 +35,36 @@ def load_rules():
     return rules
 
 
+def parse_pin(deps, pkg_name):
+    """Return the version of an exact `pkg_name=<version>` dependency, or None."""
+    for dep in deps:
+        body = dep.split("::", 1)[-1]
+        if "=" not in body:
+            continue
+        name, ver = body.split("=", 1)
+        if name == pkg_name:
+            return ver.split("=", 1)[0]
+    return None
+
+
+def pysam_samtools_compat(deps):
+    """Known conda incompatibility: upstream pysam=0.22.0 caps libzlib <1.3.0a0
+    while samtools >=1.22 (via htslib) needs libzlib >=1.3.1, so an env pinning
+    both is unsatisfiable (observed: host env-prebuild solve failure)."""
+    issues = []
+    pysam = parse_pin(deps, "pysam")
+    samtools = parse_pin(deps, "samtools")
+    if pysam == "0.22.0" and samtools:
+        m = re.match(r"(\d+)\.(\d+)", samtools)
+        if m and (int(m.group(1)), int(m.group(2))) >= (1, 22):
+            issues.append(
+                f"unsolvable pin combination: pysam=0.22.0 (libzlib <1.3.0a0) "
+                f"with samtools={samtools} (needs libzlib >=1.3.1 for samtools >=1.22); "
+                "use samtools=1.21 or newer pysam"
+            )
+    return issues
+
+
 def parse_env(path):
     with open(path) as fh:
         lines = [ln.rstrip("\n") for ln in fh]
@@ -114,11 +144,29 @@ for path in env_files:
     for dep in deps:
         if not pin_re.match(dep):
             fail(f"{rel}: dependency is not an exact conda pin: {dep!r}")
+    for issue in pysam_samtools_compat(deps):
+        fail(f"{rel}: {issue}")
 unreferenced = used_envs - referenced
 for rel in sorted(unreferenced):
     fail(f"{rel}: referenced env spec not found")
 
 # 4. No rule may rely on implicit system environment: already enforced in (1).
+
+# Self-test for the pin-compatibility guard: it must flag the reverted
+# umitools.yaml combination and accept the fixed one (so a future edit that
+# restores samtools=1.25 with pysam=0.22.0 fails this audit, and the guard
+# itself cannot silently become a no-op).
+_selftest_bad = ["bioconda::umi_tools=1.1.6", "bioconda::pysam=0.22.0",
+                 "bioconda::samtools=1.25"]
+_selftest_fixed = ["bioconda::umi_tools=1.1.6", "bioconda::pysam=0.22.0",
+                   "bioconda::samtools=1.21"]
+_selftest_no_pysam = ["bioconda::umicollapse=1.1.0", "bioconda::samtools=1.25"]
+if not pysam_samtools_compat(_selftest_bad):
+    fail("env_audit self-test: pysam_samtools_compat failed to flag samtools=1.25 with pysam=0.22.0")
+if pysam_samtools_compat(_selftest_fixed):
+    fail("env_audit self-test: pysam_samtools_compat flagged compatible samtools=1.21")
+if pysam_samtools_compat(_selftest_no_pysam):
+    fail("env_audit self-test: pysam_samtools_compat flagged an env without pysam")
 
 if errors:
     for e in errors:
@@ -127,5 +175,5 @@ if errors:
 
 print(
     f"  env audit: {len(rules)} rules -> {len(env_files)} pinned conda specs, "
-    "all direct deps exact-pinned, no container/docker/singularity directives PASS"
+    "all direct deps exact-pinned, pin-compatibility self-test, no container/docker/singularity directives PASS"
 )
